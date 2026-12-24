@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0 (2026-12-24)
 
 - `vein.Spi` service with `vein.LinuxSpi` (mode, speed) and `vein.SpiSim`
 - SSD1306 OLED driver with Vein's own 5x7 font; MCP3008 ADC driver
@@ -12,9 +12,6 @@
 - Examples: `weather`; `blink` also runs on an ESP32; `lamp` says what it does
 - ESP32 examples default to 57600 baud, the ConfigurableFirmata sketch's speed (`vein.baud_or_default`)
 - docs/first-run.md: wiring and commands for the first run on an ESP32 or a Pi 5
-
-## 0.1.0 (2026-12-24)
-
 - `vein.Gpio` service: `set`, `get`, `wait_edge`
 - `vein.Sim`: in-memory pins with a timestamped write log and queued edges
 - `vein.Linux`: Raspberry Pi pins through the Linux GPIO character device (uAPI v2); finds the
