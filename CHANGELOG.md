@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (not yet tagged)
+## 0.1.0 (2026-12-24)
 
 - `tools/mcu`: `build`, `run` (build, upload, show the board's console), `watch` (again on every
   save) and `sim` (the simulated board)
