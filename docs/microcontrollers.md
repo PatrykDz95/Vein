@@ -24,9 +24,9 @@ on the board and in tests.
 | --- | --- | --- |
 | ESP32-C3, ESP32-C6 (RISC-V) | 400-512 KB | Best fit: wasm3 runs with tail calls, so programs need little C stack |
 | Raspberry Pi Pico 2 W, Pico 2 (RP2350) | 520 KB | Best fit, for the same reason; Wi-Fi on the 2 W |
-| ESP32, ESP32-S3 with PSRAM | 520 KB, 512 KB + PSRAM | Good: programs get up to 192 KB of stack and their heap in PSRAM |
-| ESP32, ESP32-S3 (Xtensa) | 520 KB, 512 KB | Small and middle-sized programs: no tail calls on Xtensa (see Memory) |
-| Raspberry Pi Pico W, Pico (RP2040) | 264 KB | Small programs only: little RAM and no tail calls |
+| ESP32, ESP32-S3 with PSRAM | 520 KB, 512 KB + PSRAM | Good: the program's heap goes to PSRAM |
+| ESP32, ESP32-S3 (Xtensa) | 520 KB, 512 KB | Good: every example fits; RAM, not stack, is the limit (see Memory) |
+| Raspberry Pi Pico W, Pico (RP2040) | 264 KB | Small programs only: little RAM |
 | ESP8266, Arduino Uno/Nano | 80 KB, 2 KB | No: a WebAssembly program needs at least 64 KB of memory |
 
 ## 1. Flash vein-runner (once)
@@ -209,7 +209,7 @@ result:
 | Any pulse | `vein.Pulse.measure(pin, high, timeout)?`: microseconds | all |
 
 The HC-SR04 needs 5 V; put a divider (1 kΩ and 2 kΩ) on its echo line before an ESP32 pin. DHT and
-DS18B20 need a 4.7 kΩ pull-up on the data line. On a Pico, `show` fails `Unsupported` for now.
+DS18B20 need a 4.7 kΩ pull-up on the data line.
 
 ## Memory
 
@@ -217,11 +217,12 @@ Measured with the same wasm3 build on a 32-bit simulated board (`firmware/host-t
 
 | Program | Size | Heap while running | C stack, tail calls | C stack, none |
 | --- | --- | --- | --- | --- |
-| Blink (built in, read from flash) | 66 KB | ~150 KB | 7 KB | 24 KB |
-| Motion lamp (uploaded) | 67 KB | ~197 KB | 7 KB | 24 KB |
-| Parking sensor, HC-SR04 and WS2812 (uploaded) | 74 KB | ~235 KB | 13 KB | 53 KB |
-| Weather station with display (uploaded) | 32 KB | ~212 KB | 23 KB | 103 KB |
-| BME280 to MQTT, with Home Assistant discovery (uploaded) | 49 KB | ~277 KB | 19 KB | 133 KB |
+| Blink (built in, read from flash) | 66 KB | ~150 KB | 7 KB | 9 KB |
+| Motion lamp (uploaded) | 67 KB | ~197 KB | 7 KB | 8 KB |
+| Button toggle, from the tutorial (uploaded) | 71 KB | ~200 KB | 12 KB | 12 KB |
+| Parking sensor, HC-SR04 and WS2812 (uploaded) | 74 KB | ~235 KB | 13 KB | 13 KB |
+| Weather station with display (uploaded) | 32 KB | ~212 KB | 23 KB | 22 KB |
+| BME280 to MQTT, with Home Assistant discovery (uploaded) | 49 KB | ~277 KB | 19 KB | 19 KB |
 
 Each program gets 64 KB of WebAssembly memory, the smallest a module can have; wasm3's compiled
 code takes most of the rest. The sim counts the program's own bytes too; on an ESP32 those stay
@@ -231,25 +232,29 @@ in flash (below), so take the program's size off there.
 can make those on RISC-V (ESP32-C3, C6) and on the Pico 2's Cortex-M33, but not on Xtensa
 (ESP32, ESP32-S3), whose register windows rule it out
 ([wasm3 #74](https://github.com/wasm3/wasm3/issues/74)), or on the first Pico's Cortex-M0+.
-There every instruction can cost a stack frame until the function returns: the last column, an
-estimate from a sim built without tail calls (x86 frames, which err high).
+There each instruction would cost a stack frame until its function returned: the MQTT example
+needed 133 KB. vein-runner's wasm3 lets instructions call the next one only until they are
+256 bytes deep, then hands the next one back to a dispatch loop (a trampoline), so the stack grows
+with calls and loops alone: the last column, from a sim built without tail calls (x86 frames,
+which err high). In a tight loop that costs about a quarter of the speed of plain nested calls on
+the sim; programs that mostly wait on pins and the network won't notice.
 
 So the runner gives each program a C stack of its own, sized for the board, rather than the
 loop task's:
 
 | Board | C stack per program |
 | --- | --- |
-| ESP32, ESP32-S3 with PSRAM | Internal RAM less 48 KB, up to 192 KB: wasm3's heap goes to PSRAM |
-| ESP32, ESP32-S3 without | What internal RAM allows after about 192 KB for the program: 40 to 96 KB |
+| ESP32, ESP32-S3 with PSRAM | 64 KB: wasm3's heap goes to PSRAM |
+| ESP32, ESP32-S3 without | 48 KB, leaving internal RAM to wasm3 and Wi-Fi |
 | ESP32-C3, C6, Pico 2 | 64 KB |
 | Pico (RP2040) | 40 KB |
 
-wasm3 is told where that stack ends and checks it at calls, loops, branches and before compiling a
-function, so a program that needs more stops with `out of C stack`, leaving a margin of up to
-16 KB. Code with none of those for long stretches could still run past the margin; below the
-stack, an ESP32's stack canary or a Pico 2's MSPLIM then stops the board, while an RP2040 has no
-such guard. After each program the runner logs how much it used:
-`C stack: 31 KB used of 96 KB`. If a program crashes the board all the same, the runner does not
+wasm3 is told where that stack ends and checks it at calls, loops and before compiling a function,
+so a program that needs more, such as one that recurses deeply, stops with `out of C stack`. Below
+the last check it keeps a margin for what runs in between, the board's own functions included: a
+quarter of the stack, at most 16 KB. Should something run past it all the same, an ESP32's stack
+canary or a Pico 2's MSPLIM stops the board, while an RP2040 has no such guard. After each program
+the runner logs how much it used: `C stack: 21 KB used of 48 KB`. If a program crashes the board all the same, the runner does not
 start it again by itself after the restart (an ESP32 would otherwise crash and restart for ever):
 reset, or upload a program, to run one.
 

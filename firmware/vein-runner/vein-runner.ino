@@ -274,7 +274,7 @@ void loop() {
         say(line);
     }
     if (r.status == VEIN_RUN_TRAP && strstr(r.message, "C stack")) {
-        say("a board with PSRAM, an ESP32-C3 or C6, or a Pico 2 gives programs more (docs/microcontrollers.md)");
+        say("calls nest too deep for this stack: deep recursion, or a board with more RAM (docs/microcontrollers.md)");
     }
     if (r.status != VEIN_RUN_STOPPED) {
         finished = true;

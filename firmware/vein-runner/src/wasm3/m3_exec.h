@@ -76,7 +76,7 @@ d_m3RetSig debugOp (d_m3OpSig, cstr_t i_operationName);
 //
 // Preloading is dropped in profiling and tracing builds, where dispatch goes through a
 // hook instead and the loaded pointer would be the wrong thing to call.
-#if d_m3PreloadNextOp && !(d_m3EnableOpProfiling || d_m3EnableOpTracing)
+#if d_m3PreloadNextOp && !(d_m3EnableOpProfiling || d_m3EnableOpTracing) && !d_m3UseTrampoline
 #  define d_m3PreloadNext()        const IM3Operation _nextOp = (IM3Operation) (* _pc)
 #  define nextOpPreloaded()        M3_MUSTTAIL return _nextOp (_pc + 1, d_m3OpArgs)
 #else
@@ -140,7 +140,7 @@ d_m3RetSig profileJumpOp (d_m3OpSig, cstr_t i_operationName);
 // vein-runner: without guaranteed tail calls every op keeps a C frame until its function returns
 // or its loop comes round, so calls and loops alone are too few places to check. Branches are
 // checked too there; code with neither for long stretches can still run past the margin.
-#if d_m3MaxNativeStack > 0 && !M3_GUARANTEED_TAIL_CALL
+#if d_m3MaxNativeStack > 0 && !M3_GUARANTEED_TAIL_CALL && !d_m3UseTrampoline
 #  define d_m3CheckNativeStackNoTail()     d_m3CheckNativeStack()
 #else
 #  define d_m3CheckNativeStackNoTail()     do {} while (0)
@@ -311,7 +311,11 @@ d_m3RetSig Call (d_m3OpSig)
         return possible_trap;
     }
 
+#if d_m3UseTrampoline
+    return nextOpImpl();    // vein-runner: callers look at the result, so run it to the end here
+#else
     nextOpDirect();
+#endif
 }
 
 #define d_m3CommutativeOpMacro(RES, REG, TYPE, NAME, OP, ...) \
@@ -3715,6 +3719,8 @@ m3ret_t ResumePastCheck (IM3Continuation i_cont, M3MemoryHeader* _mem)
 
 #  if (d_m3EnableOpProfiling || d_m3EnableOpTracing)
     return op(_pc, d_m3OpArgs, d_m3BaseCstr);
+#  elif d_m3UseTrampoline
+    return m3_RunOp(op, _pc, d_m3OpArgs);   // the operation was swapped above, so not from its slot
 #  else
     return op(_pc, d_m3OpArgs);
 #  endif

@@ -4,15 +4,22 @@ folder, so the runner carries the interpreter with it.
 
 Changes, each marked "vein-runner":
 - m3_config_platforms.h: no musttail on Xtensa (ESP32, ESP32-S3) or Thumb-1 (RP2040), whose GCC
-  refuses those tail calls. The interpreter then dispatches with ordinary calls there, which
-  needs more C stack.
+  refuses those tail calls.
+- m3_exec_defs.h, m3_exec.h, m3_exec.c: without guaranteed tail calls, a trampoline
+  (d_m3UseTrampoline). Operations call the next one directly until they are d_m3BounceBudget
+  (256) bytes below the nearest dispatch loop, then store its pc and registers in m3_bounce and
+  return m3_bounceNext; m3_RunOp, which nextOpImpl/jumpOpImpl (the non-tail runs: Entry, Loop,
+  TryTable, the replays) and RunCode and Call now go through, runs the operations so handed
+  back. The C stack then grows with calls and loops alone (133 KB to 19 KB for the MQTT example).
+  Next-operation preloading is off with it.
 - m3_config_platforms.h: d_m3MaxNativeStack on for microcontrollers, with a 16 KB margin, so a
   program traps ("stack overflow") instead of overflowing the C stack.
 - m3_host_none.h: m3_HostStackBase returns m3_hostStackBase, which the runner sets to the low
   end of the stack it runs the program on.
 - m3_core.c: on ESP32 (ESP_PLATFORM) the allocator prefers PSRAM where the board has it.
 - wasm3.h, m3_exec.h: a C-stack overflow traps as "native stack overflow", told apart from the
-  operand stack's "stack overflow"; without guaranteed tail calls branches check the C stack
-  too, and op_Compile checks for 8 KB more before compiling, which recurses per nested block.
+  operand stack's "stack overflow"; op_Compile checks for 8 KB more before compiling, which
+  recurses per nested block. (Branches checked the C stack too before the trampoline; with it
+  they need not.)
 - m3_config_platforms.h: no thread-local storage on microcontrollers: arduino-pico cannot link
   it, and the stack base must not be cached between programs.

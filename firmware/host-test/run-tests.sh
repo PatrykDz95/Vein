@@ -48,13 +48,21 @@ expect "$out/nodisplay.txt" "log: weather: BME280 found, no display"
 "$out/vein-sim" --stop-after 1000 "$out/mcuweather.wasm" > "$out/nosensor.txt" || true
 expect "$out/nosensor.txt" "log: weather: no BME280 at 0x76 or 0x77"
 
-# wasm3 cannot tail-call on Xtensa (ESP32, ESP32-S3) or Cortex-M0+ (RP2040), so each executed
-# instruction there can cost a C stack frame. A 32-bit sim built that way estimates what programs
-# need there (x86 passes arguments on the stack, so it errs on the high side).
+# wasm3 cannot tail-call on Xtensa (ESP32, ESP32-S3) or Cortex-M0+ (RP2040). There vein-runner's
+# wasm3 nests operations only up to 256 bytes of C stack and then hands the next one back to a
+# dispatch loop (a trampoline), so the C stack grows with calls and loops, not with the code run.
+# A 32-bit sim built that way checks it and estimates what programs need there (x86 passes
+# arguments on the stack, so it errs on the high side), and must behave exactly as the 64-bit sim
+# with tail calls does.
 CC="${CC:-cc} -m32" "$here/build.sh" "$out/vein-sim-notail" -DM3_HAS_TAIL_CALL=0 -fno-optimize-sibling-calls \
     -Dd_m3NativeStackMargin=16384 > /dev/null
-for p in mcublink mculamp mcuparking mcuweather; do
-    "$out/vein-sim-notail" --bme280 --ssd1306 --pulse 5=1166 --at 1500:17=1 --stop-after 3000 "$out/$p.wasm" > "$out/notail-$p.txt" 2>&1 || true
+for p in mcublink mculamp mcuparking mcuweather mcutoggle; do
+    set -- --bme280 --ssd1306 --pulse 5=1166 --at 1500:17=1 --at 1000:4=0 --at 1100:4=1 --stop-after 3000 "$out/$p.wasm"
+    "$out/vein-sim-notail" "$@" > "$out/notail-$p.txt" 2>&1 || true
+    "$out/vein-sim" "$@" > "$out/tail-$p.txt" 2>&1 || true
+    grep -v "^C stack used\|^heap peak" "$out/tail-$p.txt" > "$out/tail-$p.cmp"
+    grep -v "^C stack used\|^heap peak" "$out/notail-$p.txt" > "$out/notail-$p.cmp"
+    cmp -s "$out/tail-$p.cmp" "$out/notail-$p.cmp" || { diff "$out/tail-$p.cmp" "$out/notail-$p.cmp" >&2; fail "$p behaves differently without tail calls"; }
     echo "C stack without tail calls, $p: $(sed -n 's/^C stack used: \([0-9]*\) bytes$/\1/p' "$out/notail-$p.txt") bytes"
 done
 # The MQTT example, against a broker on this machine, on the same sim.
@@ -65,22 +73,27 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q '^PORT ' "$out/notail-broker.txt" && b
 wait "$notail_broker" || true
 expect "$out/notail-mcunet.txt" "log: mqtt: connected"
 echo "C stack without tail calls, mcunet: $(sed -n 's/^C stack used: \([0-9]*\) bytes$/\1/p' "$out/notail-mcunet.txt") bytes"
-stack=$(sed -n 's/^C stack used: \([0-9]*\) bytes$/\1/p' "$out/notail-mcublink.txt")
-[ "$stack" -lt 36864 ] || fail "the built-in blink needs $stack bytes of C stack without tail calls; the runner gives at least 40 KiB"
-# Programs built to push the C stack end with a result, never a crash: long code with no call,
-# loop or branch, and a deep recursion that then compiles a deeply nested function.
+# Every example fits a plain ESP32's 48 KiB with the 16 KiB margin to spare (it took 133 KiB
+# before the trampoline).
+for p in mcublink mculamp mcuparking mcuweather mcutoggle mcunet; do
+    stack=$(sed -n 's/^C stack used: \([0-9]*\) bytes$/\1/p' "$out/notail-$p.txt")
+    [ "$stack" -lt 32768 ] || fail "$p needs $stack bytes of C stack without tail calls; a plain ESP32 gives it 48 KiB"
+done
+# Programs built to push the C stack end with a result, never a crash. Long code with no call,
+# loop or branch costs no stack now; a deep recursion that then compiles a deeply nested function
+# still runs out, and must say so. (wasm3 checks at calls and loops and keeps a margin below for
+# what runs between checks, the board's own functions included: a quarter of the stack, at most
+# 16 KiB. A real program on a stack far too small can still overrun it there.)
 python3 "$here/stress_wasm.py" straight 5000 "$out/straight.wasm"
 python3 "$here/stress_wasm.py" recurse 250 40 "$out/recurse.wasm"
+"$out/vein-sim-notail" --c-stack 49152 --stop-after 3000 "$out/straight.wasm" > "$out/stress-straight.txt" 2>&1 || true
+expect "$out/stress-straight.txt" "result: vein_main returned 157276"
+"$out/vein-sim-notail" --c-stack 49152 --stop-after 3000 "$out/recurse.wasm" > "$out/stress-recurse.txt" 2>&1 || true
+expect "$out/stress-recurse.txt" "result: out of C stack"
 for p in straight recurse; do
-    "$out/vein-sim-notail" --c-stack 49152 --stop-after 3000 "$out/$p.wasm" > "$out/stress-$p.txt" 2>&1 || true
-    expect "$out/stress-$p.txt" "result: out of C stack"
     "$out/vein-sim" --c-stack 40960 --stop-after 3000 "$out/$p.wasm" > "$out/stress-tail-$p.txt" 2>&1 || true
     grep -q "^result: " "$out/stress-tail-$p.txt" || { cat "$out/stress-tail-$p.txt" >&2; fail "$p crashed the sim"; }
 done
-
-# On a stack too small for it, as the runner gives a plain ESP32, a program traps cleanly.
-"$out/vein-sim-notail" --bme280 --ssd1306 --c-stack 49152 --stop-after 3000 "$out/mcuweather.wasm" > "$out/small-stack.txt" 2>&1 || true
-expect "$out/small-stack.txt" "result: out of C stack: the program needs more than it got"
 
 # An obstacle 20 cm away: seven of eight LEDs, the last lit ones red.
 "$out/vein-sim" --pulse 5=1166 --stop-after 250 "$out/mcuparking.wasm" > "$out/parking.txt"
