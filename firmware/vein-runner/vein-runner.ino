@@ -34,8 +34,10 @@ extern "C" {
 #if !defined(ESP_ARDUINO_VERSION_MAJOR) || ESP_ARDUINO_VERSION_MAJOR < 3
 #error "vein-runner needs the ESP32 Arduino core 3.0 or newer (Tools > Board > Boards Manager)"
 #endif
-// wasm3 and the program run on the loop task; a BME280 and display program needs ~22 KB.
-SET_LOOP_TASK_STACK_SIZE(48 * 1024);
+// wasm3 and the program run on the loop task. With tail calls (RISC-V: ESP32-C3, C6) a BME280
+// and display program needs ~23 KB of it; without (Xtensa: ESP32, ESP32-S3) several times that.
+#define VEIN_LOOP_STACK (48u * 1024u)
+SET_LOOP_TASK_STACK_SIZE(VEIN_LOOP_STACK);
 #define VEIN_MAX_PROGRAM (192u * 1024u)
 #elif defined(ARDUINO_ARCH_RP2040)
 #define VEIN_MAX_PROGRAM (128u * 1024u)
@@ -294,6 +296,14 @@ void loop() {
         snprintf(line, sizeof line, "lowest free memory while it ran: %lu KB", (unsigned long)(vein_memory_lowest() / 1024));
         say(line);
     }
+#if defined(ESP32)
+    // The most C stack any program has used since the board started, against what it has.
+    // wasm3 cannot tail-call on Xtensa (ESP32, ESP32-S3), so programs there need much more.
+    snprintf(line, sizeof line, "C stack: at most %lu KB used of %lu KB",
+             (unsigned long)((VEIN_LOOP_STACK - uxTaskGetStackHighWaterMark(NULL)) / 1024),
+             (unsigned long)(VEIN_LOOP_STACK / 1024));
+    say(line);
+#endif
     if (r.status != VEIN_RUN_STOPPED) {
         finished = true;
         say("waiting for a new program (or press reset to run this one again)");

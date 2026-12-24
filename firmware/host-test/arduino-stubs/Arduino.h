@@ -45,6 +45,7 @@ class Stream {
 void analogWriteResolution(uint8_t pin, uint8_t bits);
 void analogWriteFrequency(uint8_t pin, uint32_t freq);
 bool ledcDetach(uint8_t pin);
+unsigned int uxTaskGetStackHighWaterMark(void* task);
 struct EspClass { uint32_t getFreeHeap(); uint32_t getMaxAllocHeap(); uint64_t getEfuseMac(); };
 extern EspClass ESP;
 typedef struct { int owner; } portMUX_TYPE;

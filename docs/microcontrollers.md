@@ -22,10 +22,10 @@ on the board and in tests.
 
 | Board | RAM | Status |
 | --- | --- | --- |
-| ESP32 (ESP32-DevKitC, NodeMCU-32S, ...) | 520 KB | Main target. About 300 KB free for programs |
-| ESP32-S3, ESP32-C3, ESP32-C6 | 400-512 KB | Should work; an S3 with PSRAM has the most room |
-| Raspberry Pi Pico 2 (RP2350) | 520 KB | Should work |
-| Raspberry Pi Pico (RP2040) | 264 KB | Small programs only (see Memory) |
+| ESP32-C3, ESP32-C6 (RISC-V) | 400-512 KB | Best fit: wasm3 runs with tail calls, so programs need little C stack |
+| Raspberry Pi Pico 2 W, Pico 2 (RP2350) | 520 KB | Best fit, for the same reason; Wi-Fi on the 2 W |
+| ESP32, ESP32-S3 (Xtensa) | 520 KB, 512 KB | Small programs: no tail calls on Xtensa (see Memory) |
+| Raspberry Pi Pico W, Pico (RP2040) | 264 KB | Small programs only: little RAM and no tail calls |
 | ESP8266, Arduino Uno/Nano | 80 KB, 2 KB | No: a WebAssembly program needs at least 64 KB of memory |
 
 ## 1. Flash vein-runner (once)
@@ -178,21 +178,35 @@ DS18B20 need a 4.7 kΩ pull-up on the data line. On a Pico, `show` fails `Unsupp
 
 Measured with the same wasm3 build on a 32-bit simulated board (`firmware/host-test`):
 
-| Program | Size | Heap while running | C stack |
-| --- | --- | --- | --- |
-| Blink (built in, read from flash) | 66 KB | ~150 KB | 7 KB |
-| Motion lamp (uploaded) | 67 KB | ~206 KB | 7 KB |
-| Weather station with display (uploaded) | 32 KB | ~220 KB | 23 KB |
-| Parking sensor, HC-SR04 and WS2812 (uploaded) | 74 KB | ~235 KB | 13 KB |
-| BME280 to MQTT over Wi-Fi (uploaded) | 35 KB | ~230 KB | 23 KB |
+| Program | Size | Heap while running | C stack, tail calls | C stack, none |
+| --- | --- | --- | --- | --- |
+| Blink (built in, read from flash) | 66 KB | ~150 KB | 7 KB | 24 KB |
+| Motion lamp (uploaded) | 67 KB | ~197 KB | 7 KB | 30 KB |
+| Parking sensor, HC-SR04 and WS2812 (uploaded) | 74 KB | ~235 KB | 13 KB | 47 KB |
+| Weather station with display (uploaded) | 32 KB | ~212 KB | 23 KB | 103 KB |
+| BME280 to MQTT over Wi-Fi (uploaded) | 35 KB | ~230 KB | 23 KB | 113 KB |
 
 Each program gets 64 KB of WebAssembly memory, the smallest a module can have; wasm3's compiled
-code takes most of the rest. An uploaded program also sits in RAM. The runner gives the ESP32's
-loop task 48 KB of stack. Wi-Fi takes about 45 KB of an ESP32's heap
+code takes most of the rest. An uploaded program also sits in RAM.
+
+**C stack and tail calls.** wasm3 moves from one instruction to the next with a tail call. GCC
+can make those on RISC-V (ESP32-C3, C6) and on the Pico 2's Cortex-M33, but not on Xtensa
+(ESP32, ESP32-S3), whose register windows rule it out
+([wasm3 #74](https://github.com/wasm3/wasm3/issues/74)), or on the first Pico's Cortex-M0+.
+There every instruction can cost a stack frame until the function returns: the last column, an
+estimate from a sim built without tail calls (x86 frames, which err high). The runner gives the
+loop task 48 KB, so on an ESP32 today the blink and the lamp fit and the larger programs do not.
+After each program the runner logs `C stack: at most N KB used of 48 KB` on ESP32 boards.
+
+**Wi-Fi** takes about 45 KB of an ESP32's heap
 ([measured on arduino-esp32 3.0.7](https://forum.arduino.cc/t/esp32-using-more-than-50-000-bytes-of-memory-for-wifi/1378106):
-about 311 KB free before, 264 KB after), and each open connection a few KB more, so with Wi-Fi on
-these programs leave some 30 KB spare. On a first-generation Pico, with about 260 KB in all,
-expect only small programs to fit; an ESP32-S3 with PSRAM has room to spare.
+about 311 KB free before, 264 KB after, with the default 8 KB loop stack). With the runner's 48 KB
+loop stack, a 200 KB program and Wi-Fi together are too much for a plain ESP32; an ESP32-C3 or C6,
+or a Pico 2 W, has the room. The runner logs the free heap when a program starts and the lowest
+point while it ran.
+
+Plans for the ESP32: run programs from flash instead of copying them into RAM, and on boards
+with PSRAM put wasm3's heap there and give the program a much larger stack.
 
 ## Limits
 

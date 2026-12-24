@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- vein-runner compiles with the real ESP32 and Pico Arduino cores: wasm3 no longer forces tail
+  calls on Xtensa and Cortex-M0+, whose GCC refuses them
+- CI builds vein-runner with arduino-cli for ESP32, ESP32-S3, ESP32-C3, ESP32-C6, Pico, Pico W and
+  Pico 2 W, and keeps the firmware files
+- The runner logs free memory when a program starts, the lowest point while it ran, a warning
+  under 16 KB, and on ESP32 how much C stack programs have used
+- Docs: ESP32-C3/C6 and Pico 2 W are the best fit; on Xtensa and RP2040 programs need several
+  times the C stack. The board tests measure it with a sim built without tail calls
+
 ## 0.1.0 (2026-12-24)
 
 - `tools/mcu`: `build`, `run` (build, upload, show the board's console), `watch` (again on every

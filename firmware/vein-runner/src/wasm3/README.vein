@@ -1,3 +1,7 @@
 wasm3 (https://github.com/wasm3/wasm3), MIT license, copied from commit 28ecb9a
-(2026-09-29): source/*.c and source/*.h, unchanged. Arduino compiles everything under a
-sketch's src/ folder, so the runner carries the interpreter with it.
+(2026-09-29): source/*.c and source/*.h. Arduino compiles everything under a sketch's src/
+folder, so the runner carries the interpreter with it.
+
+One change, marked "vein-runner" in m3_config_platforms.h: no musttail on Xtensa (ESP32,
+ESP32-S3) or Thumb-1 (RP2040), whose GCC refuses those tail calls. The interpreter then
+dispatches with ordinary calls there, which needs more C stack per nested call.

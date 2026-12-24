@@ -62,8 +62,9 @@ On the simulated board in CI, with the BMP280 datasheet's example sensor values:
 [    0.010s] log: 25.08 °C, 1006.53 hPa, 54.9 %
 ```
 
-The ESP32 is the main target; a Pico 2 should work too, a first-generation Pico fits small
-programs. Boards, memory figures, the program template and the design choices behind it:
+Best fit today: an ESP32-C3 or C6, or a Pico 2 W, where wasm3 runs with tail calls. A classic
+ESP32 or an ESP32-S3 runs small programs (no tail calls on Xtensa, so programs need much more C
+stack there). Boards, memory figures, the program template and the design choices behind it:
 [docs/microcontrollers.md](docs/microcontrollers.md).
 
 ## What's in it

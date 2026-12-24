@@ -26,13 +26,13 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
-      - name: Install Blood 0.0.22, wasm-ld and an ARM cross-compiler
+      - name: Install Blood 0.0.22, wasm-ld, an ARM cross-compiler and 32-bit gcc
         run: |
           curl -fsSLO --retry 5 --retry-all-errors --retry-delay 5 https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh
           sh install.sh --version 0.0.22
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
           sudo apt-get update -q
-          sudo apt-get install -y -q lld gcc-arm-none-eabi libnewlib-arm-none-eabi
+          sudo apt-get install -y -q lld gcc-arm-none-eabi libnewlib-arm-none-eabi gcc-multilib
       - name: Board programs on wasm3, upload over a pseudo-terminal, firmware compile checks
         run: firmware/host-test/run-tests.sh
 
@@ -52,6 +52,18 @@ jobs:
             fqbn: esp32:esp32:esp32s3
             core: esp32:esp32
             index: https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          - board: esp32c3
+            fqbn: esp32:esp32:esp32c3
+            core: esp32:esp32
+            index: https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          - board: esp32c6
+            fqbn: esp32:esp32:esp32c6
+            core: esp32:esp32
+            index: https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          - board: pico2w
+            fqbn: rp2040:rp2040:rpipico2w
+            core: rp2040:rp2040
+            index: https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json
           - board: pico
             fqbn: rp2040:rp2040:rpipico:flash=2097152_1048576
             core: rp2040:rp2040

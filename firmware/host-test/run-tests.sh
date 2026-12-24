@@ -38,6 +38,17 @@ expect "$out/nodisplay.txt" "log: weather: BME280 found, no display"
 "$out/vein-sim" --stop-after 1000 "$out/mcuweather.wasm" > "$out/nosensor.txt" || true
 expect "$out/nosensor.txt" "log: weather: no BME280 at 0x76 or 0x77"
 
+# wasm3 cannot tail-call on Xtensa (ESP32, ESP32-S3) or Cortex-M0+ (RP2040), so each executed
+# instruction there can cost a C stack frame. A 32-bit sim built that way estimates what programs
+# need there (x86 passes arguments on the stack, so it errs on the high side).
+CC="${CC:-cc} -m32" "$here/build.sh" "$out/vein-sim-notail" -DM3_HAS_TAIL_CALL=0 -fno-optimize-sibling-calls > /dev/null
+for p in mcublink mculamp mcuparking mcuweather; do
+    "$out/vein-sim-notail" --bme280 --ssd1306 --pulse 5=1166 --at 1500:17=1 --stop-after 3000 "$out/$p.wasm" > "$out/notail-$p.txt" 2>&1 || true
+    echo "C stack without tail calls, $p: $(sed -n 's/^C stack used: \([0-9]*\) bytes$/\1/p' "$out/notail-$p.txt") bytes"
+done
+stack=$(sed -n 's/^C stack used: \([0-9]*\) bytes$/\1/p' "$out/notail-mcublink.txt")
+[ "$stack" -lt 36864 ] || fail "the built-in blink needs $stack bytes of C stack without tail calls; the ESP32 runner gives 48 KiB"
+
 # An obstacle 20 cm away: seven of eight LEDs, the last lit ones red.
 "$out/vein-sim" --pulse 5=1166 --stop-after 250 "$out/mcuparking.wasm" > "$out/parking.txt"
 expect "$out/parking.txt" "log: parking: 19 cm"

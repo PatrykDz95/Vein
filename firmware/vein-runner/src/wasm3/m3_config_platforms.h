@@ -83,7 +83,10 @@
 #endif
 
 #if !defined(M3_HAS_TAIL_CALL)
-#  if defined(__m68k__) || defined(__microblaze__) || defined(__powerpc__) || defined(__sh__)
+// vein-runner: Xtensa (ESP32, ESP32-S3) and Thumb-1 (Cortex-M0+, RP2040) GCC cannot sibling-call
+// through a function pointer, so musttail is a compile error there ("cannot tail-call").
+#  if defined(__m68k__) || defined(__microblaze__) || defined(__powerpc__) || defined(__sh__) || \
+      defined(__XTENSA__) || (defined(__thumb__) && !defined(__thumb2__))
 #    define M3_HAS_TAIL_CALL 0
 #  else
 #    define M3_HAS_TAIL_CALL 1
