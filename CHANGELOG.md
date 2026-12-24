@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0 (not yet tagged)
 
 - `tools/mcu`: `build`, `run` (build, upload, show the board's console), `watch` (again on every
   save) and `sim` (the simulated board)
@@ -25,8 +25,6 @@
   `--offline`), uploads over TCP (`--tcp PORT`), Wi-Fi settings
 - Examples: `mcuparking` (HC-SR04 and a WS2812 bar), `mcunet` (BME280 readings to MQTT)
 - `firmware/host-test/fake_broker.py`: the board tests publish to a broker on the CI machine
-
-## 0.1.0 (2026-12-24)
 
 - Blood programs on the microcontroller itself: `firmware/vein-runner`, an Arduino firmware with
   wasm3 inside, runs Blood programs built to WebAssembly on an ESP32 or a Raspberry Pi Pico
