@@ -305,8 +305,14 @@ typedef int8_t         i8;
 #  ifndef d_m3MaxFunctionStackHeight
 #    define d_m3MaxFunctionStackHeight           128
 #  endif
+// vein-runner: on, so a program that would overflow the C stack traps instead. The budget is a
+// ceiling that m3_NativeStackLimit cuts down to the stack the runner gave the program, less
+// the margin, which leaves room for host calls and for instructions between two checks.
 #  ifndef d_m3MaxNativeStack
-#    define d_m3MaxNativeStack                   0
+#    define d_m3MaxNativeStack                   (1024 * 1024)
+#  endif
+#  ifndef d_m3NativeStackMargin
+#    define d_m3NativeStackMargin                (16 * 1024)
 #  endif
 #  ifndef d_m3CodePageAlignSize
 #    define d_m3CodePageAlignSize                1024

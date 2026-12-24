@@ -28,7 +28,9 @@ void noInterrupts(void);
 void interrupts(void);
 class String {
   public:
+    String(const char* s = "");
     const char* c_str() const;
+    unsigned int length() const;
 };
 class Stream {
   public:
@@ -45,8 +47,28 @@ class Stream {
 void analogWriteResolution(uint8_t pin, uint8_t bits);
 void analogWriteFrequency(uint8_t pin, uint32_t freq);
 bool ledcDetach(uint8_t pin);
-unsigned int uxTaskGetStackHighWaterMark(void* task);
-struct EspClass { uint32_t getFreeHeap(); uint32_t getMaxAllocHeap(); uint64_t getEfuseMac(); };
+// FreeRTOS as ESP-IDF has it: stack sizes in bytes.
+typedef void* TaskHandle_t;
+typedef uint8_t StackType_t;
+typedef unsigned int UBaseType_t;
+typedef int BaseType_t;
+typedef uint32_t TickType_t;
+typedef struct { uint8_t opaque[400]; } StaticTask_t;
+typedef void (*TaskFunction_t)(void*);
+#define pdTRUE 1
+#define portMAX_DELAY 0xFFFFFFFFu
+TaskHandle_t xTaskCreateStaticPinnedToCore(TaskFunction_t fn, const char* name, uint32_t stack_bytes, void* arg,
+                                           UBaseType_t priority, StackType_t* stack, StaticTask_t* tcb, BaseType_t core);
+TaskHandle_t xTaskGetCurrentTaskHandle(void);
+UBaseType_t uxTaskPriorityGet(TaskHandle_t task);
+BaseType_t xPortGetCoreID(void);
+uint32_t ulTaskNotifyTake(BaseType_t clear, TickType_t wait);
+void xTaskNotifyGive(TaskHandle_t task);
+void vTaskSuspend(TaskHandle_t task);
+void vTaskDelete(TaskHandle_t task);
+#define RTC_NOINIT_ATTR
+bool psramFound(void);
+struct EspClass { uint32_t getFreeHeap(); uint32_t getMaxAllocHeap(); uint32_t getFreePsram(); uint64_t getEfuseMac(); };
 extern EspClass ESP;
 typedef struct { int owner; } portMUX_TYPE;
 #define portMUX_INITIALIZER_UNLOCKED {0}

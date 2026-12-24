@@ -1,0 +1,22 @@
+// Runs a program on a C stack of its own, sized for the board.
+//
+// wasm3 needs far more C stack where the compiler cannot make tail calls (Xtensa: ESP32,
+// ESP32-S3; Cortex-M0+: RP2040) than where it can (RISC-V: ESP32-C3, C6; Cortex-M33: RP2350).
+// The Arduino loop task's or core's stack is too small either way, so the program gets a stack
+// allocated for it: a FreeRTOS task on ESP32, a stack switch on RP2040 and RP2350. wasm3 is told
+// where that stack ends, so a program that needs more traps ("out of C stack") instead of
+// overwriting memory.
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+
+extern "C" {
+#include "vein_host.h"
+}
+
+typedef struct {
+    uint32_t size;  // bytes of C stack the program got; 0: it ran on the caller's stack
+    uint32_t used;  // the most of it the program used
+} vein_stack_report;
+
+void vein_run(const uint8_t* wasm, size_t len, vein_run_result* out, vein_stack_report* stack);

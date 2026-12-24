@@ -5,15 +5,11 @@
 //
 // Arduino IDE: open this folder, pick your board and port, Upload. Serial Monitor at 115200.
 // On an ESP32, Tools > Partition Scheme: "Huge APP (3MB No OTA/1MB SPIFFS)" (the default is too
-// small). On a Pico, choose a Flash Size with room for a filesystem so uploads survive a reset.
+// small), and on a board with PSRAM, Tools > PSRAM: enabled. On a Pico, choose a Flash Size with
+// room for a filesystem so uploads survive a reset.
 
 #include <Arduino.h>
 #include <stdio.h>
-
-#if defined(ESP32) || defined(ARDUINO_ARCH_RP2040)
-#include <LittleFS.h>
-#define VEIN_HAS_FS 1
-#endif
 
 extern "C" {
 #include "src/vein_abi.h"
@@ -23,6 +19,8 @@ extern "C" {
 }
 #include "src/default_app.h"
 #include "src/vein_board_arduino.h"
+#include "src/vein_run.h"
+#include "src/vein_store.h"
 
 #if VEIN_HAS_WIFI
 #include <WiFi.h>
@@ -35,27 +33,25 @@ extern "C" {
 #if !defined(ESP_ARDUINO_VERSION_MAJOR) || ESP_ARDUINO_VERSION_MAJOR < 3
 #error "vein-runner needs the ESP32 Arduino core 3.0 or newer (Tools > Board > Boards Manager)"
 #endif
-// wasm3 and the program run on the loop task. With tail calls (RISC-V: ESP32-C3, C6) a BME280
-// and display program needs ~23 KB of it; without (Xtensa: ESP32, ESP32-S3) several times that.
-#define VEIN_LOOP_STACK (48u * 1024u)
-SET_LOOP_TASK_STACK_SIZE(VEIN_LOOP_STACK);
+// Programs run on a stack of their own (src/vein_run.h); the loop task only takes uploads.
+SET_LOOP_TASK_STACK_SIZE(12 * 1024);
 #define VEIN_MAX_PROGRAM (192u * 1024u)
+#include <esp_system.h>
+// Set while a program runs; kept through a crash's reset, so the next start can tell.
+RTC_NOINIT_ATTR static uint32_t vein_running;
+#define VEIN_RUNNING 0x5EED0001u
 #elif defined(ARDUINO_ARCH_RP2040)
 #define VEIN_MAX_PROGRAM (128u * 1024u)
 #else
 #define VEIN_MAX_PROGRAM (48u * 1024u)
 #endif
 
-#define VEIN_RUNNER_VERSION "0.2.0"
+#define VEIN_RUNNER_VERSION "0.3.0"
 #define VEIN_BAUD 115200
-static const char PROGRAM_PATH[] = "/vein.wasm";
-static const char WIFI_PATH[] = "/wifi.txt";
 
-static const uint8_t* program = nullptr;
+static const uint8_t* program = nullptr;  // the built-in blink, or what vein_store gave us
 static uint32_t program_len = 0;
-static uint8_t* uploaded = nullptr;  // owned by us when program points at it
 static uint8_t* receiving = nullptr;
-static bool fs_ok = false;
 static bool finished = false;
 
 static void say(const char* a, const char* b = "") {
@@ -98,19 +94,6 @@ static uint8_t* upload_alloc(void*, uint32_t size) {
     return receiving;
 }
 
-static void save_program() {
-#ifdef VEIN_HAS_FS
-    if (!fs_ok) return;
-    File f = LittleFS.open(PROGRAM_PATH, "w");
-    if (!f) {
-        say("could not save the program; it runs until the next reset");
-        return;
-    }
-    f.write(program, program_len);
-    f.close();
-#endif
-}
-
 static void receive_upload(Stream* from) {
     vp_io io = {from, stream_read, stream_write, upload_alloc};
     uint8_t* bytes = nullptr;
@@ -122,13 +105,12 @@ static void receive_upload(Stream* from) {
         say("upload failed: ", err);
         return;
     }
-    free(uploaded);
-    uploaded = bytes;
     receiving = nullptr;
-    program = uploaded;
+    bool saved = false;
+    program = vein_store_adopt(bytes, len, &saved);
     program_len = len;
     finished = false;
-    save_program();
+    if (!saved) say("could not save the program; it runs until the next reset");
 }
 
 // --- Wi-Fi ---
@@ -167,20 +149,9 @@ static void wifi_connect(const char* ssid, const char* pass) {
 }
 
 static void wifi_start_saved() {
-#if defined(VEIN_HAS_FS) && VEIN_HAS_WIFI
-    if (!fs_ok || !LittleFS.exists(WIFI_PATH)) return;
-    File f = LittleFS.open(WIFI_PATH, "r");
-    if (!f) return;
-    char buf[200];
-    size_t n = f.read((uint8_t*)buf, sizeof buf - 1);
-    f.close();
-    buf[n] = 0;
-    char* pass = strchr(buf, '\n');
-    if (!pass) return;
-    *pass++ = 0;
-    char* end = strchr(pass, '\n');
-    if (end) *end = 0;
-    wifi_connect(buf, pass);
+#if VEIN_HAS_WIFI
+    char ssid[64], pass[96];
+    if (vein_store_wifi(ssid, sizeof ssid, pass, sizeof pass)) wifi_connect(ssid, pass);
 #endif
 }
 
@@ -192,18 +163,7 @@ static void receive_wifi(Stream* from) {
         say("wifi settings failed: ", err);
         return;
     }
-#ifdef VEIN_HAS_FS
-    if (fs_ok) {
-        File f = LittleFS.open(WIFI_PATH, "w");
-        if (f) {
-            f.print(ssid);
-            f.print("\n");
-            f.print(pass);
-            f.print("\n");
-            f.close();
-        }
-    }
-#endif
+    if (!vein_store_save_wifi(ssid, pass)) say("could not save the Wi-Fi settings; they last until the next reset");
     wifi_connect(ssid, pass);
 }
 
@@ -217,26 +177,31 @@ static void handle_pending() {
 }
 
 static void load_program() {
-#ifdef VEIN_HAS_FS
-    if (fs_ok && LittleFS.exists(PROGRAM_PATH)) {
-        File f = LittleFS.open(PROGRAM_PATH, "r");
-        size_t len = f ? f.size() : 0;
-        uint8_t* bytes = len > 0 && len <= VEIN_MAX_PROGRAM ? (uint8_t*)malloc(len) : nullptr;
-        if (bytes && f.read(bytes, len) == len) {
-            uploaded = bytes;
-            program = bytes;
-            program_len = len;
-            f.close();
-            say("loaded the saved program");
-            return;
-        }
-        free(bytes);
-        if (f) f.close();
+    uint32_t len = 0;
+    const uint8_t* saved = vein_store_program(&len);
+    if (saved != nullptr) {
+        program = saved;
+        program_len = len;
+        say("loaded the saved program");
+        return;
     }
-#endif
     program = vein_default_app;
     program_len = vein_default_app_len;
     say("no saved program: running the built-in blink");
+}
+
+// After a crash (a stack overflow, say), the program is not started again by itself, or the
+// board would crash and restart forever. Reset, or an upload, runs it again.
+static bool crashed_last_time() {
+#if defined(ESP32)
+    esp_reset_reason_t why = esp_reset_reason();
+    bool crashed = vein_running == VEIN_RUNNING &&
+                   (why == ESP_RST_PANIC || why == ESP_RST_INT_WDT || why == ESP_RST_TASK_WDT || why == ESP_RST_WDT);
+    vein_running = 0;
+    return crashed;
+#else
+    return false;
+#endif
 }
 
 void setup() {
@@ -254,20 +219,21 @@ void setup() {
     Serial.print(VEIN_MAX_PROGRAM / 1024);
     Serial.print(" KB, free heap ");
     Serial.println(free_heap());
-#ifdef VEIN_HAS_FS
-#if defined(ESP32)
-    fs_ok = LittleFS.begin(true);
-#else
-    fs_ok = LittleFS.begin();
-#endif
-    if (!fs_ok) say("no filesystem: uploads last until the next reset");
-#endif
+    if (!vein_store_begin(VEIN_MAX_PROGRAM)) say("nowhere to save programs: uploads last until the next reset");
+    bool crashed = crashed_last_time();
     // The uploader resets most boards when it opens the port: listen before anything else.
     start = millis();
     while (millis() - start < 1500 && !vb_poll()) delay(5);
     if (vein_pending_kind()) handle_pending();
     wifi_start_saved();
-    if (program == nullptr) load_program();
+    if (program == nullptr) {
+        load_program();
+        if (crashed) {
+            say("the program crashed the board last time, so it does not start by itself now;");
+            say("press reset to run it again, or upload another");
+            finished = true;
+        }
+    }
 }
 
 void loop() {
@@ -280,31 +246,38 @@ void loop() {
         delay(10);
         return;
     }
-    char line[96];
+    char line[112];
     vein_memory_reset();
-    unsigned long largest = vein_largest_block();
-    if (largest) {
-        snprintf(line, sizeof line, "starting the program: %lu KB free, largest block %lu KB",
-                 (unsigned long)(vein_free_memory() / 1024), largest / 1024);
-    } else {
-        snprintf(line, sizeof line, "starting the program: %lu KB free", (unsigned long)(vein_free_memory() / 1024));
+    int n = snprintf(line, sizeof line, "starting the program: %lu KB free", (unsigned long)(vein_free_memory() / 1024));
+    if (vein_largest_block()) {
+        n += snprintf(line + n, sizeof line - n, ", largest block %lu KB", (unsigned long)(vein_largest_block() / 1024));
     }
+#if defined(ESP32)
+    if (psramFound()) snprintf(line + n, sizeof line - n, ", PSRAM %lu KB free", (unsigned long)(ESP.getFreePsram() / 1024));
+#endif
     say(line);
     vein_run_result r;
-    vein_host_run(program, program_len, &r);
+    vein_stack_report stack;
+#if defined(ESP32)
+    vein_running = VEIN_RUNNING;
+#endif
+    vein_run(program, program_len, &r, &stack);
+#if defined(ESP32)
+    vein_running = 0;
+#endif
     say(r.message);
     if (vein_memory_lowest()) {
         snprintf(line, sizeof line, "lowest free memory while it ran: %lu KB", (unsigned long)(vein_memory_lowest() / 1024));
         say(line);
     }
-#if defined(ESP32)
-    // The most C stack any program has used since the board started, against what it has.
-    // wasm3 cannot tail-call on Xtensa (ESP32, ESP32-S3), so programs there need much more.
-    snprintf(line, sizeof line, "C stack: at most %lu KB used of %lu KB",
-             (unsigned long)((VEIN_LOOP_STACK - uxTaskGetStackHighWaterMark(NULL)) / 1024),
-             (unsigned long)(VEIN_LOOP_STACK / 1024));
-    say(line);
-#endif
+    if (stack.size) {
+        snprintf(line, sizeof line, "C stack: %lu KB used of %lu KB", (unsigned long)((stack.used + 1023) / 1024),
+                 (unsigned long)(stack.size / 1024));
+        say(line);
+    }
+    if (r.status == VEIN_RUN_TRAP && strstr(r.message, "C stack")) {
+        say("a board with PSRAM, an ESP32-C3 or C6, or a Pico 2 gives programs more (docs/microcontrollers.md)");
+    }
     if (r.status != VEIN_RUN_STOPPED) {
         finished = true;
         say("waiting for a new program (or press reset to run this one again)");

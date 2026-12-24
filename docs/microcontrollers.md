@@ -24,7 +24,8 @@ on the board and in tests.
 | --- | --- | --- |
 | ESP32-C3, ESP32-C6 (RISC-V) | 400-512 KB | Best fit: wasm3 runs with tail calls, so programs need little C stack |
 | Raspberry Pi Pico 2 W, Pico 2 (RP2350) | 520 KB | Best fit, for the same reason; Wi-Fi on the 2 W |
-| ESP32, ESP32-S3 (Xtensa) | 520 KB, 512 KB | Small programs: no tail calls on Xtensa (see Memory) |
+| ESP32, ESP32-S3 with PSRAM | 520 KB, 512 KB + PSRAM | Good: programs get a 128 KB stack and their heap in PSRAM |
+| ESP32, ESP32-S3 (Xtensa) | 520 KB, 512 KB | Small and middle-sized programs: no tail calls on Xtensa (see Memory) |
 | Raspberry Pi Pico W, Pico (RP2040) | 264 KB | Small programs only: little RAM and no tail calls |
 | ESP8266, Arduino Uno/Nano | 80 KB, 2 KB | No: a WebAssembly program needs at least 64 KB of memory |
 
@@ -36,11 +37,13 @@ on the board and in tests.
    folder; there is no library to install.
 3. Pick your board and port. On an ESP32, set **Tools > Partition Scheme** to
    "Huge APP (3MB No OTA/1MB SPIFFS)": the runner, with Wi-Fi and wasm3, does not fit the default
-   1.2 MB, and the 1 MB filesystem keeps uploaded programs. On a Pico, choose a **Flash Size**
+   1.2 MB, and the 1 MB partition after it keeps uploaded programs. On a board with PSRAM
+   (ESP32-WROVER, most ESP32-S3 boards), also turn **Tools > PSRAM** on: programs then get far
+   more room. On a Pico, choose a **Flash Size**
    with a filesystem (for example "2MB (Sketch: 1MB, FS: 1MB)") so uploaded programs survive a
    reset.
 4. Upload, then open the Serial Monitor at 115200 baud. You should see
-   `vein-runner 0.2.0 ready: ABI 2, ...` and the built-in program blinking the board's LED.
+   `vein-runner 0.3.0 ready: ABI 2, ...` and the built-in program blinking the board's LED.
 
 Programs need the runner they were built for: one that uses a function the runner lacks is
 refused when it loads, with the function's name. Reflash the runner after updating Vein.
@@ -190,26 +193,41 @@ Measured with the same wasm3 build on a 32-bit simulated board (`firmware/host-t
 | BME280 to MQTT over Wi-Fi (uploaded) | 35 KB | ~230 KB | 23 KB | 113 KB |
 
 Each program gets 64 KB of WebAssembly memory, the smallest a module can have; wasm3's compiled
-code takes most of the rest. An uploaded program also sits in RAM.
+code takes most of the rest. The sim counts the program's own bytes too; on an ESP32 those stay
+in flash (below), so take the program's size off there.
 
 **C stack and tail calls.** wasm3 moves from one instruction to the next with a tail call. GCC
 can make those on RISC-V (ESP32-C3, C6) and on the Pico 2's Cortex-M33, but not on Xtensa
 (ESP32, ESP32-S3), whose register windows rule it out
 ([wasm3 #74](https://github.com/wasm3/wasm3/issues/74)), or on the first Pico's Cortex-M0+.
 There every instruction can cost a stack frame until the function returns: the last column, an
-estimate from a sim built without tail calls (x86 frames, which err high). The runner gives the
-loop task 48 KB, so on an ESP32 today the blink and the lamp fit and the larger programs do not.
-After each program the runner logs `C stack: at most N KB used of 48 KB` on ESP32 boards.
+estimate from a sim built without tail calls (x86 frames, which err high).
+
+So the runner gives each program a C stack of its own, sized for the board, rather than the
+loop task's:
+
+| Board | C stack per program |
+| --- | --- |
+| ESP32, ESP32-S3 with PSRAM | 128 KB; wasm3's heap goes to PSRAM, leaving internal RAM for it |
+| ESP32, ESP32-S3 without | What internal RAM allows after about 192 KB for the program: 40 to 96 KB |
+| ESP32-C3, C6, Pico 2, Pico | 40 KB |
+
+wasm3 is told where that stack ends, so a program that needs more stops with `out of C stack`
+instead of overwriting memory. After each program the runner logs how much it used:
+`C stack: 31 KB used of 96 KB`. If a program crashes the board all the same, the runner does not
+start it again by itself after the restart (an ESP32 would otherwise crash and restart for ever):
+reset, or upload a program, to run one.
+
+**Programs stay in flash on an ESP32.** An upload is written to the partition after the app
+(the "spiffs" one) and run from there, mapped into memory, so it takes no RAM; Wi-Fi settings go
+to NVS. On a Pico the program is a LittleFS file read into RAM.
 
 **Wi-Fi** takes about 45 KB of an ESP32's heap
 ([measured on arduino-esp32 3.0.7](https://forum.arduino.cc/t/esp32-using-more-than-50-000-bytes-of-memory-for-wifi/1378106):
-about 311 KB free before, 264 KB after, with the default 8 KB loop stack). With the runner's 48 KB
-loop stack, a 200 KB program and Wi-Fi together are too much for a plain ESP32; an ESP32-C3 or C6,
-or a Pico 2 W, has the room. The runner logs the free heap when a program starts and the lowest
-point while it ran.
-
-Plans for the ESP32: run programs from flash instead of copying them into RAM, and on boards
-with PSRAM put wasm3's heap there and give the program a much larger stack.
+about 311 KB free before, 264 KB after). On a plain ESP32 with Wi-Fi on, that leaves a
+middle-sized program about 60-70 KB of stack, which is not enough for the MQTT example; with PSRAM,
+or on an ESP32-C3 or C6, or a Pico 2 W, it fits. The runner logs the free heap when a program
+starts and the lowest point while it ran.
 
 ## Limits
 

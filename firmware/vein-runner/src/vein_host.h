@@ -28,6 +28,10 @@ typedef struct {
 #define VEIN_WASM3_STACK (8 * 1024)
 #endif
 
+// The low end of the stack the next vein_host_run calls will run on, or NULL when unknown. With
+// it, wasm3 traps with "stack overflow" before the program runs past the end of that stack.
+void vein_host_set_stack(void* low_end);
+
 // Runs vein_main of the module in wasm[0..len). The bytes must stay valid during the call.
 void vein_host_run(const uint8_t* wasm, size_t len, vein_run_result* out);
 

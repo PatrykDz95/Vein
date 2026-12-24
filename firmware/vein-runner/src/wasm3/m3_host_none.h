@@ -21,9 +21,14 @@
 #include "m3_core.h"
 #include "m3_host.h"
 
+// vein-runner: the embedder runs Wasm on a stack it allocated and says where that stack's low
+// end is (vein_host_set_stack), so d_m3MaxNativeStack can trap before the stack runs out.
+// NULL, as before, when nobody has said.
+void* volatile m3_hostStackBase = NULL;
+
 void* m3_HostStackBase (void)
 {
-    return NULL;
+    return m3_hostStackBase;
 }
 
 void m3_HostInstallInterruptHandler (IM3Runtime io_runtime)

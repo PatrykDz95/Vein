@@ -1,0 +1,30 @@
+// Where uploaded programs and Wi-Fi settings live across resets.
+//
+// ESP32: the program goes to the flash partition named "spiffs" as raw bytes and runs from there,
+// mapped into memory, so it takes no RAM; Wi-Fi settings go to NVS. RP2040: both are LittleFS
+// files, and the program is read into RAM. Other boards keep nothing.
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+
+// Finds the storage; false if there is none, and then programs last until the next reset.
+// `max_program` is the largest program the runner takes.
+bool vein_store_begin(uint32_t max_program);
+
+// The saved program, or nullptr. Valid until vein_store_release or the next vein_store_adopt.
+const uint8_t* vein_store_program(uint32_t* len);
+
+// Takes a program received into `bytes` (malloc'd): saves it and returns where to run it from,
+// which on an ESP32 is flash, `bytes` being freed. If it cannot be saved, returns `bytes`, and
+// the program runs from RAM until the next reset; *saved says which.
+const uint8_t* vein_store_adopt(uint8_t* bytes, uint32_t len, bool* saved);
+
+// Lets go of the current program: unmaps it, or frees the RAM copy.
+void vein_store_release();
+
+bool vein_store_save_wifi(const char* ssid, const char* pass);
+// The saved Wi-Fi settings, as C strings; false if there are none.
+bool vein_store_wifi(char* ssid, size_t ssid_cap, char* pass, size_t pass_cap);
+
+// What the storage is, for the log: "flash partition", "LittleFS" or "none".
+const char* vein_store_kind();

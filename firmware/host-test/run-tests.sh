@@ -41,13 +41,17 @@ expect "$out/nosensor.txt" "log: weather: no BME280 at 0x76 or 0x77"
 # wasm3 cannot tail-call on Xtensa (ESP32, ESP32-S3) or Cortex-M0+ (RP2040), so each executed
 # instruction there can cost a C stack frame. A 32-bit sim built that way estimates what programs
 # need there (x86 passes arguments on the stack, so it errs on the high side).
-CC="${CC:-cc} -m32" "$here/build.sh" "$out/vein-sim-notail" -DM3_HAS_TAIL_CALL=0 -fno-optimize-sibling-calls > /dev/null
+CC="${CC:-cc} -m32" "$here/build.sh" "$out/vein-sim-notail" -DM3_HAS_TAIL_CALL=0 -fno-optimize-sibling-calls \
+    -Dd_m3NativeStackMargin=16384 > /dev/null
 for p in mcublink mculamp mcuparking mcuweather; do
     "$out/vein-sim-notail" --bme280 --ssd1306 --pulse 5=1166 --at 1500:17=1 --stop-after 3000 "$out/$p.wasm" > "$out/notail-$p.txt" 2>&1 || true
     echo "C stack without tail calls, $p: $(sed -n 's/^C stack used: \([0-9]*\) bytes$/\1/p' "$out/notail-$p.txt") bytes"
 done
 stack=$(sed -n 's/^C stack used: \([0-9]*\) bytes$/\1/p' "$out/notail-mcublink.txt")
-[ "$stack" -lt 36864 ] || fail "the built-in blink needs $stack bytes of C stack without tail calls; the ESP32 runner gives 48 KiB"
+[ "$stack" -lt 36864 ] || fail "the built-in blink needs $stack bytes of C stack without tail calls; the runner gives at least 40 KiB"
+# On a stack too small for it, as the runner gives a plain ESP32, a program traps cleanly.
+"$out/vein-sim-notail" --bme280 --ssd1306 --c-stack 49152 --stop-after 3000 "$out/mcuweather.wasm" > "$out/small-stack.txt" 2>&1 || true
+expect "$out/small-stack.txt" "result: out of C stack: the program needs more than it got"
 
 # An obstacle 20 cm away: seven of eight LEDs, the last lit ones red.
 "$out/vein-sim" --pulse 5=1166 --stop-after 250 "$out/mcuparking.wasm" > "$out/parking.txt"
@@ -127,8 +131,10 @@ src="$root/firmware/vein-runner/src"
 stubs="$here/arduino-stubs"
 for board in -DESP32 -DARDUINO_ARCH_RP2040 "-DARDUINO_ARCH_RP2040 -DARDUINO_RASPBERRY_PI_PICO_W" -DARDUINO_GENERIC; do
     # shellcheck disable=SC2086 # $board may hold two defines
-    c++ -std=gnu++17 -Wall -Wextra -Werror -Wno-unused-parameter -fsyntax-only -DARDUINO=10819 $board \
-        -I"$stubs" -I"$src" "$src/vein_board_arduino.cpp"
+    for f in vein_board_arduino.cpp vein_store.cpp vein_run.cpp; do
+        c++ -std=gnu++17 -Wall -Wextra -Werror -Wno-unused-parameter -fsyntax-only -DARDUINO=10819 $board \
+            -I"$stubs" -I"$src" "$src/$f"
+    done
     # shellcheck disable=SC2086
     (cd "$root/firmware/vein-runner" && c++ -std=gnu++17 -Wall -Wextra -Werror -Wno-unused-parameter -fsyntax-only \
         -DARDUINO=10819 $board -I"$stubs" -x c++ vein-runner.ino)

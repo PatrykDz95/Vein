@@ -140,6 +140,39 @@ void* m3_Realloc_Impl (void* i_ptr, size_t i_newSize, size_t i_oldSize)
     return newPtr;
 }
 
+#elif defined(ESP_PLATFORM)
+
+// vein-runner: on an ESP32 with PSRAM, wasm3's heap goes there first, which leaves internal RAM
+// to the program's C stack and to Wi-Fi. Without PSRAM these are plain allocations.
+#include "esp_heap_caps.h"
+
+void* m3_Malloc_Impl (size_t i_size)
+{
+    return heap_caps_calloc_prefer(i_size, 1, 2, MALLOC_CAP_SPIRAM, MALLOC_CAP_DEFAULT);
+}
+
+void m3_Free_Impl (void* io_ptr)
+{
+    heap_caps_free(io_ptr);
+}
+
+void* m3_Realloc_Impl (void* i_ptr, size_t i_newSize, size_t i_oldSize)
+{
+    if (M3_UNLIKELY(i_newSize == i_oldSize)) {
+        return i_ptr;
+    }
+
+    void* newPtr = heap_caps_realloc_prefer(i_ptr, i_newSize, 2, MALLOC_CAP_SPIRAM, MALLOC_CAP_DEFAULT);
+
+    if (M3_LIKELY(newPtr)) {
+        if (i_newSize > i_oldSize) {
+            memset((u8*)newPtr + i_oldSize, 0x0, i_newSize - i_oldSize);
+        }
+        return newPtr;
+    }
+    return NULL;
+}
+
 #else
 
 void* m3_Malloc_Impl (size_t i_size)

@@ -267,6 +267,12 @@ static M3Result link_imports(IM3Module module, const char** missing) {
     return m3Err_none;
 }
 
+extern void* volatile m3_hostStackBase;  // wasm3/m3_host_none.h
+
+void vein_host_set_stack(void* low_end) {
+    m3_hostStackBase = low_end;
+}
+
 void vein_host_run(const uint8_t* wasm, size_t len, vein_run_result* out) {
     memset(out, 0, sizeof *out);
     IM3Environment env = m3_NewEnvironment();
@@ -299,6 +305,9 @@ void vein_host_run(const uint8_t* wasm, size_t len, vein_run_result* out) {
     if (r == VEIN_TRAP_STOP || (r && strcmp(r, VEIN_TRAP_STOP) == 0)) {
         out->status = VEIN_RUN_STOPPED;
         snprintf(out->message, sizeof out->message, "stopped for an upload");
+    } else if (r == m3Err_trapStackOverflow) {
+        out->status = VEIN_RUN_TRAP;
+        snprintf(out->message, sizeof out->message, "out of C stack: the program needs more than it got");
     } else if (r) {
         M3ErrorInfo info;
         m3_GetErrorInfo(runtime, &info);

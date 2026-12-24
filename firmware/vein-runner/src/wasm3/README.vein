@@ -2,6 +2,12 @@ wasm3 (https://github.com/wasm3/wasm3), MIT license, copied from commit 28ecb9a
 (2026-09-29): source/*.c and source/*.h. Arduino compiles everything under a sketch's src/
 folder, so the runner carries the interpreter with it.
 
-One change, marked "vein-runner" in m3_config_platforms.h: no musttail on Xtensa (ESP32,
-ESP32-S3) or Thumb-1 (RP2040), whose GCC refuses those tail calls. The interpreter then
-dispatches with ordinary calls there, which needs more C stack per nested call.
+Changes, each marked "vein-runner":
+- m3_config_platforms.h: no musttail on Xtensa (ESP32, ESP32-S3) or Thumb-1 (RP2040), whose GCC
+  refuses those tail calls. The interpreter then dispatches with ordinary calls there, which
+  needs more C stack.
+- m3_config_platforms.h: d_m3MaxNativeStack on for microcontrollers, with a 16 KB margin, so a
+  program traps ("stack overflow") instead of overflowing the C stack.
+- m3_host_none.h: m3_HostStackBase returns m3_hostStackBase, which the runner sets to the low
+  end of the stack it runs the program on.
+- m3_core.c: on ESP32 (ESP_PLATFORM) the allocator prefers PSRAM where the board has it.

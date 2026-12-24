@@ -11,6 +11,15 @@
   under 16 KB, and on ESP32 how much C stack programs have used
 - Docs: ESP32-C3/C6 and Pico 2 W are the best fit; on Xtensa and RP2040 programs need several
   times the C stack. The board tests measure it with a sim built without tail calls
+- vein-runner 0.3.0: each program runs on a C stack of its own, sized for the board (a FreeRTOS
+  task on ESP32, a stack switch on RP2040 and RP2350): 128 KB on an ESP32 with PSRAM, 40-96 KB
+  without, 40 KB elsewhere. The loop task keeps 12 KB instead of 48
+- wasm3 knows where that stack ends: a program that needs more stops with "out of C stack"
+  instead of overwriting memory (tested in the board tests on a small stack)
+- On an ESP32 with PSRAM, wasm3's heap goes to PSRAM
+- On ESP32, uploaded programs are kept in the flash partition after the app and run from there,
+  mapped, taking no RAM; Wi-Fi settings move to NVS. RP2040 keeps LittleFS
+- After a crash, the runner does not start the program again by itself (no crash-restart loop)
 
 ## 0.1.0 (2026-12-24)
 

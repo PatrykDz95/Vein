@@ -247,6 +247,7 @@ int main(int argc, char** argv) {
     uint8_t* stack = mmap(NULL, stack_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     memset(stack, 0xA5, stack_size);
     pthread_attr_setstack(&attr, stack, stack_size);
+    vein_host_set_stack(stack);  // as the runner does, so wasm3 traps before overflowing it
     pthread_create(&th, &attr, run_job, &job);
     pthread_join(th, NULL);
     size_t untouched = 0;

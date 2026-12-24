@@ -48,8 +48,8 @@ jobs:
             fqbn: esp32:esp32:esp32:PartitionScheme=huge_app
             core: esp32:esp32
             index: https://espressif.github.io/arduino-esp32/package_esp32_index.json
-          - board: esp32s3
-            fqbn: esp32:esp32:esp32s3:PartitionScheme=huge_app
+          - board: esp32s3-psram
+            fqbn: esp32:esp32:esp32s3:PartitionScheme=huge_app,PSRAM=opi
             core: esp32:esp32
             index: https://espressif.github.io/arduino-esp32/package_esp32_index.json
           - board: esp32c3
