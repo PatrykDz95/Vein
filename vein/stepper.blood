@@ -1,0 +1,353 @@
+namespace vein
+
+// A stepper motor on a step/dir driver: A4988, DRV8825, or a TMC2208/TMC2209 in step/dir mode.
+// It moves the way the Arduino AccelStepper library moves one: speeding up at a constant
+// acceleration, cruising at the top speed, and slowing down to stop exactly on the target.
+//
+//   let m = vein.Stepper.new(2, 3).with_enable(4)   // STEP on GPIO 2, DIR on 3, EN on 4
+//   m.set_max_speed(800)                            // steps a second
+//   m.set_acceleration(1600)                        // steps a second, per second
+//   m.move_to(3200)                                 // one turn: 200 steps x 16 microsteps
+//   m.run_to_position()?                            // blocks until it gets there
+//
+// Or, to do other work while it moves, call `run` often (it takes a step when one is due):
+//
+//   m.move_to(-3200)
+//   while m.run()? { ... read a button, a sensor ... }
+//
+// Positions count steps as the driver takes them, so with microstepping (MS1-MS3 pins on an
+// A4988 or DRV8825) one full step is 2, 4, 8, 16 or 32 of them. Tie the driver's SLEEP and RESET
+// pins high (on an A4988 they can be joined); EN, if wired, is active low.
+//
+// Timing: the step pulse stays high for at least `set_pulse_width` (2 us by default; an A4988
+// needs 1 us, a DRV8825 1.9 us, a TMC2208 100 ns), and after DIR changes the first step waits as
+// long again (the drivers need 200-650 ns). Those waits are sleeps that never come back early,
+// so the minimums hold on every backend; what no backend promises is steady spacing between
+// steps. On a microcontroller each step is a few calls through the interpreter, so expect up to
+// a few thousand steps a second with some jitter; on a Raspberry Pi, Linux can delay any step by
+// tens of microseconds or more, enough to be heard at speed. Not yet measured on hardware.
+
+/// A stepper motor on a step/dir driver chip. Make one with `Stepper.new`, set its speed and
+/// acceleration, then `move_to` and `run` or `run_to_position`.
+pub struct Stepper {
+    step_pin: u32,
+    dir_pin: u32,
+    enable_pin: Option<u32>,
+    /// Top speed in steps a second.
+    max_speed: u32,
+    /// Acceleration and deceleration in steps a second, per second.
+    acceleration: u32,
+    /// Shortest step pulse, and the wait after DIR changes, in nanoseconds.
+    pulse_ns: u64,
+    /// DIR high means backwards rather than forwards.
+    invert_dir: bool,
+    position: i64,
+    target: i64,
+    /// Step count along the speed ramp (AccelStepper's n): positive while speeding up or
+    /// cruising, negative while slowing down.
+    n: i64,
+    /// The current and the first interval between steps, and the shortest one, in nanoseconds.
+    cn: u64,
+    c0: u64,
+    cmin: u64,
+    /// The interval to the next step; 0 when stopped.
+    interval: u64,
+    next_due: u64,
+    start_now: bool,
+    forward: bool,
+    dir_known: bool,
+    dir_high: bool,
+    ready: bool,
+    enabled: bool,
+}
+
+/// A motor with STEP on `step_pin` and DIR on `dir_pin`, at 1000 steps a second top speed and
+/// 1000 steps a second, per second, of acceleration, with 2 us step pulses.
+pub fn Stepper.new(step_pin: u32, dir_pin: u32) -> Stepper {
+    let s = Stepper {
+        step_pin,
+        dir_pin,
+        enable_pin: .None,
+        max_speed: 1000,
+        acceleration: 1000,
+        pulse_ns: 2_000,
+        invert_dir: false,
+        position: 0,
+        target: 0,
+        n: 0,
+        cn: 0,
+        c0: 0,
+        cmin: 0,
+        interval: 0,
+        next_due: 0,
+        start_now: false,
+        forward: true,
+        dir_known: false,
+        dir_high: false,
+        ready: false,
+        enabled: false,
+    }
+    s.c0 = first_interval_ns(s.acceleration)
+    s.cmin = shortest_interval_ns(s.max_speed)
+    s
+}
+
+/// The same motor with the driver's EN pin on `pin` (active low): it is turned on before the
+/// first step, and `disable` turns it off.
+pub fn Stepper.with_enable(move s: Stepper, pin: u32) -> Stepper {
+    let m = s
+    m.enable_pin = .Some(pin)
+    m
+}
+
+/// The same motor turning the other way for the same steps, for a motor wired the other way
+/// round: DIR is low for forward steps.
+pub fn Stepper.with_dir_inverted(move s: Stepper) -> Stepper {
+    let m = s
+    m.invert_dir = true
+    m
+}
+
+/// floor(sqrt(v)).
+priv fn isqrt(v: u64) -> u64 {
+    if v < 2 { return v }
+    let x: u64 = v
+    let y: u64 = v / 2 + 1
+    loop {
+        if y >= x { break }
+        x = y
+        y = (x + v / x) / 2
+    }
+    x
+}
+
+/// The interval between the first and the second step from standstill: 0.676 * sqrt(2 / a)
+/// seconds (David Austin's correction, which makes the later steps come out right), in
+/// nanoseconds.
+priv fn first_interval_ns(acceleration: u32) -> u64 {
+    let a: u64 = std.num.max(acceleration.to_u64(), 1)
+    isqrt(2_000_000_000_000_000_000 / a) * 676 / 1000
+}
+
+/// The interval at top speed, in nanoseconds, never under 1 us.
+priv fn shortest_interval_ns(max_speed: u32) -> u64 {
+    std.num.max(1_000_000_000 / std.num.max(max_speed.to_u64(), 1), 1_000)
+}
+
+/// The next interval along the ramp, Austin's equation 13: c - 2c / (4n + 1). It shortens while
+/// n is positive and lengthens while it is negative.
+priv fn next_interval_ns(cn: u64, n: i64) -> u64 {
+    let c: i64 = cn.to_i64()
+    let next: i64 = c - (2 * c) / (4 * n + 1)
+    if next < 1 { 1 } else { next.to_u64() }
+}
+
+/// Sets the top speed in steps a second (at least 1). Best changed while stopped: lowering it in
+/// the middle of a move slows the motor at once, not along the ramp.
+pub fn Stepper.set_max_speed(mut s: Stepper, steps_per_s: u32) {
+    s.max_speed = std.num.max(steps_per_s, 1)
+    s.cmin = shortest_interval_ns(s.max_speed)
+    // Speeding up or cruising: carry on along the ramp from the speed it is at.
+    if s.n > 0 { s.n = s.steps_to_stop() }
+}
+
+/// Sets the acceleration, and the deceleration, in steps a second, per second (at least 1).
+pub fn Stepper.set_acceleration(mut s: Stepper, steps_per_s2: u32) {
+    let a: u32 = std.num.max(steps_per_s2, 1)
+    if s.n != 0 {
+        // The same speed is a different place on a ramp of another slope.
+        s.n = s.n * s.acceleration.to_i64() / a.to_i64()
+    }
+    s.acceleration = a
+    s.c0 = first_interval_ns(a)
+}
+
+/// Sets how long the step pulse stays high, and how long DIR is held before a step after it
+/// changes. 2 us by default, enough for an A4988 (1 us) and a DRV8825 (1.9 us).
+pub fn Stepper.set_pulse_width(mut s: Stepper, d: std.time.Duration) {
+    s.pulse_ns = if d.ns > 0 { d.ns.to_u64() } else { 0 }
+}
+
+/// Where the motor is, in steps from where it started (or from the last `set_position`).
+pub fn Stepper.position(s: Stepper) -> i64 {
+    s.position
+}
+
+/// Where the motor is going.
+pub fn Stepper.target(s: Stepper) -> i64 {
+    s.target
+}
+
+/// Steps still to go to the target, negative when it lies backwards.
+pub fn Stepper.distance_to_go(s: Stepper) -> i64 {
+    s.target - s.position
+}
+
+/// The speed now in steps a second: negative when going backwards, 0 when stopped.
+pub fn Stepper.speed(s: Stepper) -> i32 {
+    if s.interval == 0 { return 0 }
+    let v: i32 = (1_000_000_000 / s.cn).to_i32()
+    if s.forward { v } else { -v }
+}
+
+/// Whether the motor is moving, or has somewhere to go.
+pub fn Stepper.is_running(s: Stepper) -> bool {
+    s.interval != 0 || s.target != s.position
+}
+
+/// Sets a new target, `position` steps from the origin. A moving motor turns towards it along
+/// the ramp: slowing down first, going past and coming back if it is too close to stop at.
+pub fn Stepper.move_to(mut s: Stepper, position: i64) {
+    s.target = position
+    // From standstill the first step goes at the next `run`; the ramp starts after it.
+    if s.interval == 0 { s.start_now = s.target != s.position }
+}
+
+/// Sets a new target `steps` from where the motor is now.
+pub fn Stepper.move_by(mut s: Stepper, steps: i64) {
+    s.move_to(s.position + steps)
+}
+
+/// Slows down to a stop as quickly as the acceleration allows, wherever that is, and makes it
+/// the target. Keep calling `run` (or call `run_to_position`) to take those steps.
+pub fn Stepper.stop(mut s: Stepper) {
+    if s.interval == 0 {
+        s.target = s.position
+        return
+    }
+    let steps: i64 = s.steps_to_stop() + 1
+    s.target = if s.forward { s.position + steps } else { s.position - steps }
+}
+
+/// Stops at once, without slowing down, and calls where the motor is now `position`: for homing
+/// against a limit switch.
+pub fn Stepper.set_position(mut s: Stepper, position: i64) {
+    s.position = position
+    s.target = position
+    s.halt()
+}
+
+/// Turns the driver on (EN low), for holding torque before a move. Moves turn it on anyway.
+pub fn Stepper.enable(mut s: Stepper) needs { Gpio } fails { Error } {
+    if s.enable_pin is .Some(pin) { Gpio.set(pin, false)? }
+    s.enabled = true
+}
+
+/// Turns the driver off (EN high): the motor turns freely and draws no current. The next step
+/// turns it on again. Without an EN pin this does nothing.
+pub fn Stepper.disable(mut s: Stepper) needs { Gpio } fails { Error } {
+    if s.enable_pin is .Some(pin) {
+        Gpio.set(pin, true)?
+        s.enabled = false
+    }
+}
+
+/// Takes a step if one is due, and returns whether the motor is still moving or has somewhere to
+/// go. Call it as often as you can, at least as often as the top speed's steps: a late call
+/// takes a late step, and the steps after it keep the spacing.
+pub fn Stepper.run(mut s: Stepper) -> bool needs { Gpio, std.sys.Clock } fails { Error } {
+    let now: u64 = std.sys.Clock.now()
+    if s.start_now {
+        s.start_now = false
+        if s.target == s.position { return false }
+        s.forward = s.target > s.position
+        s.pulse()?
+        s.plan()
+        s.next_due = now + s.interval
+        return s.is_running()
+    }
+    if s.interval == 0 { return false }
+    if now < s.next_due { return true }
+    // On time, or nearly: keep to the schedule. Later than a whole interval: start again from
+    // now rather than rush the missed steps out.
+    let at: u64 = if now - s.next_due > s.interval { now } else { s.next_due }
+    s.pulse()?
+    s.plan()
+    s.next_due = at + s.interval
+    s.is_running()
+}
+
+/// Moves to the target and returns once there, sleeping between steps.
+pub fn Stepper.run_to_position(mut s: Stepper) needs { Gpio, std.sys.Clock } fails { Error } {
+    loop {
+        if !s.run()? { break }
+        let now: u64 = std.sys.Clock.now()
+        if !s.start_now && s.next_due > now { std.sys.Clock.sleep(std.time.nanos(s.next_due - now)) }
+    }
+}
+
+/// Steps it takes to stop from the speed now: v^2 / 2a (Austin's equation 16).
+priv fn Stepper.steps_to_stop(s: Stepper) -> i64 {
+    if s.interval == 0 || s.cn == 0 { return 0 }
+    // In thousandths of a step a second, so slow speeds keep their precision.
+    let v: u64 = 1_000_000_000_000 / s.cn
+    (v * v / (2 * s.acceleration.to_u64() * 1_000_000)).to_i64()
+}
+
+priv fn Stepper.halt(mut s: Stepper) {
+    s.interval = 0
+    s.n = 0
+    s.cn = 0
+    s.start_now = false
+}
+
+/// Works out the interval to the next step, AccelStepper's computeNewSpeed in whole numbers.
+priv fn Stepper.plan(mut s: Stepper) {
+    let distance: i64 = s.target - s.position
+    let to_stop: i64 = s.steps_to_stop()
+    if distance == 0 && to_stop <= 1 {
+        s.halt()
+        return
+    }
+    if distance > 0 {
+        if s.n > 0 {
+            // Speeding up or cruising: time to slow down, or going the wrong way?
+            if to_stop >= distance || !s.forward { s.n = -to_stop }
+        } else if s.n < 0 {
+            // Slowing down: can it speed up again?
+            if to_stop < distance && s.forward { s.n = -s.n }
+        }
+    } else if distance < 0 {
+        if s.n > 0 {
+            if to_stop >= -distance || s.forward { s.n = -to_stop }
+        } else if s.n < 0 {
+            if to_stop < -distance && !s.forward { s.n = -s.n }
+        }
+    } else if s.n > 0 {
+        // On the target but too fast to stop there: slow down, go past, come back.
+        s.n = -to_stop
+    }
+    if s.n == 0 {
+        if distance == 0 {
+            s.halt()
+            return
+        }
+        // The first step from standstill.
+        s.cn = s.c0
+        s.forward = distance > 0
+    } else {
+        s.cn = std.num.max(next_interval_ns(s.cn, s.n), s.cmin)
+    }
+    s.n += 1
+    s.interval = s.cn
+}
+
+/// One step in the direction of travel: DIR first if it changed, then a pulse on STEP.
+priv fn Stepper.pulse(mut s: Stepper) needs { Gpio, std.sys.Clock } fails { Error } {
+    if !s.enabled { s.enable()? }
+    if !s.ready {
+        Gpio.set(s.step_pin, false)?
+        s.ready = true
+    }
+    let high: bool = s.forward != s.invert_dir
+    if !s.dir_known || s.dir_high != high {
+        Gpio.set(s.dir_pin, high)?
+        s.dir_known = true
+        s.dir_high = high
+        std.sys.Clock.sleep(std.time.nanos(s.pulse_ns))
+    }
+    Gpio.set(s.step_pin, true)?
+    std.sys.Clock.sleep(std.time.nanos(s.pulse_ns))
+    Gpio.set(s.step_pin, false)?
+    s.position += if s.forward { 1 } else { -1 }
+}
