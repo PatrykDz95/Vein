@@ -1,0 +1,168 @@
+namespace vein
+
+// A rotary encoder: the KY-040 module, or any incremental (quadrature) encoder with two outputs,
+// A and B (CLK and DT on a KY-040). Decoded with the state tables of Ben Buxton's Rotary library,
+// which only count a step once the outputs have gone all the way through it, so contact bounce,
+// and a knob nudged and let back, count nothing.
+//
+//   let e = vein.Encoder.new(5, 6)         // A (CLK) on GPIO 5, B (DT) on GPIO 6
+//   let b = vein.Button.new(7)             // the knob's push switch (SW), if it has one
+//   loop {
+//       let turned: i32 = e.poll()?         // +1 a click clockwise, -1 anticlockwise, else 0
+//       if b.poll()? == .Some(.Click) { ... }
+//       std.sys.Clock.sleep(std.time.millis(1))
+//   }
+//
+// Wiring: A and B to two GPIO pins, C (or GND) to ground; `poll` turns on the pins' pull-ups (a
+// KY-040 has its own as well). If it counts the wrong way, swap A and B.
+//
+// The encoder is read by polling, so a knob turned faster than the polls can lose steps: poll
+// every millisecond or so (a KY-040 turned briskly changes every 2-3 ms). Counting with pin
+// interrupts, or the ESP32's pulse counter, in the firmware is not there yet.
+
+/// How many counts an encoder gives for each full cycle of its outputs (four changes of A and B).
+@derive(Copy, Show, std.Eq)
+pub enum EncoderStep {
+    /// One a cycle: one a click on a KY-040 and most knobs with clicks, which rest with A and B
+    /// both high.
+    Full,
+    /// Two a cycle, for knobs that click at both rest positions (A and B both high, both low).
+    Half,
+    /// Every change of A or B, four a cycle: for encoders without clicks, at four times the
+    /// resolution. Bounce counts here, but forwards and back, so it cancels out.
+    Quarter,
+}
+
+/// Buxton's full-step table: 7 states x the 4 levels of A and B (A as bit 1, B as bit 0).
+/// 0x10 in an entry is a step forwards, 0x20 a step back.
+priv const ENCODER_FULL: [u8; 28] = [
+    0u8, 2u8, 4u8, 0u8,
+    3u8, 0u8, 1u8, 16u8,
+    3u8, 2u8, 0u8, 0u8,
+    3u8, 2u8, 1u8, 0u8,
+    6u8, 0u8, 4u8, 0u8,
+    6u8, 5u8, 0u8, 32u8,
+    6u8, 5u8, 4u8, 0u8,
+]
+
+/// Buxton's half-step table: 6 states x 4 levels, laid out as `ENCODER_FULL`.
+priv const ENCODER_HALF: [u8; 24] = [
+    3u8, 2u8, 1u8, 0u8,
+    35u8, 0u8, 1u8, 0u8,
+    19u8, 2u8, 0u8, 0u8,
+    3u8, 5u8, 4u8, 0u8,
+    3u8, 3u8, 4u8, 16u8,
+    3u8, 5u8, 3u8, 32u8,
+]
+
+/// A rotary encoder on two GPIO pins. Make one with `Encoder.new`, then `poll` it often.
+@derive(Copy)
+pub struct Encoder {
+    a: u32,
+    b: u32,
+    step: EncoderStep,
+    /// Turn on the pins' pull-ups at the first poll.
+    pull: bool,
+    started: bool,
+    state: u8,
+    last: u8,
+    position: i64,
+}
+
+/// An encoder with A on `a` and B on `b`, one count a click (`EncoderStep.Full`). Clockwise, as
+/// a KY-040 is usually wired, A changes before B and counts up.
+pub fn Encoder.new(a: u32, b: u32) -> Encoder {
+    Encoder { a, b, step: .Full, pull: true, started: false, state: 0, last: 3, position: 0 }
+}
+
+/// The same encoder counting `step` at a time.
+pub fn Encoder.with_step(e: Encoder, step: EncoderStep) -> Encoder {
+    let m = e
+    m.step = step
+    m
+}
+
+/// Counts so far: up clockwise, down anticlockwise.
+pub fn Encoder.position(e: Encoder) -> i64 {
+    e.position
+}
+
+/// Calls where the knob is now `position`.
+pub fn Encoder.set_position(mut e: Encoder, position: i64) {
+    e.position = position
+}
+
+priv fn encoder_pull_up(pin: u32) needs { Gpio } fails { Error } {
+    let pulled: Result<(), Error> = try Gpio.input(pin, Pull.Up)
+    if pulled is .Err(e) {
+        if e != .Unsupported { fail e }
+    }
+}
+
+/// Where `code` (A as bit 1, B as bit 0) sits in a forward cycle: 11, 01, 00, 10.
+priv fn encoder_phase(code: u8) -> u8 {
+    match code {
+        3 => 0,
+        1 => 1,
+        0 => 2,
+        _ => 3,
+    }
+}
+
+/// One change of A or B: +1 one way round the cycle, -1 the other, 0 for no change or for both
+/// changing at once (a step missed between polls, which cannot tell the way).
+priv fn encoder_quarter(from: u8, to: u8) -> i32 {
+    let p: u8 = encoder_phase(from)
+    let q: u8 = encoder_phase(to)
+    if (p + 1) % 4 == q { 1 } else if (q + 1) % 4 == p { -1 } else { 0 }
+}
+
+priv fn encoder_count(entry: u8) -> i32 {
+    if (entry & 0x10) != 0 { 1 } else if (entry & 0x20) != 0 { -1 } else { 0 }
+}
+
+/// Reads A and B once and returns the counts since the last poll: +1, -1 or 0. The first poll
+/// only notes where the knob is.
+pub fn Encoder.poll(mut e: Encoder) -> i32 needs { Gpio } fails { Error } {
+    if !e.started && e.pull {
+        encoder_pull_up(e.a)?
+        encoder_pull_up(e.b)?
+    }
+    let a: u8 = if Gpio.get(e.a)? { 2 } else { 0 }
+    let b: u8 = if Gpio.get(e.b)? { 1 } else { 0 }
+    let code: u8 = a | b
+    if !e.started {
+        e.started = true
+        e.last = code
+        return 0
+    }
+    let counted: i32 = match e.step {
+        .Full => {
+            let entry: u8 = ENCODER_FULL[(e.state.to_u64() * 4) + code.to_u64()]
+            e.state = entry & 0x0F
+            encoder_count(entry)
+        },
+        .Half => {
+            let entry: u8 = ENCODER_HALF[(e.state.to_u64() * 4) + code.to_u64()]
+            e.state = entry & 0x0F
+            encoder_count(entry)
+        },
+        .Quarter => encoder_quarter(e.last, code),
+    }
+    e.last = code
+    e.position += counted.to_i64()
+    counted
+}
+
+/// Polls every half millisecond for `d` and returns the counts in that time.
+pub fn Encoder.track(mut e: Encoder, d: std.time.Duration) -> i32 needs { Gpio, std.sys.Clock } fails { Error } {
+    let start: u64 = std.sys.Clock.now()
+    let length: u64 = if d.ns > 0 { d.ns.to_u64() } else { 0 }
+    let total: i32 = 0
+    loop {
+        total += e.poll()?
+        if std.sys.Clock.now() - start >= length { break }
+        std.sys.Clock.sleep(std.time.nanos(500_000))
+    }
+    total
+}

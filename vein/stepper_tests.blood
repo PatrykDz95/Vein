@@ -1,0 +1,262 @@
+namespace vein
+
+// A stepper with STEP on GPIO 2, DIR on 3 and EN on 4, on the simulated board, whose clock counts
+// microseconds and moves only when the program sleeps (the tests wait with `BoardHal.sleep_us`,
+// the simulated board's own sleep). Default ramp: 1000 steps/s top speed,
+// 1000 steps/s^2, so 500 steps to reach top speed and 500 to stop.
+
+/// When each step pulse began on `pin`, in microseconds.
+priv fn rises(pin: u32) -> Vec<u64> needs { BoardBench } {
+    let out: Vec<u64> = []
+    for w in BoardBench.writes().view_of() {
+        if w.pin == pin && w.high { out.push(w.at_us) }
+    }
+    out
+}
+
+/// The writes to `pin`, in order.
+priv fn writes_to(pin: u32) -> Vec<BoardWrite> needs { BoardBench } {
+    let out: Vec<BoardWrite> = []
+    for w in BoardBench.writes().view_of() {
+        if w.pin == pin { out.push(w) }
+    }
+    out
+}
+
+test "a long move speeds up, cruises and slows down, and takes exactly its steps" {
+    provide { BoardSim, BoardClock, Board } {
+        let m = Stepper.new(2, 3)
+        m.move_to(2000)
+        m.run_to_position()?
+        assert m.position() == 2000
+        assert !m.is_running()
+        assert m.speed() == 0
+        let r = rises(2)
+        assert r.len() == 2000
+        // The first interval: 0.676 * sqrt(2 / 1000) s, Austin's first step.
+        let first: u64 = r[1] - r[0]
+        assert first >= 30_200 && first <= 30_260
+        // Speeding up: each interval no longer than the one before (1 us for the clock's
+        // rounding), and never shorter than the top speed's 1 ms.
+        let accel: u64 = 0
+        for i in 2..r.len() {
+            let d: u64 = r[i] - r[i - 1]
+            assert d >= 999
+            if i < 400 { assert d <= r[i - 1] - r[i - 2] + 1 }
+            if i > 1600 { assert d + 1 >= r[i - 1] - r[i - 2] }
+            if i < 1000 && d > 1001 { accel += 1 }
+        }
+        // About 500 steps to reach 1000 steps/s (v^2 / 2a), then 1 ms apart.
+        assert accel >= 480 && accel <= 520
+        assert r[1000] - r[999] >= 999 && r[1000] - r[999] <= 1001
+        // Slowing down mirrors speeding up.
+        let last: u64 = r[1999] - r[1998]
+        assert last >= 20_000
+        // 1 s up, 1 s at top speed, 1 s down, less 1.5 % for Austin's approximation.
+        let total: u64 = r[1999] - r[0]
+        assert total >= 2_940_000 && total <= 3_000_000
+    }
+}
+
+test "DIR is set, and held, before the first step each way" {
+    provide { BoardSim, BoardClock, Board } {
+        let m = Stepper.new(2, 3)
+        m.move_to(-50)
+        m.run_to_position()?
+        assert m.position() == -50
+        let dir = writes_to(3)
+        assert dir.len() == 1
+        assert !dir[0].high
+        let r = rises(2)
+        assert r.len() == 50
+        assert dir[0].at_us + 2 <= r[0]
+        m.move_to(0)
+        m.run_to_position()?
+        assert m.position() == 0
+        let dir2 = writes_to(3)
+        assert dir2.len() == 2
+        assert dir2[1].high
+        let r2 = rises(2)
+        assert r2.len() == 100
+        assert dir2[1].at_us + 2 <= r2[50]
+        assert dir2[1].at_us > r2[49]
+    }
+}
+
+test "a motor wired the other way round gets DIR low for forward steps" {
+    provide { BoardSim, BoardClock, Board } {
+        let m = Stepper.new(2, 3).with_dir_inverted()
+        m.move_to(5)
+        m.run_to_position()?
+        assert m.position() == 5
+        assert !BoardBench.level(3)
+    }
+}
+
+test "EN goes low before the first step, and disable lets the motor go" {
+    provide { BoardSim, BoardClock, Board } {
+        let m = Stepper.new(2, 3).with_enable(4)
+        assert writes_to(4).len() == 0
+        m.move_to(10)
+        m.run_to_position()?
+        let en = writes_to(4)
+        assert en.len() == 1
+        assert !en[0].high
+        assert en[0].at_us <= rises(2)[0]
+        m.disable()?
+        assert BoardBench.level(4)
+        m.move_by(-10)
+        m.run_to_position()?
+        assert !BoardBench.level(4)
+        assert m.position() == 0
+    }
+}
+
+test "each step pulse is at least the pulse width long" {
+    provide { BoardSim, BoardClock, Board } {
+        let m = Stepper.new(2, 3)
+        m.move_to(20)
+        m.run_to_position()?
+        m.set_pulse_width(std.time.nanos(5_000))
+        m.move_to(40)
+        m.run_to_position()?
+        let w = writes_to(2)
+        let up: u64 = 0
+        let high: bool = false
+        let pulses: u64 = 0
+        for x in w.view_of() {
+            if x.high {
+                up = x.at_us
+                high = true
+            } else if high {
+                high = false
+                let width: u64 = x.at_us - up
+                if pulses < 20 { assert width >= 2 } else { assert width >= 5 }
+                pulses += 1
+            }
+        }
+        assert pulses == 40
+    }
+}
+
+test "stop slows down along the ramp and stops where it can" {
+    provide { BoardSim, BoardClock, Board } {
+        let m = Stepper.new(2, 3)
+        m.move_to(1_000_000)
+        loop {
+            m.run()?
+            if m.position() >= 1500 { break }
+            BoardHal.sleep_us(100)
+        }
+        assert m.speed() >= 990 && m.speed() <= 1000
+        let at_stop: i64 = m.position()
+        m.stop()
+        m.run_to_position()?
+        // v^2 / 2a = 500 steps to stop from 1000 steps/s.
+        let past: i64 = m.position() - at_stop
+        assert past >= 480 && past <= 520
+        assert m.target() == m.position()
+        assert !m.is_running()
+        let r = rises(2)
+        let n: u64 = r.len()
+        assert n.to_i64() == m.position()
+        let idx: u64 = at_stop.to_u64() + 2
+        for i in idx..n {
+            assert r[i] - r[i - 1] + 1 >= r[i - 1] - r[i - 2]
+        }
+        assert r[n - 1] - r[n - 2] >= 20_000
+    }
+}
+
+test "a new target behind a fast motor: it slows, goes past, and comes back" {
+    provide { BoardSim, BoardClock, Board } {
+        let m = Stepper.new(2, 3)
+        m.move_to(3000)
+        loop {
+            m.run()?
+            if m.position() >= 1500 { break }
+            BoardHal.sleep_us(100)
+        }
+        m.move_to(0)
+        let furthest: i64 = m.position()
+        loop {
+            if !m.run()? { break }
+            furthest = std.num.max(furthest, m.position())
+            BoardHal.sleep_us(100)
+        }
+        assert m.position() == 0
+        assert furthest >= 1980 && furthest <= 2020
+        assert rises(2).len().to_i64() == 2 * furthest
+        assert writes_to(3).len() == 2
+    }
+}
+
+test "run takes a step only when one is due" {
+    provide { BoardSim, BoardClock, Board } {
+        let m = Stepper.new(2, 3)
+        assert !m.run()?
+        m.move_to(3)
+        assert m.distance_to_go() == 3
+        assert m.run()?
+        assert rises(2).len() == 1
+        // Not due yet: nothing.
+        assert m.run()?
+        assert rises(2).len() == 1
+        BoardHal.sleep_us(31_000)
+        assert m.run()?
+        assert rises(2).len() == 2
+        // Called very late: one step now, not a burst of the missed ones.
+        BoardHal.sleep_us(200_000)
+        let late = m.run()?
+        assert rises(2).len() == 3
+        assert !late
+        assert m.position() == 3
+    }
+}
+
+test "short moves, relative moves and a new origin" {
+    provide { BoardSim, BoardClock, Board } {
+        let m = Stepper.new(2, 3)
+        m.move_to(1)
+        m.run_to_position()?
+        assert m.position() == 1
+        m.move_by(2)
+        m.run_to_position()?
+        assert m.position() == 3
+        m.move_by(-7)
+        m.run_to_position()?
+        assert m.position() == -4
+        assert rises(2).len() == 1 + 2 + 7
+        m.set_position(100)
+        assert m.position() == 100
+        assert m.distance_to_go() == 0
+        m.move_to(90)
+        m.run_to_position()?
+        assert m.position() == 90
+    }
+}
+
+test "faster and gentler ramps" {
+    provide { BoardSim, BoardClock, Board } {
+        let m = Stepper.new(2, 3)
+        m.set_max_speed(4000)
+        m.set_acceleration(8000)
+        m.move_to(4000)
+        m.run_to_position()?
+        let r = rises(2)
+        assert r.len() == 4000
+        // 4000 steps/s is 250 us apart, reached after 4000^2 / 16000 = 1000 steps.
+        assert r[2000] - r[1999] >= 249 && r[2000] - r[1999] <= 251
+        // 0.5 s each way and 0.5 s at top speed.
+        let total: u64 = r[3999] - r[0]
+        assert total >= 1_470_000 && total <= 1_510_000
+        m.set_max_speed(100)
+        m.set_acceleration(100)
+        m.move_to(4100)
+        m.run_to_position()?
+        let s = rises(2)
+        // 100 steps/s takes 50 steps to reach: a 100-step move just touches it.
+        assert s[4050] - s[4049] >= 9_990
+        assert m.position() == 4100
+    }
+}

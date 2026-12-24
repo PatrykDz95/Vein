@@ -1,0 +1,112 @@
+namespace vein
+
+// An encoder with A on GPIO 5 and B on GPIO 6 on the simulated board, levels written as A in
+// bit 1 and B in bit 0. At rest both are high (11). Clockwise, A leads: 11, 01, 00, 10, 11.
+
+priv const CW: [u8; 4] = [1u8, 0u8, 2u8, 3u8]
+priv const CCW: [u8; 4] = [2u8, 0u8, 1u8, 3u8]
+
+/// Schedules A and B through `codes`, one every `gap_us` from `from_us`; returns the time after.
+priv fn levels(codes: [u8], from_us: u64, gap_us: u64) -> u64 needs { BoardBench } {
+    let t: u64 = from_us
+    for c in codes {
+        BoardBench.schedule(5, (c & 2) != 0, t)
+        BoardBench.schedule(6, (c & 1) != 0, t)
+        t += gap_us
+    }
+    t
+}
+
+/// `times` clicks one way, 2 ms between changes, from `from_us`.
+priv fn clicks(codes: [u8], times: u64, from_us: u64) -> u64 needs { BoardBench } {
+    let t: u64 = from_us
+    for i in 0..times {
+        let _ = i
+        t = levels(codes, t, 2_000)
+    }
+    t
+}
+
+test "clockwise counts up and anticlockwise down, one a click" {
+    provide { BoardSim, BoardClock, Board } {
+        let e = Encoder.new(5, 6)
+        let t: u64 = clicks(CW, 3, 1_000)
+        let end: u64 = clicks(CCW, 2, t + 10_000)
+        assert e.track(std.time.nanos((end + 5_000) * 1000))? == 1
+        assert e.position() == 1
+        // The pins' pull-ups were turned on.
+        assert BoardBench.mode(5) == 2 && BoardBench.mode(6) == 2
+    }
+}
+
+test "contact bounce and a knob nudged and let back count nothing" {
+    provide { BoardSim, BoardClock, Board } {
+        let e = Encoder.new(5, 6)
+        // A click whose first change bounces three times.
+        let bouncy: [u8; 9] = [1u8, 3u8, 1u8, 3u8, 1u8, 0u8, 2u8, 3u8, 3u8]
+        let t: u64 = levels(bouncy, 1_000, 1_000)
+        // Turned half a click and back.
+        let back: [u8; 4] = [1u8, 0u8, 1u8, 3u8]
+        let t2: u64 = levels(back, t + 5_000, 2_000)
+        // B bouncing on its own at rest.
+        let chatter: [u8; 4] = [2u8, 3u8, 2u8, 3u8]
+        let end: u64 = levels(chatter, t2 + 5_000, 1_000)
+        assert e.track(std.time.nanos((end + 5_000) * 1000))? == 1
+        assert e.position() == 1
+    }
+}
+
+test "half and quarter steps count more of each cycle" {
+    provide { BoardSim, BoardClock, Board } {
+        let h = Encoder.new(5, 6).with_step(.Half)
+        let t: u64 = clicks(CW, 2, 1_000)
+        assert h.track(std.time.nanos((t + 5_000) * 1000))? == 4
+        let q = Encoder.new(5, 6).with_step(.Quarter)
+        let start: u64 = BoardBench.now_us() + 1_000
+        let t2: u64 = clicks(CCW, 2, start)
+        assert q.track(std.time.nanos((t2 + 5_000 - start + 1_000) * 1000))? == -8
+        assert q.position() == -8
+    }
+}
+
+test "quarter steps: bounce goes forwards and back and cancels out" {
+    provide { BoardSim, BoardClock, Board } {
+        let q = Encoder.new(5, 6).with_step(.Quarter)
+        let bouncy: [u8; 9] = [1u8, 3u8, 1u8, 3u8, 1u8, 0u8, 2u8, 3u8, 3u8]
+        let end: u64 = levels(bouncy, 1_000, 1_000)
+        assert q.track(std.time.nanos((end + 5_000) * 1000))? == 4
+    }
+}
+
+test "a knob that rests at both levels, read in half steps" {
+    provide { BoardSim, BoardClock, Board } {
+        let h = Encoder.new(5, 6).with_step(.Half)
+        // Rest at 11, a click to rest at 00, then on to 11, then back to 00.
+        let codes: [u8; 6] = [1u8, 0u8, 2u8, 3u8, 2u8, 0u8]
+        let end: u64 = levels(codes, 1_000, 3_000)
+        assert h.track(std.time.nanos((end + 5_000) * 1000))? == 1
+        assert h.position() == 1
+        h.set_position(10)
+        assert h.position() == 10
+    }
+}
+
+test "an encoder and its push switch read in one loop" {
+    provide { BoardSim, BoardClock, Board } {
+        let e = Encoder.new(5, 6)
+        let sw = Button.new(7)
+        BoardBench.schedule(7, true, 0)
+        let t: u64 = clicks(CW, 2, 1_000)
+        BoardBench.schedule(7, false, t + 10_000)
+        BoardBench.schedule(7, true, t + 100_000)
+        let clicked: bool = false
+        loop {
+            e.poll()?
+            if sw.poll()? == .Some(ButtonEvent.Click) { clicked = true }
+            if BoardBench.now_us() > t + 700_000 { break }
+            BoardHal.sleep_us(1_000)
+        }
+        assert clicked
+        assert e.position() == 2
+    }
+}
