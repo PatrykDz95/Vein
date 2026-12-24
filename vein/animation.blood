@@ -1,0 +1,243 @@
+namespace vein
+
+// Smooth movement for servos and LEDs, the way Johnny-Five's Animation does it: keyframes in time,
+// each reached along an easing curve, played at a steady frame rate through `vein.Pwm`.
+//
+//   let a = vein.Animation.new()
+//   let wave: [vein.Keyframe; 3] = [
+//       vein.Keyframe { at_ms: 0, value: 0, easing: .Linear },
+//       vein.Keyframe { at_ms: 600, value: 1800, easing: .InOutSine },   // 180.0 degrees
+//       vein.Keyframe { at_ms: 1200, value: 900, easing: .OutQuad },
+//   ]
+//   a.track(.Servo(vein.Servo { channel: 0 }), wave)
+//   a.play(50)?          // 50 frames a second, as a servo takes them
+//
+// Everything is in whole numbers: easing maps progress 0..=1000 to 0..=1000, servo values are
+// tenths of a degree, LED values tenths of a percent.
+
+/// How a value travels from one keyframe to the next. `In` starts slowly, `Out` ends slowly,
+/// `InOut` does both; quad, cubic and sine are increasingly gentle at the ends.
+@derive(Copy, Show, std.Eq)
+pub enum Easing {
+    Linear,
+    InQuad,
+    OutQuad,
+    InOutQuad,
+    InCubic,
+    OutCubic,
+    InOutCubic,
+    InSine,
+    OutSine,
+    InOutSine,
+}
+
+/// sin(i * 90 degrees / 20) * 1000, for i = 0..=20.
+priv const QUARTER_SINE: [u32; 21] = [0u32, 78u32, 156u32, 233u32, 309u32, 383u32, 454u32, 522u32, 588u32, 649u32, 707u32, 760u32, 809u32, 853u32, 891u32, 924u32, 951u32, 972u32, 988u32, 997u32, 1000u32]
+
+/// sin(p * 90 degrees / 1000) * 1000, from the table, for p in 0..=1000.
+priv fn quarter_sine(p: u32) -> u32 {
+    let q: u32 = std.num.min(p, 1000)
+    let i: u32 = q / 50
+    if i >= 20 { return 1000 }
+    let lo: u32 = QUARTER_SINE[i.to_u64()]
+    let hi: u32 = QUARTER_SINE[(i + 1).to_u64()]
+    lo + ((hi - lo) * (q - i * 50) + 25) / 50
+}
+
+/// `a * b / c`, rounded to the nearest whole number.
+priv fn mul_div(a: u64, b: u64, c: u64) -> u64 {
+    (a * b + c / 2) / c
+}
+
+/// Where `easing` is at `progress` (0..=1000, clamped), also 0..=1000. Every curve starts at 0 and
+/// ends at 1000; the `InOut` ones pass 500 halfway.
+pub fn ease(easing: Easing, progress: u32) -> u32 {
+    let p: u64 = std.num.min(progress, 1000).to_u64()
+    let r: u64 = 1000 - p
+    let v: u64 = match easing {
+        .Linear => p,
+        .InQuad => mul_div(p, p, 1000),
+        .OutQuad => 1000 - mul_div(r, r, 1000),
+        .InOutQuad => if p < 500 { mul_div(2 * p, p, 1000) } else { 1000 - mul_div(2 * r, r, 1000) },
+        .InCubic => mul_div(p * p, p, 1_000_000),
+        .OutCubic => 1000 - mul_div(r * r, r, 1_000_000),
+        .InOutCubic => if p < 500 { mul_div(4 * p * p, p, 1_000_000) } else { 1000 - mul_div(4 * r * r, r, 1_000_000) },
+        .InSine => 1000 - quarter_sine(r.to_u32()).to_u64(),
+        .OutSine => quarter_sine(p.to_u32()).to_u64(),
+        // (1 - cos(p * 180 degrees)) / 2, with the cosine read off the quarter sine.
+        .InOutSine => if p <= 500 { (1000 - quarter_sine((1000 - 2 * p).to_u32()).to_u64() + 1) / 2 } else { (1000 + quarter_sine((2 * p - 1000).to_u32()).to_u64()) / 2 },
+    }
+    v.to_u32()
+}
+
+/// A value to be at, `at_ms` after the animation starts, reached from the keyframe before along
+/// `easing` (the first keyframe's easing is not used).
+@derive(Copy, Show, std.Eq)
+pub struct Keyframe {
+    at_ms: u32,
+    value: i32,
+    easing: Easing,
+}
+
+/// `per_mille` of the way through `duration_ms`: Johnny-Five's cue points, for keyframes laid out
+/// as fractions of a segment.
+pub fn cue(duration_ms: u32, per_mille: u32) -> u32 {
+    (duration_ms.to_u64() * std.num.min(per_mille, 1000).to_u64() / 1000).to_u32()
+}
+
+/// What a track moves.
+@derive(Copy, Show)
+pub enum AnimTarget {
+    /// A servo; values are tenths of a degree, 0..=1800.
+    Servo(Servo),
+    /// An LED's brightness on a PWM channel at 1 kHz; values are tenths of a percent, 0..=1000.
+    Brightness(u32),
+}
+
+/// One target and its keyframes, in time order.
+pub struct Track {
+    target: AnimTarget,
+    keys: Vec<Keyframe>,
+}
+
+/// Tracks that play together, each its own keyframes.
+pub struct Animation {
+    tracks: Vec<Track>,
+}
+
+pub fn Animation.new() -> Animation {
+    Animation { tracks: [] }
+}
+
+/// Adds a track moving `target` through `keys`, which may come in any order.
+pub fn Animation.track(mut a: Animation, target: AnimTarget, keys: [Keyframe]) {
+    let sorted: Vec<Keyframe> = []
+    for k in keys { sorted.push(k) }
+    // Insertion sort by time: a handful of keyframes.
+    for i in 1..sorted.len() {
+        let j: u64 = i
+        loop {
+            if j == 0 || sorted[j - 1].at_ms <= sorted[j].at_ms { break }
+            let held: Keyframe = sorted[j - 1]
+            sorted[j - 1] = sorted[j]
+            sorted[j] = held
+            j -= 1
+        }
+    }
+    a.tracks.push(Track { target, keys: sorted })
+}
+
+/// How long the animation lasts: its last keyframe.
+pub fn Animation.duration_ms(a: Animation) -> u32 {
+    let longest: u32 = 0
+    for t in a.tracks.view_of() {
+        if t.keys.len() > 0 { longest = std.num.max(longest, t.keys[t.keys.len() - 1].at_ms) }
+    }
+    longest
+}
+
+/// The value of `keys` at `t_ms`: the first value before the first keyframe, the last after the
+/// last, and in between eased from one keyframe to the next.
+pub fn keyframe_value(keys: [Keyframe], t_ms: u32) -> i32 {
+    if keys.len == 0 { return 0 }
+    if t_ms <= keys[0].at_ms { return keys[0].value }
+    let last: Keyframe = keys[keys.len - 1]
+    if t_ms >= last.at_ms { return last.value }
+    let k: u64 = 0
+    loop {
+        if keys[k + 1].at_ms > t_ms { break }
+        k += 1
+    }
+    let from: Keyframe = keys[k]
+    let to: Keyframe = keys[k + 1]
+    let span: u64 = (to.at_ms - from.at_ms).to_u64()
+    let progress: u32 = mul_div((t_ms - from.at_ms).to_u64(), 1000, span).to_u32()
+    let eased: i64 = ease(to.easing, progress).to_i64()
+    let delta: i64 = to.value.to_i64() - from.value.to_i64()
+    let step: i64 = delta * eased
+    let rounded: i64 = if step >= 0 { (step + 500) / 1000 } else { (step - 500) / 1000 }
+    (from.value.to_i64() + rounded).to_i32()
+}
+
+/// Every track's value at `t_ms`, in the order the tracks were added.
+pub fn Animation.at(a: Animation, t_ms: u32) -> Vec<i32> {
+    let out: Vec<i32> = []
+    for t in a.tracks.view_of() { out.push(keyframe_value(t.keys.view_of(), t_ms)) }
+    out
+}
+
+/// The pulse that turns `servo` to `tenths` of a degree (clamped to 0..=1800).
+pub fn servo_pulse_tenths_ns(servo: Servo, tenths: i32) -> u64 {
+    let d: u64 = if tenths < 0 { 0 } else { std.num.min(tenths.to_u64(), 1800) }
+    (servo.min_us * 1000) + (servo.max_us - servo.min_us) * 1000 * d / 1800
+}
+
+priv fn drive(target: AnimTarget, value: i32) needs { Pwm } fails { Error } {
+    match target {
+        .Servo(s) => Pwm.start(s.channel, SERVO_PERIOD_NS, servo_pulse_tenths_ns(s, value))?,
+        .Brightness(channel) => {
+            let tenths: u64 = if value < 0 { 0 } else { std.num.min(value.to_u64(), 1000) }
+            Pwm.start(channel, 1_000_000, 1_000 * tenths)?
+        },
+    }
+}
+
+/// Sets every track to where it is at `t_ms`.
+pub fn Animation.show(a: Animation, t_ms: u32) needs { Pwm } fails { Error } {
+    for t in a.tracks.view_of() { drive(t.target, keyframe_value(t.keys.view_of(), t_ms))? }
+}
+
+/// Plays the animation from start to end, `rate_hz` frames a second (50 suits servos; 0 means
+/// 50), and returns once the last frame, exactly at the end, is out. Frames keep to the clock:
+/// a slow frame is caught up on, not added to the length.
+pub fn Animation.play(a: Animation, rate_hz: u32) needs { Pwm, std.sys.Clock } fails { Error } {
+    let rate: u64 = if rate_hz == 0 { 50 } else { rate_hz.to_u64() }
+    let frame_ns: u64 = std.num.max(1_000_000_000 / rate, 1)
+    let end_ms: u32 = a.duration_ms()
+    let start: u64 = std.sys.Clock.now()
+    loop {
+        let elapsed: u64 = std.sys.Clock.now() - start
+        let t_ms: u32 = std.num.min(elapsed / 1_000_000, end_ms.to_u64()).to_u32()
+        a.show(t_ms)?
+        if t_ms >= end_ms { break }
+        let next: u64 = (elapsed / frame_ns + 1) * frame_ns
+        let until_end: u64 = end_ms.to_u64() * 1_000_000
+        std.sys.Clock.sleep(std.time.nanos(std.num.min(next, until_end) - elapsed))
+    }
+}
+
+// ---- a PWM that remembers, for tests ----
+
+/// One `Pwm.start` that `PwmLog` saw: when (on `std.sys.Clock`), which channel, which pulse.
+@derive(Copy, Show, std.Eq)
+pub struct PwmWrite {
+    at_ns: u64,
+    channel: u32,
+    duty_ns: u64,
+}
+
+/// What `PwmLog` saw.
+pub service PwmLogProbe {
+    fn writes() -> Vec<PwmWrite>;
+}
+
+priv struct PwmLogState {
+    writes: Vec<PwmWrite>,
+}
+
+/// A test PWM that records every `start` with its time, so a test can check what was written
+/// when: an animation's frames, a fade, a servo sweep.
+pub layer PwmLog(): Pwm, PwmLogProbe needs { std.sys.Clock } {
+    let st: std.sync.Shared<std.sync.Mutex<PwmLogState>> = std.sync.Shared.new_mutex<PwmLogState>(PwmLogState { writes: [] });
+    fn start(channel: u32, period_ns: u64, duty_ns: u64) fails { Error } {
+        if duty_ns > period_ns { fail .BadLine { line: channel } }
+        let w = PwmWrite { at_ns: std.sys.Clock.now(), channel, duty_ns }
+        std.sync.Shared.with_mutex<PwmLogState, ()>(st, |mut s: PwmLogState| { s.writes.push(w) })
+    }
+    fn stop(channel: u32) fails { Error } {
+        let _ = channel
+    }
+    fn writes() -> Vec<PwmWrite> {
+        std.sync.Shared.with_mutex<PwmLogState, Vec<PwmWrite>>(st, |mut s: PwmLogState| -> Vec<PwmWrite> { s.writes.clone() })
+    }
+}

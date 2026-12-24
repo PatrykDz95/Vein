@@ -1,0 +1,254 @@
+namespace vein
+
+// Expectation mocks for driver tests, the way Rust's embedded-hal-mock works: list the bus
+// transactions a datasheet says a driver must make, run the driver on the mock, then check that
+// it made exactly those, in that order.
+//
+//   provide { vein.I2cExpect } {
+//       vein.I2cExpectBench.expect(vein.I2cOp.write(0x23, [0x01u8]))      // power on
+//       vein.I2cExpectBench.expect(vein.I2cOp.read(0x23, [0x83u8, 0x90u8]))
+//       ...run the driver...
+//       assert vein.I2cExpectBench.done() == ""
+//   }
+//
+// A call that is not the next expected one fails `Protocol { byte: n }`, n being the expected
+// transaction's index, and `done()` says what was expected and what came instead.
+
+/// The three kinds of I2C transaction.
+@derive(Copy, Show, std.Eq)
+pub enum I2cOpKind {
+    Write,
+    Read,
+    WriteRead,
+}
+
+/// One I2C transaction a test expects: its kind and address, the bytes the driver must write, the
+/// bytes the device answers, and optionally an error the device answers with instead.
+pub struct I2cOp {
+    kind: I2cOpKind,
+    addr: u8,
+    tx: Vec<u8>,
+    rx: Vec<u8>,
+    error: Option<Error>,
+}
+
+priv fn vec_of(bytes: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for b in bytes { out.push(b) }
+    out
+}
+
+/// The driver writes `bytes` to `addr`.
+pub fn I2cOp.write(addr: u8, bytes: [u8]) -> I2cOp {
+    I2cOp { kind: .Write, addr, tx: vec_of(bytes), rx: [], error: .None }
+}
+
+/// The driver reads from `addr`, which answers `reply` (the read must ask for that many bytes).
+pub fn I2cOp.read(addr: u8, reply: [u8]) -> I2cOp {
+    I2cOp { kind: .Read, addr, tx: [], rx: vec_of(reply), error: .None }
+}
+
+/// The driver writes `tx`, then reads `reply` after a repeated start.
+pub fn I2cOp.write_read(addr: u8, tx: [u8], reply: [u8]) -> I2cOp {
+    I2cOp { kind: .WriteRead, addr, tx: vec_of(tx), rx: vec_of(reply), error: .None }
+}
+
+/// The same transaction, answered with `e` (a device that does not acknowledge, say).
+pub fn I2cOp.failing(op: I2cOp, e: Error) -> I2cOp {
+    I2cOp { kind: op.kind, addr: op.addr, tx: op.tx.clone(), rx: op.rx.clone(), error: .Some(e) }
+}
+
+priv const HEX_DIGITS: str = "0123456789abcdef"
+
+/// "[01 a2 ff]".
+pub fn hex_bytes(bytes: [u8]) -> str {
+    let out: str = "["
+    for i in 0..bytes.len {
+        if i > 0 { out.push(" ") }
+        let hi: u64 = (bytes[i] >> 4).to_u64()
+        let lo: u64 = (bytes[i] & 0x0F).to_u64()
+        out.push(HEX_DIGITS[hi..(hi + 1)])
+        out.push(HEX_DIGITS[lo..(lo + 1)])
+    }
+    out.push("]")
+    out
+}
+
+priv fn hex_addr(addr: u8) -> str {
+    let one: [u8; 1] = [addr]
+    let h: str = hex_bytes(one)
+    "0x${h[1u64..3u64]}"
+}
+
+/// "write [01] to 0x23", "read 2 bytes from 0x23", "write [10] and read 2 bytes from 0x23".
+priv fn describe_i2c(kind: I2cOpKind, addr: u8, tx: [u8], rx_len: u64) -> str {
+    let a: str = hex_addr(addr)
+    match kind {
+        .Write => "write ${hex_bytes(tx)} to $a",
+        .Read => "read $rx_len bytes from $a",
+        .WriteRead => "write ${hex_bytes(tx)} and read $rx_len bytes from $a",
+    }
+}
+
+priv fn same_bytes(a: [u8], b: [u8]) -> bool {
+    if a.len != b.len { return false }
+    for i in 0..a.len {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+priv struct I2cExpectState {
+    ops: Vec<I2cOp>,
+    next: u64,
+    problem: str,
+}
+
+/// What one call got from the mock: the reply to copy out, or the error to fail with.
+priv struct ExpectAnswer {
+    reply: Vec<u8>,
+    error: Option<Error>,
+}
+
+priv fn i2c_answer(mut s: I2cExpectState, kind: I2cOpKind, addr: u8, tx: [u8], rx_len: u64) -> ExpectAnswer {
+    let index: u64 = s.next
+    let got: str = describe_i2c(kind, addr, tx, rx_len)
+    let blocked: Error = .Protocol { byte: std.num.min(index, 255).to_u8() }
+    if s.problem.len() > 0 {
+        return ExpectAnswer { reply: [], error: .Some(blocked) }
+    }
+    if index >= s.ops.len() {
+        s.problem = "transaction ${index + 1}: none expected, got $got"
+        return ExpectAnswer { reply: [], error: .Some(blocked) }
+    }
+    let want: I2cOp = s.ops[index].clone()
+    let matches: bool = want.kind == kind && want.addr == addr && same_bytes(want.tx.view_of(), tx) && want.rx.len() == rx_len
+    if !matches {
+        let expected: str = describe_i2c(want.kind, want.addr, want.tx.view_of(), want.rx.len())
+        s.problem = "transaction ${index + 1}: expected $expected, got $got"
+        return ExpectAnswer { reply: [], error: .Some(blocked) }
+    }
+    s.next = index + 1
+    ExpectAnswer { reply: want.rx, error: want.error }
+}
+
+priv fn expect_done(ops_len: u64, next: u64, problem: str) -> str {
+    if problem.len() > 0 { return problem.clone() }
+    if next < ops_len {
+        let left: u64 = ops_len - next
+        return "$left expected transaction(s) never happened, from transaction ${next + 1} on"
+    }
+    ""
+}
+
+/// Steers `I2cExpect`: what to expect, and whether it all happened.
+pub service I2cExpectBench {
+    /// Appends a transaction to expect after the ones already listed.
+    fn expect(op: I2cOp);
+    /// "" when every expected transaction happened, in order, and nothing else did; otherwise
+    /// what went wrong.
+    fn done() -> str;
+}
+
+/// `vein.I2c` that checks each transaction against a list of expected ones.
+pub layer I2cExpect(): I2c, I2cExpectBench {
+    let st: std.sync.Shared<std.sync.Mutex<I2cExpectState>> = std.sync.Shared.new_mutex<I2cExpectState>(I2cExpectState { ops: [], next: 0, problem: "" });
+    fn write(addr: u8, bytes: [u8]) fails { Error } {
+        let tx: Vec<u8> = vec_of(bytes)
+        let ans = std.sync.Shared.with_mutex<I2cExpectState, ExpectAnswer>(st, |mut s: I2cExpectState| -> ExpectAnswer { i2c_answer(mut s, .Write, addr, tx.view_of(), 0) })
+        if ans.error is .Some(e) { fail e }
+    }
+    fn read(addr: u8, mut into: [u8]) fails { Error } {
+        let n: u64 = into.len
+        let ans = std.sync.Shared.with_mutex<I2cExpectState, ExpectAnswer>(st, |mut s: I2cExpectState| -> ExpectAnswer { i2c_answer(mut s, .Read, addr, [], n) })
+        if ans.error is .Some(e) { fail e }
+        for i in 0..n { into[i] = ans.reply[i] }
+    }
+    fn write_read(addr: u8, tx: [u8], mut rx: [u8]) fails { Error } {
+        let sent: Vec<u8> = vec_of(tx)
+        let n: u64 = rx.len
+        let ans = std.sync.Shared.with_mutex<I2cExpectState, ExpectAnswer>(st, |mut s: I2cExpectState| -> ExpectAnswer { i2c_answer(mut s, .WriteRead, addr, sent.view_of(), n) })
+        if ans.error is .Some(e) { fail e }
+        for i in 0..n { rx[i] = ans.reply[i] }
+    }
+    fn expect(op: I2cOp) {
+        std.sync.Shared.with_mutex<I2cExpectState, ()>(st, |mut s: I2cExpectState| { s.ops.push(op.clone()) })
+    }
+    fn done() -> str {
+        std.sync.Shared.with_mutex<I2cExpectState, str>(st, |mut s: I2cExpectState| -> str { expect_done(s.ops.len(), s.next, s.problem) })
+    }
+}
+
+// ---- SPI ----
+
+/// One SPI transfer a test expects: the bytes clocked out, the bytes clocked back, and optionally
+/// an error instead.
+pub struct SpiOp {
+    tx: Vec<u8>,
+    rx: Vec<u8>,
+    error: Option<Error>,
+}
+
+/// The driver clocks out `tx` while the device answers `reply` (as long as `tx`).
+pub fn SpiOp.transfer(tx: [u8], reply: [u8]) -> SpiOp {
+    SpiOp { tx: vec_of(tx), rx: vec_of(reply), error: .None }
+}
+
+/// The same transfer, failing with `e`.
+pub fn SpiOp.failing(op: SpiOp, e: Error) -> SpiOp {
+    SpiOp { tx: op.tx.clone(), rx: op.rx.clone(), error: .Some(e) }
+}
+
+priv struct SpiExpectState {
+    ops: Vec<SpiOp>,
+    next: u64,
+    problem: str,
+}
+
+priv fn spi_answer(mut s: SpiExpectState, tx: [u8], rx_len: u64) -> ExpectAnswer {
+    let index: u64 = s.next
+    let got: str = "transfer ${hex_bytes(tx)} (reading $rx_len bytes)"
+    let blocked: Error = .Protocol { byte: std.num.min(index, 255).to_u8() }
+    if s.problem.len() > 0 {
+        return ExpectAnswer { reply: [], error: .Some(blocked) }
+    }
+    if index >= s.ops.len() {
+        s.problem = "transfer ${index + 1}: none expected, got $got"
+        return ExpectAnswer { reply: [], error: .Some(blocked) }
+    }
+    let want: SpiOp = s.ops[index].clone()
+    if !same_bytes(want.tx.view_of(), tx) || want.rx.len() != rx_len {
+        let expected: str = "transfer ${hex_bytes(want.tx.view_of())} (reading ${want.rx.len()} bytes)"
+        s.problem = "transfer ${index + 1}: expected $expected, got $got"
+        return ExpectAnswer { reply: [], error: .Some(blocked) }
+    }
+    s.next = index + 1
+    ExpectAnswer { reply: want.rx, error: want.error }
+}
+
+/// Steers `SpiExpect`.
+pub service SpiExpectBench {
+    /// Appends a transfer to expect after the ones already listed.
+    fn expect(op: SpiOp);
+    /// "" when every expected transfer happened, in order, and nothing else did; otherwise what
+    /// went wrong.
+    fn done() -> str;
+}
+
+/// `vein.Spi` that checks each transfer against a list of expected ones.
+pub layer SpiExpect(): Spi, SpiExpectBench {
+    let st: std.sync.Shared<std.sync.Mutex<SpiExpectState>> = std.sync.Shared.new_mutex<SpiExpectState>(SpiExpectState { ops: [], next: 0, problem: "" });
+    fn transfer(tx: [u8], mut rx: [u8]) fails { Error } {
+        let sent: Vec<u8> = vec_of(tx)
+        let n: u64 = rx.len
+        let ans = std.sync.Shared.with_mutex<SpiExpectState, ExpectAnswer>(st, |mut s: SpiExpectState| -> ExpectAnswer { spi_answer(mut s, sent.view_of(), n) })
+        if ans.error is .Some(e) { fail e }
+        for i in 0..n { rx[i] = ans.reply[i] }
+    }
+    fn expect(op: SpiOp) {
+        std.sync.Shared.with_mutex<SpiExpectState, ()>(st, |mut s: SpiExpectState| { s.ops.push(op.clone()) })
+    }
+    fn done() -> str {
+        std.sync.Shared.with_mutex<SpiExpectState, str>(st, |mut s: SpiExpectState| -> str { expect_done(s.ops.len(), s.next, s.problem) })
+    }
+}
