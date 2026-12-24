@@ -44,6 +44,22 @@ pub service BoardBench {
     fn net_hosts() -> Vec<str>;
     /// Takes the board off the network (connects fail `NoNetwork`) or puts it back.
     fn set_online(on: bool);
+
+    // Faults: make the hardware misbehave, to test the error paths.
+
+    /// The I2C device at `addr` acknowledges `n` more transactions, then stops answering
+    /// (`NoAck`), as if it came loose.
+    fn fail_i2c_after(addr: u8, n: u64);
+    /// While `held`, something holds the I2C bus: every transaction times out (ETIMEDOUT).
+    fn hold_i2c(held: bool);
+    /// SPI transfers fail (EIO) after `n` more succeed.
+    fn fail_spi_after(n: u64);
+    /// The next connections fail with `error` (`NoNetwork`, `UnknownHost`, `Io { code: 111 }` for
+    /// refused...); `.None` lets them through again.
+    fn fail_connects(error: Option<Error>);
+    /// The connection drops once the program has sent `n` more bytes: sending and receiving then
+    /// fail `Disconnected`.
+    fn drop_after_sent(n: u64);
 }
 
 /// One digital write on the simulated board.
@@ -93,6 +109,13 @@ priv struct BoardSimState {
     net_out: Vec<u8>,
     net_log: Vec<str>,
     online: bool,
+    driven: Vec<bool>,
+    i2c_budget: Vec<I2cBudget>,
+    i2c_held: bool,
+    spi_budget: i64,
+    connect_error: Option<Error>,
+    net_budget: i64,
+    net_dropped: bool,
 }
 
 priv fn board_sim_init() -> std.sync.Shared<std.sync.Mutex<BoardSimState>> {
@@ -121,14 +144,39 @@ priv fn board_sim_init() -> std.sync.Shared<std.sync.Mutex<BoardSimState>> {
         net_out: [],
         net_log: [],
         online: true,
+        driven: Vec.filled<bool>(BOARD_PINS, false),
+        i2c_budget: [],
+        i2c_held: false,
+        spi_budget: -1,
+        connect_error: .None,
+        net_budget: -1,
+        net_dropped: false,
     })
 }
+
+/// The firmware's code for a connect that fails with `e`.
+priv fn connect_code(e: Error) -> i32 {
+    match e {
+        .NoNetwork => -2,
+        .UnknownHost => -3,
+        .Disconnected => -4,
+        .Unsupported => -38,
+        .Io { code } => -code,
+        _ => -5,
+    }
+}
+
 
 /// Applies every scheduled input change due by now.
 priv fn apply_due(mut s: BoardSimState) {
     let kept: Vec<Scheduled> = []
     for e in s.pending.view_of() {
-        if e.at_us <= s.now_us { s.levels[e.pin.to_u64()] = e.high } else { kept.push(e) }
+        if e.at_us <= s.now_us {
+            s.levels[e.pin.to_u64()] = e.high
+            s.driven[e.pin.to_u64()] = true
+        } else {
+            kept.push(e)
+        }
     }
     s.pending = kept
 }
@@ -205,7 +253,14 @@ pub layer BoardSim(): BoardHal, BoardBench {
     fn pin_mode(pin: u32, mode: u32) -> i32 {
         if pin.to_u64() >= BOARD_PINS { return -1 }
         std.sync.Shared.with_mutex<BoardSimState, i32>(st, |mut s: BoardSimState| -> i32 {
-            s.modes[pin.to_u64()] = mode
+            let i: u64 = pin.to_u64()
+            s.modes[i] = mode
+            // An input nothing has driven yet reads its pull: high with a pull-up (2), low with a
+            // pull-down (3).
+            if !s.driven[i] {
+                if mode == 2 { s.levels[i] = true }
+                if mode == 3 { s.levels[i] = false }
+            }
             0
         })
     }
@@ -237,12 +292,24 @@ pub layer BoardSim(): BoardHal, BoardBench {
     }
     fn i2c(addr: u32, tx: [u8], mut rx: [u8]) -> i32 {
         let n: u64 = rx.len()
-        let got: Option<Vec<u8>> = std.sync.Shared.with_mutex<BoardSimState, Option<Vec<u8>>>(st, |mut s: BoardSimState| -> Option<Vec<u8>> { sim_i2c(mut s, addr, tx, n) })
+        let held: bool = std.sync.Shared.with_mutex<BoardSimState, bool>(st, |mut s: BoardSimState| -> bool { s.i2c_held })
+        if held { return 5 }  // Wire: timeout
+        let got: Option<Vec<u8>> = std.sync.Shared.with_mutex<BoardSimState, Option<Vec<u8>>>(st, |mut s: BoardSimState| -> Option<Vec<u8>> {
+            if find_device(s.i2c, addr.to_u8()).is_none() { return .None }
+            if !budget_take(mut s.i2c_budget, addr.to_u8()) { return .None }
+            sim_i2c(mut s, addr, tx, n)
+        })
         let .Some(bytes) = got else { return 2 }
         copy_into(mut rx, bytes)
         0
     }
     fn spi(cs: u32, speed_hz: u32, mode: u32, tx: [u8], mut rx: [u8]) -> i32 {
+        let failing: bool = std.sync.Shared.with_mutex<BoardSimState, bool>(st, |mut s: BoardSimState| -> bool {
+            if s.spi_budget == 0 { return true }
+            if s.spi_budget > 0 { s.spi_budget -= 1 }
+            false
+        })
+        if failing { return 5 }
         let got: Vec<u8> = std.sync.Shared.with_mutex<BoardSimState, Vec<u8>>(st, |mut s: BoardSimState| -> Vec<u8> {
             let out: Vec<u8> = []
             for b in tx {
@@ -340,19 +407,29 @@ pub layer BoardSim(): BoardHal, BoardBench {
         let name: str = std.bytes.to_str(host) ?? "?"
         std.sync.Shared.with_mutex<BoardSimState, i32>(st, |mut s: BoardSimState| -> i32 {
             if !s.online { return -2 }
+            if s.connect_error is .Some(e) { return connect_code(e) }
             s.net_log.push("$name:$port")
             s.net_log.len().to_i32()
         })
     }
     fn tcp_send(conn: u32, bytes: [u8]) -> i32 {
         std.sync.Shared.with_mutex<BoardSimState, i32>(st, |mut s: BoardSimState| -> i32 {
-            for b in bytes { s.net_out.push(b) }
+            if s.net_dropped { return -4 }
+            for b in bytes {
+                if s.net_budget == 0 {
+                    s.net_dropped = true
+                    return -4
+                }
+                if s.net_budget > 0 { s.net_budget -= 1 }
+                s.net_out.push(b)
+            }
             0
         })
     }
     fn tcp_recv(conn: u32, mut into: [u8], timeout_ms: u32) -> i32 {
         let cap: u64 = into.len()
         let got: Option<Vec<u8>> = std.sync.Shared.with_mutex<BoardSimState, Option<Vec<u8>>>(st, |mut s: BoardSimState| -> Option<Vec<u8>> {
+            if s.net_dropped { return .None }
             if s.net_queue.is_empty() {
                 if s.net_close { return .None }
                 s.now_us += timeout_ms.to_u64() * 1000
@@ -464,5 +541,23 @@ pub layer BoardSim(): BoardHal, BoardBench {
     }
     fn set_online(on: bool) {
         std.sync.Shared.with_mutex<BoardSimState, ()>(st, |mut s: BoardSimState| { s.online = on })
+    }
+    fn fail_i2c_after(addr: u8, n: u64) {
+        std.sync.Shared.with_mutex<BoardSimState, ()>(st, |mut s: BoardSimState| { budget_set(mut s.i2c_budget, addr, n) })
+    }
+    fn hold_i2c(held: bool) {
+        std.sync.Shared.with_mutex<BoardSimState, ()>(st, |mut s: BoardSimState| { s.i2c_held = held })
+    }
+    fn fail_spi_after(n: u64) {
+        std.sync.Shared.with_mutex<BoardSimState, ()>(st, |mut s: BoardSimState| { s.spi_budget = n.to_i64() })
+    }
+    fn fail_connects(error: Option<Error>) {
+        std.sync.Shared.with_mutex<BoardSimState, ()>(st, |mut s: BoardSimState| { s.connect_error = error })
+    }
+    fn drop_after_sent(n: u64) {
+        std.sync.Shared.with_mutex<BoardSimState, ()>(st, |mut s: BoardSimState| {
+            s.net_budget = n.to_i64()
+            s.net_dropped = false
+        })
     }
 }

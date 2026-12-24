@@ -1,0 +1,182 @@
+namespace vein
+
+// Pulls on every backend, and hardware that misbehaves: the error each driver gives when a
+// device comes loose, a bus is held, a transfer or a connection fails.
+
+priv fn error_of<T>(r: Result<T, vein.Error>) -> Option<vein.Error> {
+    match r {
+        .Err(e) => .Some(e),
+        .Ok(_) => .None,
+    }
+}
+
+// ---- pulls ----
+
+test "Sim: an open input reads its pull until something drives it" {
+    provide { std.sys.Clock.Test, vein.Sim } {
+        vein.Gpio.input(4, .Up)?
+        assert vein.Gpio.get(4)?
+        assert vein.SimControl.pull_of(4) == vein.Pull.Up
+        vein.SimControl.drive(4, false)
+        assert !vein.Gpio.get(4)?
+        vein.Gpio.input(5, .Down)?
+        assert !vein.Gpio.get(5)?
+        assert vein.SimControl.pull_of(6) == vein.Pull.None
+    }
+}
+
+test "Linux: the pull becomes the line request's bias flag" {
+    assert vein.bias_flag(.Up) == vein.GPIO_V2_LINE_FLAG_BIAS_PULL_UP
+    assert vein.bias_flag(.Down) == vein.GPIO_V2_LINE_FLAG_BIAS_PULL_DOWN
+    assert vein.bias_flag(.None) == vein.GPIO_V2_LINE_FLAG_BIAS_DISABLED
+    assert vein.line_flags(.Input, vein.bias_flag(.Up)) == vein.GPIO_V2_LINE_FLAG_INPUT | 256
+    assert vein.line_flags(.InputEdges, vein.bias_flag(.Down)) == 4 | 16 | 32 | 512
+    // Outputs take no bias; an input with none asked keeps the line's own.
+    assert vein.line_flags(.Output { initial: false }, vein.bias_flag(.Up)) == vein.GPIO_V2_LINE_FLAG_OUTPUT
+    assert vein.line_flags(.Input, 0) == vein.GPIO_V2_LINE_FLAG_INPUT
+}
+
+test "Board: pulls are firmware modes 2 and 3, and reads keep them" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        vein.Gpio.input(4, .Up)?
+        assert vein.BoardBench.mode(4) == 2
+        assert vein.Gpio.get(4)?
+        let _ = vein.Gpio.wait_edge(4, .Falling, std.time.millis(1))?
+        assert vein.BoardBench.mode(4) == 2
+        vein.BoardBench.schedule(4, false, 0)
+        assert !vein.Gpio.get(4)?
+        vein.Gpio.input(5, .Down)?
+        assert vein.BoardBench.mode(5) == 3
+        assert !vein.Gpio.get(5)?
+        vein.Gpio.input(5, .None)?
+        assert vein.BoardBench.mode(5) == 0
+    }
+}
+
+test "Firmata: a pull-up is PIN_MODE_PULLUP; there is no pull-down" {
+    provide { std.sys.Clock.Test, vein.FakeBoard, vein.Firmata } {
+        vein.Gpio.input(4, .Up)?
+        assert vein.BoardProbe.mode(4) == vein.MODE_PULLUP
+        vein.BoardProbe.press(4, true)
+        assert vein.Gpio.get(4)?
+        assert vein.BoardProbe.mode(4) == vein.MODE_PULLUP
+        assert error_of(try vein.Gpio.input(5, .Down)) == .Some(vein.Error.Unsupported)
+    }
+}
+
+test "a button turns on the pull its wiring needs" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        let a = vein.Button.new(4)
+        assert a.poll()?.is_none()
+        assert vein.BoardBench.mode(4) == 2
+        let b = vein.Button.active_high(5)
+        assert b.poll()?.is_none()
+        assert vein.BoardBench.mode(5) == 3
+        let c = vein.Button.new(6)
+        c.pull = false
+        assert c.poll()?.is_none()
+        assert vein.BoardBench.mode(6) == 0
+    }
+}
+
+test "without a pull-down, an active-high button still works (resistor fitted by hand)" {
+    provide { std.sys.Clock.Test, vein.FakeBoard, vein.Firmata } {
+        let b = vein.Button.active_high(5)
+        assert b.poll()?.is_none()
+        assert vein.BoardProbe.mode(5) == vein.MODE_INPUT
+    }
+}
+
+// ---- faults ----
+
+test "a line someone else holds fails Busy" {
+    provide { std.sys.Clock.Test, vein.Sim } {
+        vein.SimControl.drive(17, true)
+        vein.SimControl.hold(18, true)
+        assert error_of(try vein.lamp_step(17, 18, std.time.seconds(1))) == .Some(vein.Error.Busy { line: 18 })
+        vein.SimControl.hold(18, false)
+        assert vein.lamp_step(17, 18, std.time.seconds(1))?
+    }
+}
+
+test "I2C: a missing BME280 fails NoAck, a held bus ETIMEDOUT" {
+    provide { vein.I2cSim } {
+        assert error_of(try vein.Bme280.open(0x76)) == .Some(vein.Error.NoAck { addr: 0x76 })
+        vein.I2cBench.attach(0x76, 256)
+        vein.I2cBench.poke(0x76, 0xD0, 0x60)
+        vein.I2cBench.hold_bus(true)
+        assert error_of(try vein.Bme280.open(0x76)) == .Some(vein.Error.Io { code: 110 })
+        vein.I2cBench.hold_bus(false)
+        let _ = vein.Bme280.open(0x76)?
+    }
+}
+
+test "I2C: a sensor that comes loose after opening fails NoAck on the next reading" {
+    provide { std.sys.Clock.Test, vein.I2cSim } {
+        vein.I2cBench.attach(0x76, 256)
+        vein.I2cBench.poke(0x76, 0xD0, 0x60)
+        let dev = vein.Bme280.open(0x76)?
+        vein.I2cBench.fail_after(0x76, 0)
+        assert error_of(try dev.read()) == .Some(vein.Error.NoAck { addr: 0x76 })
+        // Halfway through opening, too.
+        vein.I2cBench.fail_after(0x76, 2)
+        assert error_of(try vein.Bme280.open(0x76)) == .Some(vein.Error.NoAck { addr: 0x76 })
+    }
+}
+
+test "I2C on the board: loose sensor NoAck, held bus ETIMEDOUT, as on Linux" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        vein.BoardBench.attach_i2c(0x76, 256)
+        vein.BoardBench.poke_i2c(0x76, 0xD0, 0x60)
+        let dev = vein.Bme280.open(0x76)?
+        vein.BoardBench.fail_i2c_after(0x76, 0)
+        assert error_of(try dev.read()) == .Some(vein.Error.NoAck { addr: 0x76 })
+        vein.BoardBench.fail_i2c_after(0x76, 100)
+        vein.BoardBench.hold_i2c(true)
+        assert error_of(try dev.read()) == .Some(vein.Error.Io { code: 110 })
+        vein.BoardBench.hold_i2c(false)
+        let _ = dev.read()?
+    }
+}
+
+test "SPI: a transfer that fails is EIO, on the simulator and on the board" {
+    provide { vein.SpiSim } {
+        vein.SpiBench.fail_after(1)
+        let _ = vein.mcp3008_read(0)?
+        assert error_of(try vein.mcp3008_read(0)) == .Some(vein.Error.Io { code: 5 })
+    }
+    provide { vein.BoardSim, vein.BoardClock, vein.BoardSpi(5, 1_000_000, 0) } {
+        vein.BoardBench.fail_spi_after(0)
+        assert error_of(try vein.mcp3008_read(0)) == .Some(vein.Error.Io { code: 5 })
+    }
+}
+
+test "MQTT: a connection that drops mid-publish fails Disconnected" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        let connack: [u8; 4] = [0x20u8, 2u8, 0u8, 0u8]
+        vein.BoardBench.net_reply(connack, false)
+        let m = vein.Mqtt.connect("broker.local", 1883, "vein", 60)?
+        vein.BoardBench.drop_after_sent(5)
+        assert error_of(try m.publish("home/temp", b"22.5", false)) == .Some(vein.Error.Disconnected)
+        assert error_of(try m.ping()) == .Some(vein.Error.Disconnected)
+    }
+}
+
+test "MQTT: a broker that never answers fails Disconnected after its 5 s" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        assert error_of(try vein.Mqtt.connect("broker.local", 1883, "vein", 60)) == .Some(vein.Error.Disconnected)
+        assert vein.BoardBench.now_us() >= 5_000_000
+    }
+}
+
+test "HTTP: a name that does not resolve, a refused connection" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        vein.BoardBench.fail_connects(.Some(.UnknownHost))
+        assert error_of(try vein.http_get("nowhere.local", 80, "/")) == .Some(vein.Error.UnknownHost)
+        vein.BoardBench.fail_connects(.Some(.Io { code: 111 }))
+        assert error_of(try vein.http_get("example.local", 80, "/")) == .Some(vein.Error.Io { code: 111 })
+        vein.BoardBench.fail_connects(.None)
+        vein.BoardBench.net_reply(b"HTTP/1.0 204 No Content\r\n\r\n", true)
+        assert vein.http_get("example.local", 80, "/")?.status == 204
+    }
+}
