@@ -45,19 +45,19 @@ jobs:
       matrix:
         include:
           - board: esp32
-            fqbn: esp32:esp32:esp32
+            fqbn: esp32:esp32:esp32:PartitionScheme=huge_app
             core: esp32:esp32
             index: https://espressif.github.io/arduino-esp32/package_esp32_index.json
           - board: esp32s3
-            fqbn: esp32:esp32:esp32s3
+            fqbn: esp32:esp32:esp32s3:PartitionScheme=huge_app
             core: esp32:esp32
             index: https://espressif.github.io/arduino-esp32/package_esp32_index.json
           - board: esp32c3
-            fqbn: esp32:esp32:esp32c3
+            fqbn: esp32:esp32:esp32c3:PartitionScheme=huge_app
             core: esp32:esp32
             index: https://espressif.github.io/arduino-esp32/package_esp32_index.json
           - board: esp32c6
-            fqbn: esp32:esp32:esp32c6
+            fqbn: esp32:esp32:esp32c6:PartitionScheme=huge_app
             core: esp32:esp32
             index: https://espressif.github.io/arduino-esp32/package_esp32_index.json
           - board: pico2w

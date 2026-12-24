@@ -4,7 +4,8 @@
 // Wi-Fi: `tools/mcu wifi PORT SSID PASSWORD` once over USB; the board remembers it.
 //
 // Arduino IDE: open this folder, pick your board and port, Upload. Serial Monitor at 115200.
-// On a Pico, choose a Flash Size with room for a filesystem so uploads survive a reset.
+// On an ESP32, Tools > Partition Scheme: "Huge APP (3MB No OTA/1MB SPIFFS)" (the default is too
+// small). On a Pico, choose a Flash Size with room for a filesystem so uploads survive a reset.
 
 #include <Arduino.h>
 #include <stdio.h>

@@ -5,7 +5,8 @@
 - vein-runner compiles with the real ESP32 and Pico Arduino cores: wasm3 no longer forces tail
   calls on Xtensa and Cortex-M0+, whose GCC refuses them
 - CI builds vein-runner with arduino-cli for ESP32, ESP32-S3, ESP32-C3, ESP32-C6, Pico, Pico W and
-  Pico 2 W, and keeps the firmware files
+  Pico 2 W, and keeps the firmware files. On ESP32 boards the runner needs the "Huge APP"
+  partition scheme: with Wi-Fi it is 1.25-1.28 MB, over the default's 1.25 MB
 - The runner logs free memory when a program starts, the lowest point while it ran, a warning
   under 16 KB, and on ESP32 how much C stack programs have used
 - Docs: ESP32-C3/C6 and Pico 2 W are the best fit; on Xtensa and RP2040 programs need several

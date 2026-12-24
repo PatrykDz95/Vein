@@ -34,8 +34,11 @@ on the board and in tests.
    runner refuses to build on 2.x). For a Pico: **Raspberry Pi Pico/RP2040** by Earle Philhower.
 2. Open `firmware/vein-runner/vein-runner.ino`. Everything it needs, wasm3 included, is in that
    folder; there is no library to install.
-3. Pick your board and port. On a Pico, choose a **Flash Size** with a filesystem (for example
-   "2MB (Sketch: 1MB, FS: 1MB)") so uploaded programs survive a reset.
+3. Pick your board and port. On an ESP32, set **Tools > Partition Scheme** to
+   "Huge APP (3MB No OTA/1MB SPIFFS)": the runner, with Wi-Fi and wasm3, does not fit the default
+   1.2 MB, and the 1 MB filesystem keeps uploaded programs. On a Pico, choose a **Flash Size**
+   with a filesystem (for example "2MB (Sketch: 1MB, FS: 1MB)") so uploaded programs survive a
+   reset.
 4. Upload, then open the Serial Monitor at 115200 baud. You should see
    `vein-runner 0.2.0 ready: ABI 2, ...` and the built-in program blinking the board's LED.
 
