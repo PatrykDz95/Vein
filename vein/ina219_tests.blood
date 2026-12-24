@@ -1,0 +1,50 @@
+namespace vein
+
+test "INA219 calibration: the datasheet's 100 µA step on 0.1 Ω is 4096" {
+    assert vein.ina219_calibration(100, 100)? == 4096
+}
+
+test "INA219 current step for 3.2 A, and its calibration with bit 0 clear" {
+    assert vein.ina219_current_lsb(3200) == 98
+    assert vein.ina219_calibration(100, 98)? == 4178
+    let r = try vein.ina219_calibration(1, 1)
+    assert r is .Err(.Unsupported)
+}
+
+test "INA219 setup writes the configuration and the calibration" {
+    provide { vein.I2cWordSim } {
+        vein.WordBench.attach(0x40)
+        let d = vein.Ina219.open_with_lsb(0x40, 100, 100)?
+        assert d.calibration == 4096
+        assert vein.WordBench.get(0x40, 0x00) == 0x399F
+        assert vein.WordBench.get(0x40, 0x05) == 4096
+        let w = vein.WordBench.writes_to(0x40)
+        assert w[1].len() == 3 && w[1][0] == 0x05 && w[1][1] == 0x10 && w[1][2] == 0x00
+    }
+}
+
+test "INA219 readings: 12 V bus, +320 mV shunt (7D00h), 1 A, 1.2 W" {
+    provide { vein.I2cWordSim } {
+        vein.WordBench.attach(0x40)
+        let d = vein.Ina219.open_with_lsb(0x40, 100, 100)?
+        vein.WordBench.set(0x40, 0x02, 0x5DC2)
+        vein.WordBench.set(0x40, 0x01, 0x7D00)
+        vein.WordBench.set(0x40, 0x04, 10000)
+        vein.WordBench.set(0x40, 0x03, 600)
+        let r = d.read()?
+        assert r.bus_mv == 12000 && r.shunt_uv == 320000 && r.current_ma == 1000 && r.power_mw == 1200
+        assert !r.overflow
+    }
+}
+
+test "INA219 current backwards (-320 mV is 8300h) and the overflow flag" {
+    provide { vein.I2cWordSim } {
+        vein.WordBench.attach(0x40)
+        let d = vein.Ina219.open(0x40, 100, 3200)?
+        vein.WordBench.set(0x40, 0x01, 0x8300)
+        vein.WordBench.set(0x40, 0x04, 0xD8F0)
+        vein.WordBench.set(0x40, 0x02, 0x5DC3)
+        let r = d.read()?
+        assert r.shunt_uv == -320000 && r.current_ma == -980 && r.overflow
+    }
+}

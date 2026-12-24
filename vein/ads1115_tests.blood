@@ -1,0 +1,40 @@
+namespace vein
+
+test "ADS1115 config: the datasheet's reset value 8583h, and other settings" {
+    assert vein.ads1115_config(.Diff01, .Fs2048mv, .Sps128) == 0x8583
+    assert vein.ads1115_config(.Single0, .Fs4096mv, .Sps128) == 0xC383
+    assert vein.ads1115_config(.Single3, .Fs4096mv, .Sps860) == 0xF3E3
+}
+
+test "ADS1115 counts to microvolts (62.5 µV a count at ±2.048 V)" {
+    assert vein.ads1115_microvolts(16384, .Fs2048mv) == 1024000
+    assert vein.ads1115_microvolts(1, .Fs2048mv) == 63
+    assert vein.ads1115_microvolts(32767, .Fs2048mv) == 2047938
+    assert vein.ads1115_microvolts(-32768, .Fs2048mv) == -2048000
+    assert vein.ads1115_microvolts(128, .Fs256mv) == 1000
+    assert vein.ads1115_microvolts(-1, .Fs6144mv) == -188
+}
+
+test "ADS1115 single shot: starts, waits for OS, reads the result" {
+    provide { vein.I2cWordSim, std.sys.Clock.Test } {
+        vein.WordBench.attach(0x48)
+        vein.WordBench.set(0x48, 0x00, 0x4000)
+        let busy: [u16; 2] = [0x0583u16, 0x0583u16]
+        vein.WordBench.queue(0x48, 0x01, busy)
+        assert vein.ads1115_read_uv(0x48, .Diff01, .Fs2048mv, .Sps128)? == 1024000
+        let w = vein.WordBench.writes_to(0x48)
+        assert w[0].len() == 3 && w[0][0] == 0x01 && w[0][1] == 0x85 && w[0][2] == 0x83
+        // the config register polled three times (two busy), then the conversion register
+        assert w.len() == 5 && w[4][0] == 0x00
+    }
+}
+
+test "ADS1115 that never finishes fails Busy" {
+    provide { vein.I2cWordSim, std.sys.Clock.Test } {
+        vein.WordBench.attach(0x48)
+        let busy: Vec<u16> = Vec.filled<u16>(30, 0x0583u16)
+        vein.WordBench.queue(0x48, 0x01, busy.view_of())
+        let r = try vein.ads1115_read(0x48, .Single0, .Fs4096mv, .Sps860)
+        assert r is .Err(.Busy { line: 0x48 })
+    }
+}
