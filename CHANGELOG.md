@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0 (2026-12-24)
 
 - Blood programs on the microcontroller itself: `firmware/vein-runner`, an Arduino firmware with
   wasm3 inside, runs Blood programs built to WebAssembly on an ESP32 or a Raspberry Pi Pico
@@ -12,9 +12,6 @@
 - `firmware/host-test`: vein-sim runs the board programs on wasm3 and a simulated board in CI
 - Examples: `mcublink` (the runner's built-in program), `mculamp`, `mcuweather`
 - docs/microcontrollers.md
-
-## 0.1.0 (2026-12-24)
-
 - `vein.Spi` service with `vein.LinuxSpi` (mode, speed) and `vein.SpiSim`
 - SSD1306 OLED driver with Vein's own 5x7 font; MCP3008 ADC driver
 - `I2cBench.writes_to` shows every write a simulated device received
