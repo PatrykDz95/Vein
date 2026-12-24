@@ -6,6 +6,8 @@
 #include <Wire.h>
 
 extern "C" {
+#include <stdio.h>
+
 #include "vein_abi.h"
 #include "vein_board.h"
 #include "vein_proto.h"
@@ -197,7 +199,58 @@ extern "C" int32_t vb_led_pin(void) {
 #endif
 }
 
+// ---- memory ----
+
+static uint32_t mem_lowest = 0xFFFFFFFFu;
+static uint32_t mem_checked_at;
+static bool mem_warned;
+
+uint32_t vein_free_memory() {
+#if defined(ESP32)
+    return ESP.getFreeHeap();
+#elif defined(ARDUINO_ARCH_RP2040)
+    return (uint32_t)rp2040.getFreeHeap();
+#else
+    return 0;
+#endif
+}
+
+uint32_t vein_largest_block() {
+#if defined(ESP32)
+    return ESP.getMaxAllocHeap();
+#else
+    return 0;
+#endif
+}
+
+static void mem_sample(bool now) {
+    uint32_t t = millis();
+    if (!now && t - mem_checked_at < 50) return;
+    mem_checked_at = t;
+    uint32_t free_now = vein_free_memory();
+    if (free_now == 0) return;
+    if (free_now < mem_lowest) mem_lowest = free_now;
+    if (free_now < 16u * 1024u && !mem_warned) {
+        mem_warned = true;
+        char line[64];
+        int n = snprintf(line, sizeof line, "vein: memory low: %lu KB free", (unsigned long)(free_now / 1024));
+        vb_log(line, (uint32_t)n);
+    }
+}
+
+void vein_memory_reset() {
+    mem_lowest = 0xFFFFFFFFu;
+    mem_warned = false;
+    mem_sample(true);
+}
+
+uint32_t vein_memory_lowest() {
+    mem_sample(true);
+    return mem_lowest == 0xFFFFFFFFu ? 0 : mem_lowest;
+}
+
 extern "C" int vb_poll(void) {
+    mem_sample(false);
     while (!pending_kind && Serial.available() > 0) {
         int kind = vp_magic_feed(&serial_magic, (uint8_t)Serial.read());
         if (kind) {

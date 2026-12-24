@@ -35,3 +35,50 @@ jobs:
           sudo apt-get install -y -q lld gcc-arm-none-eabi libnewlib-arm-none-eabi
       - name: Board programs on wasm3, upload over a pseudo-terminal, firmware compile checks
         run: firmware/host-test/run-tests.sh
+
+  # The real Arduino cores, not stubs: vein-runner compiles as the Arduino IDE would build it,
+  # and the firmware files are kept for each board.
+  firmware:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - board: esp32
+            fqbn: esp32:esp32:esp32
+            core: esp32:esp32
+            index: https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          - board: esp32s3
+            fqbn: esp32:esp32:esp32s3
+            core: esp32:esp32
+            index: https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          - board: pico
+            fqbn: rp2040:rp2040:rpipico:flash=2097152_1048576
+            core: rp2040:rp2040
+            index: https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json
+          - board: picow
+            fqbn: rp2040:rp2040:rpipicow:flash=2097152_1048576
+            core: rp2040:rp2040
+            index: https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json
+    name: firmware (${{ matrix.board }})
+    steps:
+      - uses: actions/checkout@v5
+      - uses: arduino/setup-arduino-cli@v2
+      - uses: actions/cache@v4
+        with:
+          path: ~/.arduino15
+          key: arduino-${{ matrix.core }}-v1
+      - name: Install the ${{ matrix.core }} core
+        run: |
+          arduino-cli core update-index --additional-urls "${{ matrix.index }}"
+          arduino-cli core install "${{ matrix.core }}" --additional-urls "${{ matrix.index }}"
+          arduino-cli core list
+      - name: Compile vein-runner
+        run: arduino-cli compile --fqbn "${{ matrix.fqbn }}" --output-dir build firmware/vein-runner
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vein-runner-${{ matrix.board }}
+          path: |
+            build/*.bin
+            build/*.uf2
+          if-no-files-found: error

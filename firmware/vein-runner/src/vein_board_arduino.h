@@ -17,3 +17,11 @@ Stream* vein_pending_stream();
 void vein_pending_clear();
 // Starts taking uploads over the network, once Wi-Fi is up.
 void vein_net_started();
+
+// Memory: free heap now, the largest block one allocation can get (0 where unknown), and the
+// lowest free heap seen since vein_memory_reset, sampled as the program polls. A program that
+// takes the heap below 16 KB gets one warning in the log.
+uint32_t vein_free_memory();
+uint32_t vein_largest_block();
+void vein_memory_reset();
+uint32_t vein_memory_lowest();

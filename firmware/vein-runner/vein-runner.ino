@@ -277,9 +277,23 @@ void loop() {
         delay(10);
         return;
     }
+    char line[96];
+    vein_memory_reset();
+    unsigned long largest = vein_largest_block();
+    if (largest) {
+        snprintf(line, sizeof line, "starting the program: %lu KB free, largest block %lu KB",
+                 (unsigned long)(vein_free_memory() / 1024), largest / 1024);
+    } else {
+        snprintf(line, sizeof line, "starting the program: %lu KB free", (unsigned long)(vein_free_memory() / 1024));
+    }
+    say(line);
     vein_run_result r;
     vein_host_run(program, program_len, &r);
     say(r.message);
+    if (vein_memory_lowest()) {
+        snprintf(line, sizeof line, "lowest free memory while it ran: %lu KB", (unsigned long)(vein_memory_lowest() / 1024));
+        say(line);
+    }
     if (r.status != VEIN_RUN_STOPPED) {
         finished = true;
         say("waiting for a new program (or press reset to run this one again)");
