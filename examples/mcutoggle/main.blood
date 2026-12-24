@@ -1,0 +1,57 @@
+namespace mcutoggle
+
+/// The button's pin: a push button from this GPIO to ground (the board's pull-up does the rest).
+pub const BUTTON: u32 = 4
+
+/// What the LED does next: a click flips it, a long press turns it off, anything else leaves it.
+pub fn next_state(lit: bool, event: vein.ButtonEvent) -> bool {
+    match event {
+        .Click => !lit,
+        .LongPress => false,
+        _ => lit,
+    }
+}
+
+/// Waits up to `timeout` for the button to do something, then sets the LED on `led`.
+/// Returns whether the LED is lit now.
+pub fn step(mut b: vein.Button, led: u32, lit: bool, timeout: std.time.Duration) -> bool needs { vein.Gpio, std.sys.Clock } fails { vein.Error } {
+    let .Some(event) = b.next(timeout)? else { return lit }
+    let now: bool = next_state(lit, event)
+    vein.Gpio.set(led, now)?
+    now
+}
+
+/// Switches the built-in LED (or GPIO 2) with the button, forever, saying so on the console.
+pub fn run() needs { vein.Gpio, std.sys.Clock, vein.BoardHal } fails { vein.Error } {
+    let led: u32 = vein.board_led() ?? 2
+    let button: u32 = BUTTON
+    vein.board_log("toggle: click the button on GPIO $button to switch the LED on pin $led")
+    let b = vein.Button.new(button)
+    let lit: bool = false
+    vein.Gpio.set(led, false)?
+    let running: bool = true
+    loop {
+        if !running { break }
+        let was: bool = lit
+        lit = step(mut b, led, lit, std.time.seconds(60))?
+        if lit != was {
+            if lit { vein.board_log("toggle: on") } else { vein.board_log("toggle: off") }
+        }
+    }
+}
+
+/// The firmware calls this after loading the program.
+@export("vein_main")
+pub fn vein_main() -> i32 {
+    provide { std.Unsafe, vein.BoardSys, vein.BoardImports, vein.BoardClock, vein.Board } {
+        try {
+            run()?
+            0i32
+        } catch {
+            e => {
+                vein.board_log("toggle: $e")
+                1i32
+            },
+        }
+    }
+}

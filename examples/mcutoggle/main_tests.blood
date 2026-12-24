@@ -1,0 +1,40 @@
+namespace mcutoggle
+
+// The simulated board's clock is in microseconds. The button reads high when let go (pull-up)
+// and low while pressed.
+
+test "a click turns the LED on, and the next click turns it off" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        vein.BoardBench.schedule(BUTTON, true, 0)
+        vein.BoardBench.schedule(BUTTON, false, 100_000)     // pressed at 0.1 s
+        vein.BoardBench.schedule(BUTTON, true, 200_000)      // let go at 0.2 s
+        vein.BoardBench.schedule(BUTTON, false, 1_000_000)   // pressed again at 1 s
+        vein.BoardBench.schedule(BUTTON, true, 1_100_000)
+        let b = vein.Button.new(BUTTON)
+        let lit: bool = step(mut b, 2, false, std.time.seconds(5))?
+        assert lit && vein.BoardBench.level(2)
+        lit = step(mut b, 2, lit, std.time.seconds(5))?
+        assert !lit && !vein.BoardBench.level(2)
+    }
+}
+
+test "a long press turns the LED off, and no press leaves it as it was" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        vein.BoardBench.schedule(BUTTON, true, 0)
+        vein.BoardBench.schedule(BUTTON, false, 100_000)     // held from 0.1 s to 2 s
+        vein.BoardBench.schedule(BUTTON, true, 2_000_000)
+        let b = vein.Button.new(BUTTON)
+        assert !step(mut b, 2, true, std.time.seconds(5))?
+        assert !vein.BoardBench.level(2)
+        let b2 = vein.Button.new(BUTTON)
+        assert step(mut b2, 2, true, std.time.seconds(1))?
+    }
+}
+
+test "only a click and a long press change the LED" {
+    assert next_state(false, .Click)
+    assert !next_state(true, .Click)
+    assert !next_state(true, .LongPress)
+    assert next_state(true, .DoubleClick)
+    assert !next_state(false, .LongRelease)
+}
