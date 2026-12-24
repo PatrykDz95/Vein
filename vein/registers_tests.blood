@@ -1,0 +1,45 @@
+namespace vein
+
+test "a field's mask" {
+    assert vein.RegField { reg: 0x1C, shift: 3, width: 2 }.mask() == 0x18
+    assert vein.RegField { reg: 0, shift: 0, width: 8 }.mask() == 0xFF
+    assert vein.RegField { reg: 0, shift: 7, width: 1 }.mask() == 0x80
+}
+
+test "writing a field keeps the register's other bits" {
+    provide { vein.I2cSim } {
+        vein.I2cBench.attach(0x68, 256)
+        vein.I2cBench.poke(0x68, 0x1C, 0xE7)
+        let range = vein.RegField { reg: 0x1C, shift: 3, width: 2 }
+        vein.write_field(0x68, range, 2)?
+        assert vein.I2cBench.peek(0x68, 0x1C) == 0xF7
+        assert vein.read_field(0x68, range)? == 2
+        // bits that do not fit the field are dropped
+        vein.write_field(0x68, range, 0xFF)?
+        assert vein.read_field(0x68, range)? == 3
+        assert vein.I2cBench.peek(0x68, 0x1C) == 0xFF
+    }
+}
+
+test "16-bit registers, both byte orders" {
+    provide { vein.I2cSim } {
+        vein.I2cBench.attach(0x40, 256)
+        vein.I2cBench.poke(0x40, 0x10, 0x12)
+        vein.I2cBench.poke(0x40, 0x11, 0x34)
+        assert vein.read_u16_be(0x40, 0x10)? == 0x1234
+        assert vein.read_u16_le(0x40, 0x10)? == 0x3412
+        vein.I2cBench.poke(0x40, 0x12, 0xFF)
+        vein.I2cBench.poke(0x40, 0x13, 0xFE)
+        assert vein.read_i16_be(0x40, 0x12)? == -2
+        assert vein.read_i16_le(0x40, 0x12)? == -257
+        vein.write_u16_be(0x40, 0x20, 0xABCD)?
+        assert vein.I2cBench.peek(0x40, 0x20) == 0xAB && vein.I2cBench.peek(0x40, 0x21) == 0xCD
+        vein.write_u16_le(0x40, 0x30, 0xABCD)?
+        assert vein.I2cBench.peek(0x40, 0x30) == 0xCD && vein.I2cBench.peek(0x40, 0x31) == 0xAB
+    }
+}
+
+test "a big-endian word inside a block" {
+    let b: [u8; 4] = [0u8, 0x5Du8, 0xC0u8, 0u8]
+    assert vein.u16_be_at(b, 1) == 0x5DC0
+}

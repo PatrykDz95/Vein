@@ -1,0 +1,315 @@
+namespace vein
+
+// I2C drivers for climate and power: SHT31 and AHT20 (temperature and humidity), INA219 (current
+// and power) and ADS1115 (16-bit ADC). Whole numbers only, from each chip's datasheet.
+
+/// Temperature in hundredths of a degree Celsius and relative humidity in hundredths of a percent.
+@derive(Copy, Show, std.Eq)
+pub struct ClimateReading {
+    centi_celsius: i32,
+    centi_percent: i32,
+}
+
+/// The CRC Sensirion and Aosong sensors (SHT3x, AHT20) put after their data: CRC-8, polynomial
+/// 0x31, start 0xFF. The SHT3x datasheet's example: 0xBE 0xEF gives 0x92.
+pub fn crc8_sensirion(bytes: [u8]) -> u8 {
+    let crc: u8 = 0xFF
+    for b in bytes {
+        crc = crc ^ b
+        for _ in 0..8u64 {
+            crc = if (crc & 0x80) != 0 { ((crc.to_u16() << 1) & 0xFF).to_u8() ^ 0x31 } else { ((crc.to_u16() << 1) & 0xFF).to_u8() }
+        }
+    }
+    crc
+}
+
+// Rounding below is `div_round` (vein/filters.blood): nearest, halves away from zero.
+
+// ---- SHT31 ----
+
+pub const SHT31_ADDR: u8 = 0x44
+
+/// Decodes a measurement: temperature word, its CRC, humidity word, its CRC. Fails `Protocol`
+/// with the received CRC when one does not match.
+pub fn sht31_decode(b: [u8]) -> ClimateReading fails { Error } {
+    if b.len() < 6 { fail .Protocol { byte: 0 } }
+    let t: [u8; 2] = [b[0], b[1]]
+    let h: [u8; 2] = [b[3], b[4]]
+    if crc8_sensirion(t) != b[2] { fail .Protocol { byte: b[2] } }
+    if crc8_sensirion(h) != b[5] { fail .Protocol { byte: b[5] } }
+    let st: i64 = u16_be_at(b, 0).to_i64()
+    let sh: i64 = u16_be_at(b, 3).to_i64()
+    ClimateReading {
+        centi_celsius: (div_round(17500 * st, 65535) - 4500).to_i32(),
+        centi_percent: div_round(10000 * sh, 65535).to_i32(),
+    }
+}
+
+/// One measurement from the SHT31 at `addr` (0x44, or 0x45 with ADDR high): high repeatability,
+/// clock stretching off (command 0x2400), read after the 15 ms it takes.
+pub fn sht31_read(addr: u8) -> ClimateReading needs { I2c, std.sys.Clock } fails { Error } {
+    let cmd: [u8; 2] = [0x24u8, 0x00u8]
+    I2c.write(addr, cmd)?
+    std.sys.Clock.sleep(std.time.millis(16))
+    let b: [u8; 6] = [0u8; 6]
+    I2c.read(addr, mut b)?
+    sht31_decode(b)?
+}
+
+/// Soft reset (command 0x30A2); the sensor is ready again within 2 ms.
+pub fn sht31_reset(addr: u8) needs { I2c, std.sys.Clock } fails { Error } {
+    let cmd: [u8; 2] = [0x30u8, 0xA2u8]
+    I2c.write(addr, cmd)?
+    std.sys.Clock.sleep(std.time.millis(2))
+}
+
+// ---- AHT20 ----
+
+pub const AHT20_ADDR: u8 = 0x38
+priv const AHT_BUSY: u8 = 0x80
+priv const AHT_CALIBRATED: u8 = 0x08
+
+priv fn aht20_status(addr: u8) -> u8 needs { I2c } fails { Error } {
+    let cmd: [u8; 1] = [0x71u8]
+    let s: [u8; 1] = [0u8]
+    I2c.write_read(addr, cmd, mut s)?
+    s[0]
+}
+
+/// Checks that the AHT20 at `addr` is calibrated (status bit 3), and calibrates it (0xBE 0x08
+/// 0x00) if not. Wait 100 ms after power-on before calling it. Fails `Protocol` with the status
+/// when the sensor stays uncalibrated.
+pub fn aht20_open(addr: u8) needs { I2c, std.sys.Clock } fails { Error } {
+    if (aht20_status(addr)? & AHT_CALIBRATED) != 0 { return }
+    let init: [u8; 3] = [0xBEu8, 0x08u8, 0x00u8]
+    I2c.write(addr, init)?
+    std.sys.Clock.sleep(std.time.millis(10))
+    let status: u8 = aht20_status(addr)?
+    if (status & AHT_CALIBRATED) == 0 { fail .Protocol { byte: status } }
+}
+
+/// Decodes status, five data bytes and, when there, the CRC: 20 bits of humidity, then 20 of
+/// temperature.
+pub fn aht20_decode(b: [u8]) -> ClimateReading fails { Error } {
+    if b.len() < 6 { fail .Protocol { byte: 0 } }
+    if b.len() >= 7 {
+        let data: Vec<u8> = []
+        for i in 0..6u64 { data.push(b[i]) }
+        if crc8_sensirion(data.view_of()) != b[6] { fail .Protocol { byte: b[6] } }
+    }
+    let rh: i64 = (b[1].to_i64() << 12) | (b[2].to_i64() << 4) | (b[3].to_i64() >> 4)
+    let t: i64 = ((b[3].to_i64() & 0x0F) << 16) | (b[4].to_i64() << 8) | b[5].to_i64()
+    ClimateReading {
+        centi_celsius: (div_round(t * 20000, 1048576) - 5000).to_i32(),
+        centi_percent: div_round(rh * 10000, 1048576).to_i32(),
+    }
+}
+
+/// One measurement (0xAC 0x33 0x00, then 80 ms). If the sensor is still busy it is asked again
+/// every 10 ms, five times at most; then this fails `Busy` with the address as the line.
+pub fn aht20_read(addr: u8) -> ClimateReading needs { I2c, std.sys.Clock } fails { Error } {
+    let cmd: [u8; 3] = [0xACu8, 0x33u8, 0x00u8]
+    I2c.write(addr, cmd)?
+    std.sys.Clock.sleep(std.time.millis(80))
+    let b: [u8; 7] = [0u8; 7]
+    for _ in 0..6u64 {
+        I2c.read(addr, mut b)?
+        if (b[0] & AHT_BUSY) == 0 { return aht20_decode(b)? }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    fail .Busy { line: addr.to_u32() }
+}
+
+// ---- INA219 ----
+
+pub const INA219_ADDR: u8 = 0x40
+priv const INA_CONFIG: u8 = 0x00
+priv const INA_SHUNT: u8 = 0x01
+priv const INA_BUS: u8 = 0x02
+priv const INA_POWER: u8 = 0x03
+priv const INA_CURRENT: u8 = 0x04
+priv const INA_CALIBRATION: u8 = 0x05
+/// 32 V bus range, ±320 mV shunt range, 12-bit samples, shunt and bus measured continuously:
+/// the power-on value.
+pub const INA219_DEFAULT_CONFIG: u16 = 0x399F
+
+/// An INA219 set up for its shunt resistor.
+@derive(Copy, Show, std.Eq)
+pub struct Ina219 {
+    addr: u8,
+    /// Microamps per count of the current register; the power register counts 20 times that.
+    current_lsb_ua: u32,
+    calibration: u16,
+}
+
+/// One INA219 reading.
+@derive(Copy, Show, std.Eq)
+pub struct PowerReading {
+    /// Bus voltage (IN- to ground), millivolts.
+    bus_mv: i32,
+    /// Voltage across the shunt, microvolts; negative when current flows backwards.
+    shunt_uv: i32,
+    current_ma: i32,
+    power_mw: i32,
+    /// The chip's math overflowed: current and power are wrong (a higher maximum current helps).
+    overflow: bool,
+}
+
+/// The smallest current step that still covers `max_current_ma`: max / 2^15, rounded up.
+pub fn ina219_current_lsb(max_current_ma: u32) -> u32 {
+    let lsb: u64 = (max_current_ma.to_u64() * 1000 + 32767) / 32768
+    if lsb == 0 { 1 } else { lsb.to_u32() }
+}
+
+/// The calibration register: 0.04096 / (current LSB × shunt), with the LSB in µA and the shunt in
+/// mΩ. The datasheet's example, 100 µA and 0.1 Ω, gives 4096. Bit 0 is not used. Fails
+/// `Unsupported` when the value does not fit 16 bits (a shunt or step too small).
+pub fn ina219_calibration(shunt_milliohms: u32, current_lsb_ua: u32) -> u16 fails { Error } {
+    let den: u64 = shunt_milliohms.to_u64() * current_lsb_ua.to_u64()
+    if den == 0 { fail .Unsupported }
+    let cal: u64 = 40960000 / den
+    if cal > 0xFFFE || cal == 0 { fail .Unsupported }
+    (cal & 0xFFFE).to_u16()
+}
+
+/// Sets up the INA219 at `addr` for a shunt of `shunt_milliohms` (100 on most breakout boards) and
+/// currents up to `max_current_ma`.
+pub fn Ina219.open(addr: u8, shunt_milliohms: u32, max_current_ma: u32) -> Ina219 needs { I2c } fails { Error } {
+    Ina219.open_with_lsb(addr, shunt_milliohms, ina219_current_lsb(max_current_ma))?
+}
+
+/// As `open`, with the current step chosen directly, such as a round 100 µA.
+pub fn Ina219.open_with_lsb(addr: u8, shunt_milliohms: u32, current_lsb_ua: u32) -> Ina219 needs { I2c } fails { Error } {
+    let cal: u16 = ina219_calibration(shunt_milliohms, current_lsb_ua)?
+    write_u16_be(addr, INA_CONFIG, INA219_DEFAULT_CONFIG)?
+    write_u16_be(addr, INA_CALIBRATION, cal)?
+    Ina219 { addr, current_lsb_ua, calibration: cal }
+}
+
+/// Bus voltage, shunt voltage, current and power.
+pub fn Ina219.read(d: Ina219) -> PowerReading needs { I2c } fails { Error } {
+    let bus: u16 = read_u16_be(d.addr, INA_BUS)?
+    let shunt: i64 = read_i16_be(d.addr, INA_SHUNT)?.to_i64()
+    let current: i64 = read_i16_be(d.addr, INA_CURRENT)?.to_i64()
+    let power: i64 = read_u16_be(d.addr, INA_POWER)?.to_i64()
+    let lsb: i64 = d.current_lsb_ua.to_i64()
+    PowerReading {
+        bus_mv: ((bus >> 3).to_i64() * 4).to_i32(),
+        shunt_uv: (shunt * 10).to_i32(),
+        current_ma: div_round(current * lsb, 1000).to_i32(),
+        power_mw: div_round(power * 20 * lsb, 1000).to_i32(),
+        overflow: (bus & 0x0001) != 0,
+    }
+}
+
+// ---- ADS1115 ----
+
+pub const ADS1115_ADDR: u8 = 0x48
+priv const ADS_CONVERSION: u8 = 0x00
+priv const ADS_CONFIG: u8 = 0x01
+
+/// What the ADS1115 measures: a difference between two inputs, or one input against ground.
+@derive(Copy, Show, std.Eq)
+pub enum AdsInput { Diff01, Diff03, Diff13, Diff23, Single0, Single1, Single2, Single3 }
+
+/// Full-scale range of the programmable gain amplifier: ±6.144 V down to ±0.256 V. No input may
+/// go beyond the supply voltage, whatever the range.
+@derive(Copy, Show, std.Eq)
+pub enum AdsRange { Fs6144mv, Fs4096mv, Fs2048mv, Fs1024mv, Fs512mv, Fs256mv }
+
+/// Samples per second.
+@derive(Copy, Show, std.Eq)
+pub enum AdsRate { Sps8, Sps16, Sps32, Sps64, Sps128, Sps250, Sps475, Sps860 }
+
+priv fn ads_mux(i: AdsInput) -> u16 {
+    match i {
+        .Diff01 => 0,
+        .Diff03 => 1,
+        .Diff13 => 2,
+        .Diff23 => 3,
+        .Single0 => 4,
+        .Single1 => 5,
+        .Single2 => 6,
+        .Single3 => 7,
+    }
+}
+
+priv fn ads_pga(r: AdsRange) -> u16 {
+    match r {
+        .Fs6144mv => 0,
+        .Fs4096mv => 1,
+        .Fs2048mv => 2,
+        .Fs1024mv => 3,
+        .Fs512mv => 4,
+        .Fs256mv => 5,
+    }
+}
+
+priv fn ads_dr(r: AdsRate) -> u16 {
+    match r {
+        .Sps8 => 0,
+        .Sps16 => 1,
+        .Sps32 => 2,
+        .Sps64 => 3,
+        .Sps128 => 4,
+        .Sps250 => 5,
+        .Sps475 => 6,
+        .Sps860 => 7,
+    }
+}
+
+priv fn ads_sps(r: AdsRate) -> u64 {
+    match r {
+        .Sps8 => 8,
+        .Sps16 => 16,
+        .Sps32 => 32,
+        .Sps64 => 64,
+        .Sps128 => 128,
+        .Sps250 => 250,
+        .Sps475 => 475,
+        .Sps860 => 860,
+    }
+}
+
+/// The config register that starts one conversion: OS set, single-shot mode, comparator off.
+/// `.Diff01`, `.Fs2048mv`, `.Sps128` is the datasheet's reset value, 0x8583.
+pub fn ads1115_config(input: AdsInput, range: AdsRange, rate: AdsRate) -> u16 {
+    0x8000 | (ads_mux(input) << 12) | (ads_pga(range) << 9) | 0x0100 | (ads_dr(rate) << 5) | 0x0003
+}
+
+/// Half the full-scale range in microvolts: what a reading of 32768 counts would be.
+pub fn ads1115_full_scale_uv(range: AdsRange) -> i64 {
+    match range {
+        .Fs6144mv => 6144000,
+        .Fs4096mv => 4096000,
+        .Fs2048mv => 2048000,
+        .Fs1024mv => 1024000,
+        .Fs512mv => 512000,
+        .Fs256mv => 256000,
+    }
+}
+
+/// Counts to microvolts, rounded: one count is 62.5 µV at ±2.048 V, 7.8125 µV at ±0.256 V.
+pub fn ads1115_microvolts(raw: i16, range: AdsRange) -> i64 {
+    div_round(raw.to_i64() * ads1115_full_scale_uv(range), 32768)
+}
+
+/// One conversion: starts it, waits the conversion time (plus the rate's 10% tolerance), polls
+/// the OS bit every millisecond up to 20 times, and returns the signed result. Fails `Busy`, with
+/// the address as the line, if the conversion never finishes.
+pub fn ads1115_read(addr: u8, input: AdsInput, range: AdsRange, rate: AdsRate) -> i16 needs { I2c, std.sys.Clock } fails { Error } {
+    write_u16_be(addr, ADS_CONFIG, ads1115_config(input, range, rate))?
+    std.sys.Clock.sleep(std.time.nanos(1_100_000_000 / ads_sps(rate)))
+    for _ in 0..21u64 {
+        if (read_u16_be(addr, ADS_CONFIG)? & 0x8000) != 0 {
+            return read_i16_be(addr, ADS_CONVERSION)?
+        }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+    fail .Busy { line: addr.to_u32() }
+}
+
+/// `ads1115_read` in microvolts.
+pub fn ads1115_read_uv(addr: u8, input: AdsInput, range: AdsRange, rate: AdsRate) -> i64 needs { I2c, std.sys.Clock } fails { Error } {
+    ads1115_microvolts(ads1115_read(addr, input, range, rate)?, range)
+}

@@ -1,0 +1,258 @@
+namespace vein
+
+// Two more kinds of simulated I2C device, for chips `I2cSim`'s 8-bit register map does not fit:
+//
+// - `I2cWordSim`: 16-bit registers (INA219, ADS1115, TMP102...). Writing one byte sets the
+//   register pointer, writing three sets the register (high byte first), and a read returns the
+//   register at the pointer, high byte first. Reads of a register can be scripted in advance.
+// - `I2cCmdSim`: command devices (SHT31, AHT20...). Writes are only logged; each read returns the
+//   next queued reply, and a read with none queued is not acknowledged, as such a chip does while
+//   it is still measuring.
+
+/// Test-only control over `I2cWordSim`.
+pub service WordBench {
+    /// Adds a device at `addr` with 256 registers, all zero.
+    fn attach(addr: u8);
+    /// Sets a register as the device itself would.
+    fn set(addr: u8, reg: u8, value: u16);
+    /// A register's current value; 0 for a missing device.
+    fn get(addr: u8, reg: u8) -> u16;
+    /// The next reads of `reg` return these values in turn, then the register again.
+    fn queue(addr: u8, reg: u8, values: [u16]);
+    /// The bytes of every write that reached `addr`, one entry per transaction.
+    fn writes_to(addr: u8) -> Vec<Vec<u8>>;
+}
+
+/// Test-only control over `I2cCmdSim`.
+pub service CmdBench {
+    /// Adds a command device at `addr`.
+    fn attach(addr: u8);
+    /// Queues the bytes the next read from `addr` returns.
+    fn reply(addr: u8, bytes: [u8]);
+    /// The bytes of every write that reached `addr`, one entry per transaction.
+    fn writes_to(addr: u8) -> Vec<Vec<u8>>;
+}
+
+priv struct SimWrite {
+    addr: u8,
+    bytes: Vec<u8>,
+}
+
+priv struct WordQueue {
+    reg: u8,
+    values: Vec<u16>,
+}
+
+priv struct WordDevice {
+    addr: u8,
+    regs: Vec<u16>,
+    pointer: u8,
+    queues: Vec<WordQueue>,
+}
+
+priv struct WordSimState {
+    devices: Vec<WordDevice>,
+    log: Vec<SimWrite>,
+}
+
+priv struct CmdDevice {
+    addr: u8,
+    replies: Vec<Vec<u8>>,
+}
+
+priv struct CmdSimState {
+    devices: Vec<CmdDevice>,
+    log: Vec<SimWrite>,
+}
+
+priv fn sim_bytes(b: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for x in b { out.push(x) }
+    out
+}
+
+priv fn sim_check_addr(addr: u8) fails { Error } {
+    if addr < 0x08 || addr > 0x77 { fail .BadAddr { addr } }
+}
+
+priv fn word_find(devices: Vec<WordDevice>, addr: u8) -> Option<u64> {
+    for i in 0..devices.len() {
+        if devices[i].addr == addr { return .Some(i) }
+    }
+    .None
+}
+
+priv fn cmd_find(devices: Vec<CmdDevice>, addr: u8) -> Option<u64> {
+    for i in 0..devices.len() {
+        if devices[i].addr == addr { return .Some(i) }
+    }
+    .None
+}
+
+priv fn writes_of(log: Vec<SimWrite>, addr: u8) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for i in 0..log.len() {
+        if log[i].addr == addr { out.push(log[i].bytes.clone()) }
+    }
+    out
+}
+
+priv fn word_write(mut d: WordDevice, bytes: [u8]) {
+    if bytes.len() == 0 { return }
+    d.pointer = bytes[0]
+    if bytes.len() >= 3 {
+        d.regs[d.pointer.to_u64()] = (bytes[1].to_u16() << 8) | bytes[2].to_u16()
+    }
+}
+
+/// The register at the pointer, or the next scripted value for it.
+priv fn word_value(mut d: WordDevice) -> u16 {
+    for i in 0..d.queues.len() {
+        if d.queues[i].reg == d.pointer && d.queues[i].values.len() > 0 {
+            let v: u16 = d.queues[i].values[0]
+            d.queues[i].values = d.queues[i].values.slice(1, d.queues[i].values.len())
+            return v
+        }
+    }
+    d.regs[d.pointer.to_u64()]
+}
+
+priv fn word_fill(mut d: WordDevice, mut into: [u8]) {
+    let v: u16 = word_value(mut d)
+    for i in 0..into.len() {
+        into[i] = if i == 0 { (v >> 8).to_u8() } else if i == 1 { (v & 0xFF).to_u8() } else { 0u8 }
+    }
+}
+
+priv fn cmd_fill(mut d: CmdDevice, mut into: [u8]) -> bool {
+    if d.replies.len() == 0 { return false }
+    let reply: Vec<u8> = d.replies[0].clone()
+    d.replies = d.replies.slice(1, d.replies.len())
+    for i in 0..into.len() {
+        into[i] = if i < reply.len() { reply[i] } else { 0u8 }
+    }
+    true
+}
+
+/// Devices with 16-bit registers, in memory. Start with `WordBench.attach`.
+pub layer I2cWordSim(): I2c, WordBench {
+    let st: std.sync.Shared<std.sync.Mutex<WordSimState>> = std.sync.Shared.new_mutex<WordSimState>(WordSimState { devices: [], log: [] });
+    fn write(addr: u8, bytes: [u8]) fails { Error } {
+        sim_check_addr(addr)?
+        let ok: bool = std.sync.Shared.with_mutex<WordSimState, bool>(st, |mut s: WordSimState| -> bool {
+            let .Some(i) = word_find(s.devices, addr) else { return false }
+            word_write(mut s.devices[i], bytes)
+            s.log.push(SimWrite { addr, bytes: sim_bytes(bytes) })
+            true
+        })
+        if !ok { fail .NoAck { addr } }
+    }
+    fn read(addr: u8, mut into: [u8]) fails { Error } {
+        sim_check_addr(addr)?
+        let n: u64 = into.len()
+        let got: Option<Vec<u8>> = std.sync.Shared.with_mutex<WordSimState, Option<Vec<u8>>>(st, |mut s: WordSimState| -> Option<Vec<u8>> {
+            let .Some(i) = word_find(s.devices, addr) else { return .None }
+            let buf: Vec<u8> = Vec.filled<u8>(n, 0u8)
+            word_fill(mut s.devices[i], mut buf)
+            .Some(buf)
+        })
+        let .Some(bytes) = got else { fail .NoAck { addr } }
+        for i in 0..n { into[i] = bytes[i] }
+    }
+    fn write_read(addr: u8, tx: [u8], mut rx: [u8]) fails { Error } {
+        sim_check_addr(addr)?
+        let n: u64 = rx.len()
+        let got: Option<Vec<u8>> = std.sync.Shared.with_mutex<WordSimState, Option<Vec<u8>>>(st, |mut s: WordSimState| -> Option<Vec<u8>> {
+            let .Some(i) = word_find(s.devices, addr) else { return .None }
+            word_write(mut s.devices[i], tx)
+            s.log.push(SimWrite { addr, bytes: sim_bytes(tx) })
+            let buf: Vec<u8> = Vec.filled<u8>(n, 0u8)
+            word_fill(mut s.devices[i], mut buf)
+            .Some(buf)
+        })
+        let .Some(bytes) = got else { fail .NoAck { addr } }
+        for i in 0..n { rx[i] = bytes[i] }
+    }
+    fn attach(addr: u8) {
+        std.sync.Shared.with_mutex<WordSimState, ()>(st, |mut s: WordSimState| {
+            s.devices.push(WordDevice { addr, regs: Vec.filled<u16>(256, 0u16), pointer: 0, queues: [] })
+        })
+    }
+    fn set(addr: u8, reg: u8, value: u16) {
+        std.sync.Shared.with_mutex<WordSimState, ()>(st, |mut s: WordSimState| {
+            let .Some(i) = word_find(s.devices, addr) else { return }
+            s.devices[i].regs[reg.to_u64()] = value
+        })
+    }
+    fn get(addr: u8, reg: u8) -> u16 {
+        std.sync.Shared.with_mutex<WordSimState, u16>(st, |mut s: WordSimState| -> u16 {
+            let .Some(i) = word_find(s.devices, addr) else { return 0u16 }
+            s.devices[i].regs[reg.to_u64()]
+        })
+    }
+    fn queue(addr: u8, reg: u8, values: [u16]) {
+        let copy: Vec<u16> = []
+        for v in values { copy.push(v) }
+        std.sync.Shared.with_mutex<WordSimState, ()>(st, |mut s: WordSimState| {
+            let .Some(i) = word_find(s.devices, addr) else { return }
+            s.devices[i].queues.push(WordQueue { reg, values: copy.clone() })
+        })
+    }
+    fn writes_to(addr: u8) -> Vec<Vec<u8>> {
+        std.sync.Shared.with_mutex<WordSimState, Vec<Vec<u8>>>(st, |mut s: WordSimState| -> Vec<Vec<u8>> { writes_of(s.log, addr) })
+    }
+}
+
+/// Command devices, in memory. Start with `CmdBench.attach`, queue replies with `reply`.
+pub layer I2cCmdSim(): I2c, CmdBench {
+    let st: std.sync.Shared<std.sync.Mutex<CmdSimState>> = std.sync.Shared.new_mutex<CmdSimState>(CmdSimState { devices: [], log: [] });
+    fn write(addr: u8, bytes: [u8]) fails { Error } {
+        sim_check_addr(addr)?
+        let ok: bool = std.sync.Shared.with_mutex<CmdSimState, bool>(st, |mut s: CmdSimState| -> bool {
+            if cmd_find(s.devices, addr).is_none() { return false }
+            s.log.push(SimWrite { addr, bytes: sim_bytes(bytes) })
+            true
+        })
+        if !ok { fail .NoAck { addr } }
+    }
+    fn read(addr: u8, mut into: [u8]) fails { Error } {
+        sim_check_addr(addr)?
+        let n: u64 = into.len()
+        let got: Option<Vec<u8>> = std.sync.Shared.with_mutex<CmdSimState, Option<Vec<u8>>>(st, |mut s: CmdSimState| -> Option<Vec<u8>> {
+            let .Some(i) = cmd_find(s.devices, addr) else { return .None }
+            let buf: Vec<u8> = Vec.filled<u8>(n, 0u8)
+            if !cmd_fill(mut s.devices[i], mut buf) { return .None }
+            .Some(buf)
+        })
+        let .Some(bytes) = got else { fail .NoAck { addr } }
+        for i in 0..n { into[i] = bytes[i] }
+    }
+    fn write_read(addr: u8, tx: [u8], mut rx: [u8]) fails { Error } {
+        sim_check_addr(addr)?
+        let n: u64 = rx.len()
+        let got: Option<Vec<u8>> = std.sync.Shared.with_mutex<CmdSimState, Option<Vec<u8>>>(st, |mut s: CmdSimState| -> Option<Vec<u8>> {
+            let .Some(i) = cmd_find(s.devices, addr) else { return .None }
+            s.log.push(SimWrite { addr, bytes: sim_bytes(tx) })
+            let buf: Vec<u8> = Vec.filled<u8>(n, 0u8)
+            if !cmd_fill(mut s.devices[i], mut buf) { return .None }
+            .Some(buf)
+        })
+        let .Some(bytes) = got else { fail .NoAck { addr } }
+        for i in 0..n { rx[i] = bytes[i] }
+    }
+    fn attach(addr: u8) {
+        std.sync.Shared.with_mutex<CmdSimState, ()>(st, |mut s: CmdSimState| {
+            s.devices.push(CmdDevice { addr, replies: [] })
+        })
+    }
+    fn reply(addr: u8, bytes: [u8]) {
+        let copy: Vec<u8> = sim_bytes(bytes)
+        std.sync.Shared.with_mutex<CmdSimState, ()>(st, |mut s: CmdSimState| {
+            let .Some(i) = cmd_find(s.devices, addr) else { return }
+            s.devices[i].replies.push(copy.clone())
+        })
+    }
+    fn writes_to(addr: u8) -> Vec<Vec<u8>> {
+        std.sync.Shared.with_mutex<CmdSimState, Vec<Vec<u8>>>(st, |mut s: CmdSimState| -> Vec<Vec<u8>> { writes_of(s.log, addr) })
+    }
+}

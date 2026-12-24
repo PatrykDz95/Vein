@@ -1,0 +1,47 @@
+namespace vein
+
+test "Sensirion CRC: the SHT3x datasheet's example, 0xBEEF gives 0x92" {
+    let b: [u8; 2] = [0xBEu8, 0xEFu8]
+    assert vein.crc8_sensirion(b) == 0x92
+}
+
+test "SHT31 words to 25.00 °C and 50.00 %" {
+    let b: [u8; 6] = [0x66u8, 0x66u8, 0x93u8, 0x80u8, 0x00u8, 0xA2u8]
+    let r = vein.sht31_decode(b)?
+    assert r.centi_celsius == 2500 && r.centi_percent == 5000
+}
+
+test "SHT31 ends of the scale: -45 °C and 130 °C, 0 % and 100 %" {
+    let low: [u8; 6] = [0u8, 0u8, 0x81u8, 0u8, 0u8, 0x81u8]
+    let lr = vein.sht31_decode(low)?
+    assert lr.centi_celsius == -4500 && lr.centi_percent == 0
+    let high: [u8; 6] = [0xFFu8, 0xFFu8, 0xACu8, 0xFFu8, 0xFFu8, 0xACu8]
+    let hr = vein.sht31_decode(high)?
+    assert hr.centi_celsius == 13000 && hr.centi_percent == 10000
+}
+
+test "SHT31 refuses a bad CRC" {
+    let b: [u8; 6] = [0x66u8, 0x66u8, 0x93u8, 0x80u8, 0x00u8, 0x00u8]
+    let r = try vein.sht31_decode(b)
+    assert r is .Err(.Protocol { byte: 0 })
+}
+
+test "SHT31 single shot over I2C: command 0x2400, then six bytes" {
+    provide { vein.I2cCmdSim, std.sys.Clock.Test } {
+        vein.CmdBench.attach(0x44)
+        let reply: [u8; 6] = [0x66u8, 0x66u8, 0x93u8, 0x80u8, 0x00u8, 0xA2u8]
+        vein.CmdBench.reply(0x44, reply)
+        let r = vein.sht31_read(0x44)?
+        assert r.centi_celsius == 2500
+        let w = vein.CmdBench.writes_to(0x44)
+        assert w.len() == 1 && w[0].len() == 2 && w[0][0] == 0x24 && w[0][1] == 0x00
+    }
+}
+
+test "SHT31 still measuring: the read is not acknowledged" {
+    provide { vein.I2cCmdSim, std.sys.Clock.Test } {
+        vein.CmdBench.attach(0x44)
+        let r = try vein.sht31_read(0x44)
+        assert r is .Err(.NoAck { addr: 0x44 })
+    }
+}

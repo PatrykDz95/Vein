@@ -1,0 +1,78 @@
+namespace vein
+
+// Register fields and 16-bit registers on I2C, the way Adafruit's adafruit_register describes
+// them: a driver says once where a field lives, then reads and writes it by name.
+//
+//   let range = vein.RegField { reg: 0x1C, shift: 3, width: 2 }   // MPU6050 accelerometer range
+//   vein.write_field(0x68, range, 1)?                             // ±4 g; other bits kept
+//
+// Built on `read_reg`, `write_reg` and `read_regs`.
+
+/// Bits `shift` to `shift + width - 1` of the 8-bit register `reg`.
+@derive(Copy, Show, std.Eq)
+pub struct RegField {
+    reg: u8,
+    shift: u8,
+    width: u8,
+}
+
+/// The field's bits in place, such as 0b0001_1000 for shift 3, width 2.
+pub fn RegField.mask(f: RegField) -> u8 {
+    let w: u16 = if f.width > 8 { 8 } else { f.width.to_u16() }
+    let ones: u16 = (1u16 << w) - 1
+    ((ones << f.shift.to_u16()) & 0xFF).to_u8()
+}
+
+/// The field's value, shifted down.
+pub fn read_field(addr: u8, f: RegField) -> u8 needs { I2c } fails { Error } {
+    (read_reg(addr, f.reg)? & f.mask()) >> f.shift
+}
+
+/// Sets the field to `value` and keeps the register's other bits (read, change, write). Bits of
+/// `value` that do not fit the field are dropped.
+pub fn write_field(addr: u8, f: RegField, value: u8) needs { I2c } fails { Error } {
+    let old: u8 = read_reg(addr, f.reg)?
+    let bits: u8 = ((value.to_u16() << f.shift.to_u16()) & 0xFF).to_u8() & f.mask()
+    write_reg(addr, f.reg, (old & (0xFFu8 ^ f.mask())) | bits)?
+}
+
+/// A 16-bit register sent high byte first, as most sensors do (INA219, ADS1115, SHT31 data).
+pub fn read_u16_be(addr: u8, reg: u8) -> u16 needs { I2c } fails { Error } {
+    let b: [u8; 2] = [0u8, 0u8]
+    read_regs(addr, reg, mut b)?
+    (b[0].to_u16() << 8) | b[1].to_u16()
+}
+
+/// A 16-bit register sent low byte first (BME280 calibration words, for one).
+pub fn read_u16_le(addr: u8, reg: u8) -> u16 needs { I2c } fails { Error } {
+    let b: [u8; 2] = [0u8, 0u8]
+    read_regs(addr, reg, mut b)?
+    (b[1].to_u16() << 8) | b[0].to_u16()
+}
+
+/// `read_u16_be` as a two's-complement number.
+pub fn read_i16_be(addr: u8, reg: u8) -> i16 needs { I2c } fails { Error } {
+    read_u16_be(addr, reg)?.to_i16()
+}
+
+/// `read_u16_le` as a two's-complement number.
+pub fn read_i16_le(addr: u8, reg: u8) -> i16 needs { I2c } fails { Error } {
+    read_u16_le(addr, reg)?.to_i16()
+}
+
+/// Writes a 16-bit register, high byte first, in one transaction.
+pub fn write_u16_be(addr: u8, reg: u8, value: u16) needs { I2c } fails { Error } {
+    let tx: [u8; 3] = [reg, (value >> 8).to_u8(), (value & 0xFF).to_u8()]
+    I2c.write(addr, tx)?
+}
+
+/// Writes a 16-bit register, low byte first, in one transaction.
+pub fn write_u16_le(addr: u8, reg: u8, value: u16) needs { I2c } fails { Error } {
+    let tx: [u8; 3] = [reg, (value & 0xFF).to_u8(), (value >> 8).to_u8()]
+    I2c.write(addr, tx)?
+}
+
+/// Big-endian u16 at `i` of `b`, for decoding a block read in one go.
+pub fn u16_be_at(b: [u8], i: u64) -> u16 {
+    (b[i].to_u16() << 8) | b[i + 1].to_u16()
+}

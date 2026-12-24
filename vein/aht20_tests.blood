@@ -1,0 +1,64 @@
+namespace vein
+
+test "AHT20 bytes to 25.00 °C and 50.00 %" {
+    let b: [u8; 7] = [0x1Cu8, 0x80u8, 0x00u8, 0x06u8, 0x00u8, 0x00u8, 0x4Eu8]
+    let r = vein.aht20_decode(b)?
+    assert r.centi_celsius == 2500 && r.centi_percent == 5000
+}
+
+test "AHT20 without the CRC byte, and with a bad one" {
+    let six: [u8; 6] = [0x1Cu8, 0x80u8, 0x00u8, 0x06u8, 0x00u8, 0x00u8]
+    assert vein.aht20_decode(six)?.centi_percent == 5000
+    let bad: [u8; 7] = [0x1Cu8, 0x80u8, 0x00u8, 0x06u8, 0x00u8, 0x00u8, 0x00u8]
+    let r = try vein.aht20_decode(bad)
+    assert r is .Err(.Protocol { byte: 0 })
+}
+
+test "AHT20 already calibrated: only the status is read" {
+    provide { vein.I2cCmdSim, std.sys.Clock.Test } {
+        vein.CmdBench.attach(0x38)
+        let status: [u8; 1] = [0x18u8]
+        vein.CmdBench.reply(0x38, status)
+        vein.aht20_open(0x38)?
+        let w = vein.CmdBench.writes_to(0x38)
+        assert w.len() == 1 && w[0][0] == 0x71
+    }
+}
+
+test "AHT20 not calibrated: 0xBE 0x08 0x00, then calibrated" {
+    provide { vein.I2cCmdSim, std.sys.Clock.Test } {
+        vein.CmdBench.attach(0x38)
+        let before: [u8; 1] = [0x10u8]
+        let after: [u8; 1] = [0x18u8]
+        vein.CmdBench.reply(0x38, before)
+        vein.CmdBench.reply(0x38, after)
+        vein.aht20_open(0x38)?
+        let w = vein.CmdBench.writes_to(0x38)
+        assert w.len() == 3 && w[1].len() == 3 && w[1][0] == 0xBE && w[1][1] == 0x08 && w[1][2] == 0x00
+    }
+}
+
+test "AHT20 that will not calibrate fails with its status" {
+    provide { vein.I2cCmdSim, std.sys.Clock.Test } {
+        vein.CmdBench.attach(0x38)
+        let s: [u8; 1] = [0x10u8]
+        vein.CmdBench.reply(0x38, s)
+        vein.CmdBench.reply(0x38, s)
+        let r = try vein.aht20_open(0x38)
+        assert r is .Err(.Protocol { byte: 0x10 })
+    }
+}
+
+test "AHT20 busy at first, then the measurement" {
+    provide { vein.I2cCmdSim, std.sys.Clock.Test } {
+        vein.CmdBench.attach(0x38)
+        let busy: [u8; 7] = [0x9Cu8, 0x80u8, 0x00u8, 0x06u8, 0x00u8, 0x00u8, 0xA2u8]
+        let done: [u8; 7] = [0x1Cu8, 0x80u8, 0x00u8, 0x06u8, 0x00u8, 0x00u8, 0x4Eu8]
+        vein.CmdBench.reply(0x38, busy)
+        vein.CmdBench.reply(0x38, done)
+        let r = vein.aht20_read(0x38)?
+        assert r.centi_celsius == 2500
+        let w = vein.CmdBench.writes_to(0x38)
+        assert w.len() == 1 && w[0][0] == 0xAC && w[0][1] == 0x33 && w[0][2] == 0x00
+    }
+}
