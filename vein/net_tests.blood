@@ -122,3 +122,13 @@ test "a ping without an answer means the broker is gone" {
         assert r is .Err(.Disconnected)
     }
 }
+
+test "HTTP bodies as text: ASCII and UTF-8" {
+    let ascii = vein.HttpResponse { status: 200, body: std.bytes.of_str("{\"ok\":true}") }
+    assert ascii.text() == "{\"ok\":true}"
+    let utf8 = vein.HttpResponse { status: 200, body: std.bytes.of_str("zażółć gęślą jaźń") }
+    assert utf8.text() == "zażółć gęślą jaźń"
+    let bad: Vec<u8> = [0x61u8, 0xFFu8, 0x62u8]
+    let broken = vein.HttpResponse { status: 200, body: bad }
+    assert broken.text() == ""
+}

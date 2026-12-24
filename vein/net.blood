@@ -5,6 +5,13 @@ namespace vein
 // Raspberry Pi or a computer (`vein.HostNet`), and in tests (`vein.BoardSim`). No TLS: this is for
 // brokers and services on your own network.
 
+/// Bytes from the network as text. ASCII, the usual case, goes through std's small ASCII check;
+/// only other text reaches std's full UTF-8 validator, which is about 55 KB of WebAssembly that
+/// wasm3 then compiles into a board's RAM. Text that is not UTF-8 comes back empty.
+priv fn text_of(bytes: [u8]) -> str {
+    std.bytes.to_str_ascii(bytes) catch { _ => std.bytes.to_str(bytes) ?? "" }
+}
+
 /// TCP connections by handle.
 pub service Net {
     /// Connects to `host` (a name or an IPv4 address) on `port`; returns a handle.
@@ -319,7 +326,7 @@ pub fn Mqtt.poll(mut m: Mqtt, timeout: std.time.Duration) -> Option<MqttMessage>
         if (f.kind & 0xF0) == 0x30 && f.body.len() >= 2 {
             let tlen: u64 = (f.body[0].to_u64() << 8) | f.body[1].to_u64()
             if f.body.len() < 2 + tlen { fail .Protocol { byte: f.kind } }
-            let topic: str = std.bytes.to_str(f.body.slice(2, 2 + tlen).view_of()) ?? ""
+            let topic: str = text_of(f.body.slice(2, 2 + tlen).view_of())
             let skip: u64 = if (f.kind & 0x06) != 0 { 2 } else { 0 }
             return .Some(MqttMessage { topic, payload: f.body.slice(std.num.min(2 + tlen + skip, f.body.len()), f.body.len()) })
         }
@@ -365,7 +372,7 @@ pub struct HttpResponse {
 }
 
 pub fn HttpResponse.text(r: HttpResponse) -> str {
-    std.bytes.to_str(r.body.view_of()) ?? ""
+    text_of(r.body.view_of())
 }
 
 /// Where an HTTP request goes and what it carries.

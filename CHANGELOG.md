@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- MQTT topics and HTTP bodies are read as text through std's ASCII check first; only non-ASCII
+  text reaches std's full UTF-8 validator (55 KB of code a board would compile into RAM)
 - Drivers: SHT31 and AHT20 (temperature and humidity, Sensirion CRC-8 checked), INA219 (current,
   power) and ADS1115 (16-bit ADC, single-ended and differential, gain and rate)
 - Register helpers (`vein/registers.blood`): `RegField`, `read_field`, `write_field`, 16-bit
