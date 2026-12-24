@@ -37,16 +37,38 @@ expect "$out/nodisplay.txt" "log: weather: BME280 found, no display"
 "$out/vein-sim" --stop-after 1000 "$out/mcuweather.wasm" > "$out/nosensor.txt" || true
 expect "$out/nosensor.txt" "log: weather: no BME280 at 0x76 or 0x77"
 
-# Upload over a pseudo-terminal, as over USB.
-"$out/vein-sim" --pty --bme280 --stop-after 3000 > "$out/pty.txt" 2>&1 &
-sim=$!
-for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q '^PTY ' "$out/pty.txt" && break; sleep 0.3; done
-pty=$(sed -n 's/^PTY //p' "$out/pty.txt")
-[ -n "$pty" ] || fail "vein-sim did not open a pseudo-terminal"
-(cd "$root" && blood run upload.main -- "$pty" "$out/mcuweather.wasm" --watch 1) > "$out/upload.txt" 2>&1 || { cat "$out/upload.txt" >&2; fail "upload"; }
+# A simulated board on a pseudo-terminal, as vein-runner on USB: prints "PTY <path>".
+serve() {
+    "$out/vein-sim" --pty "$@" > "$out/pty.txt" 2>&1 &
+    sim=$!
+    for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q '^PTY ' "$out/pty.txt" && break; sleep 0.3; done
+    pty=$(sed -n 's/^PTY //p' "$out/pty.txt")
+    [ -n "$pty" ] || fail "vein-sim did not open a pseudo-terminal"
+}
+
+# Upload with the Blood uploader; the board's first log line comes back over the port.
+serve --bme280 --uploads 1 --stop-after 3000
+(cd "$root" && blood run upload.main -- "$pty" "$out/mcuweather.wasm" --watch 2) > "$out/upload.txt" 2>&1 || { cat "$out/upload.txt" >&2; fail "upload"; }
 wait "$sim" || true
 expect "$out/upload.txt" "bytes sent, the board runs the new program"
+expect "$out/upload.txt" "board: weather: BME280 found, no display"
 expect "$out/pty.txt" "log: 25.08 °C, 1006.53 hPa, 54.9 %"
+
+# tools/mcu sim, and tools/mcu watch: saving a source file uploads the program again.
+"$root/tools/mcu" sim "$root/examples/mculamp" -- --at 1500:17=1 --stop-after 40000 > "$out/mcusim.txt" 2>&1
+expect "$out/mcusim.txt" "[   31.500s] GPIO 18 -> 0"
+serve --bme280
+"$root/tools/mcu" watch "$root/examples/mcuweather" "$pty" > "$out/watch.txt" 2>&1 &
+watcher=$!
+for _ in $(seq 1 120); do grep -q received "$out/pty.txt" && break; sleep 1; done
+sleep 3
+touch "$root/examples/mcuweather/main.blood"
+for _ in $(seq 1 120); do [ "$(grep -c received "$out/pty.txt")" -ge 2 ] && break; sleep 1; done
+sleep 2
+kill "$watcher" 2> /dev/null || true
+wait "$watcher" 2> /dev/null || true
+kill "$sim" 2> /dev/null || true
+[ "$(grep -c received "$out/pty.txt")" -eq 2 ] || { cat "$out/watch.txt" >&2; fail "watch should upload once at start and once after the save"; }
 
 # The firmware's C and C++ against the Arduino API as the ESP32 and Pico cores declare it.
 src="$root/firmware/vein-runner/src"

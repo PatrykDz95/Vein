@@ -2,8 +2,10 @@
 //
 //   vein-sim [--at MS:PIN=LEVEL]... [--stop-after MS] [--bme280] [--ssd1306]
 //            [--c-stack BYTES] PROGRAM.wasm
-//   vein-sim --pty [options]       receives the program over a pseudo-terminal first, as the
-//                                  board does over USB (prints "PTY <path>"), then runs it
+//   vein-sim --pty [options]       behaves like vein-runner on a serial port: prints "PTY <path>",
+//                                  takes a program over it, runs it in real time with its log
+//                                  on the port, and takes the next upload while it runs
+//            [--uploads N]         with --pty: exit once the Nth program has run
 #define _XOPEN_SOURCE 700
 #include <errno.h>
 #include <fcntl.h>
@@ -72,8 +74,7 @@ static uint8_t* pty_alloc(void* ctx, uint32_t size) {
     return last_alloc;
 }
 
-// Plays the board's side of an upload; returns the received program.
-static uint8_t* receive_over_pty(size_t* len) {
+static int open_pty(void) {
     int master = posix_openpt(O_RDWR | O_NOCTTY);
     if (master < 0 || grantpt(master) || unlockpt(master)) { perror("pty"); exit(2); }
     struct termios t;
@@ -82,21 +83,30 @@ static uint8_t* receive_over_pty(size_t* len) {
     tcsetattr(master, TCSANOW, &t);
     printf("PTY %s\n", ptsname(master));
     fflush(stdout);
-    const char banner[] = "vein-runner (simulated board) ready\n";
-    vp_magic m = {0};
-    for (;;) {
-        int b = pty_read(&master, 30000);
-        if (b < 0) { fprintf(stderr, "no upload within 30 s\n"); exit(3); }
-        if (vp_magic_feed(&m, (uint8_t)b)) break;
-        (void)banner;
+    return master;
+}
+
+// Waits for "VEIN" unless the running program already saw it, then takes the upload.
+static uint8_t* receive_over_pty(int master, size_t* len) {
+    if (!sim_upload_waiting()) {
+        vp_magic m = {0};
+        for (;;) {
+            int b = pty_read(&master, 120000);
+            if (b < 0) { fprintf(stderr, "no upload within 120 s\n"); exit(3); }
+            if (vp_magic_feed(&m, (uint8_t)b)) break;
+        }
     }
+    sim_upload_clear();
     vp_io io = {&master, pty_read, pty_write, pty_alloc};
     uint8_t* prog = NULL;
     uint32_t n = 0;
     const char* err = NULL;
-    if (vp_receive(&io, 512 * 1024, &prog, &n, &err)) { fprintf(stderr, "upload failed: %s\n", err); exit(3); }
-    usleep(200 * 1000);  // let the uploader read "OK" before the pty goes away
+    if (vp_receive(&io, 512 * 1024, &prog, &n, &err)) {
+        fprintf(stderr, "upload failed: %s\n", err);
+        return NULL;
+    }
     printf("received %u bytes\n", n);
+    fflush(stdout);
     *len = n;
     return prog;
 }
@@ -105,6 +115,7 @@ int main(int argc, char** argv) {
     const char* path = NULL;
     size_t c_stack = 0;
     int use_pty = 0;
+    int uploads = 0;
     for (int i = 1; i < argc; i++) {
         unsigned ms, pin;
         int level;
@@ -121,13 +132,28 @@ int main(int argc, char** argv) {
             sim_enable_ssd1306();
         } else if (!strcmp(argv[i], "--pty")) {
             use_pty = 1;
+        } else if (!strcmp(argv[i], "--uploads") && i + 1 < argc) {
+            uploads = atoi(argv[++i]);
         } else {
             path = argv[i];
         }
     }
     job_t job = {0};
     if (use_pty) {
-        job.wasm = receive_over_pty(&job.len);
+        int master = open_pty();
+        sim_use_pty(master);
+        sim_realtime(1);
+        for (int n = 1;; n++) {
+            uint8_t* prog = NULL;
+            while (!(prog = receive_over_pty(master, &job.len))) {}
+            job.wasm = prog;
+            vein_host_run(job.wasm, job.len, &job.result);
+            printf("result: %s\n", job.result.message);
+            fflush(stdout);
+            if (uploads > 0 && n >= uploads) break;
+        }
+        usleep(300 * 1000);  // let the uploader read the last lines before the pty goes away
+        return job.result.status == VEIN_RUN_BAD_MODULE || job.result.status == VEIN_RUN_TRAP;
     } else if (path) {
         job.wasm = read_file(path, &job.len);
     } else {

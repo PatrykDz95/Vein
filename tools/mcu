@@ -1,0 +1,120 @@
+#!/bin/sh
+# Builds Blood programs for vein-runner and puts them on the board.
+#
+#   tools/mcu build DIR [OUT.wasm]      build the package in DIR (its vein_main) to WebAssembly
+#   tools/mcu run DIR PORT              build, upload, then show what the board prints (Ctrl+C ends)
+#   tools/mcu watch DIR PORT            the same, and again every time a .blood file in DIR is saved
+#   tools/mcu sim DIR [-- OPTIONS]      build and run on the simulated board (vein-sim), no hardware
+#
+# DIR is a package directory such as examples/mculamp. PORT is the board's serial port, such as
+# /dev/ttyUSB0. Set VEIN_BAUD for another speed than 115200. Linux only, like the serial code.
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/.." && pwd)
+bin="$here/.bin"
+
+usage() {
+    sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//' >&2
+    exit 2
+}
+
+package_name() {
+    sed -n 's/^[[:space:]]*name:[[:space:]]*"\([^"]*\)".*/\1/p' "$1/package.blood" | head -n 1
+}
+
+# The newest modification time among the package's .blood source files (not Blood's own
+# .blood cache directory, which changes on every build).
+stamp() {
+    find "$1" \( -name .blood -o -name .vein \) -prune -o -type f -name '*.blood' -exec stat -c %Y {} + 2> /dev/null | sort -n | tail -n 1
+}
+
+# Where to run blood from: the enclosing workspace, so its cache is shared, else the package.
+build_root() {
+    d=$1
+    while [ "$d" != "/" ]; do
+        [ -f "$d/workspace.blood" ] && { echo "$d"; return; }
+        d=$(dirname "$d")
+    done
+    echo "$1"
+}
+
+# The uploader, built once into tools/.bin and rebuilt when its source changes.
+uploader() {
+    exe="$bin/vein-upload"
+    src="$here/upload/main.blood"
+    if [ ! -x "$exe" ] || [ "$src" -nt "$exe" ]; then
+        mkdir -p "$bin"
+        echo "mcu: building the uploader" >&2
+        (cd "$root" && blood build upload.main -o "$exe" > /dev/null)
+    fi
+    echo "$exe"
+}
+
+build() {
+    dir=$1
+    out=$2
+    name=$(package_name "$dir")
+    [ -n "$name" ] || { echo "mcu: no package name in $dir/package.blood" >&2; return 1; }
+    mkdir -p "$(dirname "$out")"
+    (cd "$(build_root "$dir")" && "$here/build-mcu.sh" "$name.vein_main" "$out" > /dev/null) || return 1
+    echo "mcu: built $name ($(wc -c < "$out" | tr -d ' ') bytes)" >&2
+}
+
+[ $# -ge 2 ] || usage
+cmd=$1
+dir=$(cd "$2" && pwd)
+[ -f "$dir/package.blood" ] || { echo "mcu: $2 has no package.blood" >&2; exit 2; }
+wasm="$dir/.vein/$(package_name "$dir").wasm"
+
+case "$cmd" in
+    build)
+        out=${3:-$wasm}
+        build "$dir" "$out"
+        ;;
+    run)
+        [ $# -ge 3 ] || usage
+        build "$dir" "$wasm"
+        exec "$(uploader)" "$3" "$wasm" --baud "${VEIN_BAUD:-115200}" --watch "${VEIN_WATCH_SECONDS:-86400}"
+        ;;
+    watch)
+        [ $# -ge 3 ] || usage
+        up=$(uploader)
+        pid=""
+        trap '[ -n "$pid" ] && kill "$pid" 2> /dev/null; exit 0' INT TERM
+        last=""
+        echo "mcu: watching $dir; save a .blood file to rebuild and upload (Ctrl+C ends)" >&2
+        while :; do
+            now=$(stamp "$dir")
+            if [ "$now" != "$last" ]; then
+                last=$now
+                if [ -n "$pid" ]; then
+                    kill "$pid" 2> /dev/null || true
+                    wait "$pid" 2> /dev/null || true
+                    pid=""
+                fi
+                if build "$dir" "$wasm"; then
+                    "$up" "$3" "$wasm" --baud "${VEIN_BAUD:-115200}" --watch 86400 &
+                    pid=$!
+                else
+                    echo "mcu: build failed; fix it and save again" >&2
+                fi
+            fi
+            sleep 0.5
+        done
+        ;;
+    sim)
+        shift 2
+        [ "${1:-}" = "--" ] && shift
+        sim="$bin/vein-sim"
+        if [ ! -x "$sim" ] || [ -n "$(find "$root/firmware" -newer "$sim" \( -name '*.c' -o -name '*.h' \) | head -n 1)" ]; then
+            mkdir -p "$bin"
+            "$root/firmware/host-test/build.sh" "$sim" > /dev/null
+        fi
+        build "$dir" "$wasm"
+        exec "$sim" "$@" "$wasm"
+        ;;
+    *)
+        usage
+        ;;
+esac

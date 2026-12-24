@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- `tools/mcu`: `build`, `run` (build, upload, show the board's console), `watch` (again on every
+  save) and `sim` (the simulated board)
+- vein-sim on a pseudo-terminal behaves like vein-runner: real time, log on the port, new uploads
+  while a program runs
+- The uploader no longer drops the board's first lines after an upload
+
 ## 0.1.0 (2026-12-24)
 
 - Blood programs on the microcontroller itself: `firmware/vein-runner`, an Arduino firmware with

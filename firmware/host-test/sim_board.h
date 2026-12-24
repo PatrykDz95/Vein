@@ -10,4 +10,10 @@ unsigned long sim_oled_bytes(void);
 #include <stddef.h>
 // Most heap in use while the program slept (glibc only); includes the program's own bytes.
 size_t sim_heap_peak(void);
+// Serial console on a pseudo-terminal: logs go there too, uploads are spotted while running.
+void sim_use_pty(int fd);
+int sim_upload_waiting(void);
+void sim_upload_clear(void);
+// Sleeps for real, so a program on the simulated board keeps the board's pace.
+void sim_realtime(int on);
 #endif

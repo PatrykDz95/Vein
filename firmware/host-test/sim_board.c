@@ -6,8 +6,12 @@
 #include <string.h>
 #include <malloc.h>
 
+#include <unistd.h>
+#include <poll.h>
+
 #include "sim_board.h"
 #include "vein_board.h"
+#include "vein_proto.h"
 
 #define PINS 128
 #define MAX_EVENTS 64
@@ -23,6 +27,10 @@ static int level_of[PINS];
 static event_t events[MAX_EVENTS];
 static int n_events;
 static uint64_t stop_at_us = UINT64_MAX;
+static int pty_fd = -1;
+static int realtime = 0;
+static vp_magic pty_magic;
+static int upload_waiting;
 static int bme280_on, ssd1306_on;
 static uint8_t bme[256];
 static uint8_t bme_ptr;
@@ -46,6 +54,10 @@ void sim_schedule(uint32_t pin, int level, uint64_t at_us) {
 }
 
 void sim_stop_at(uint64_t at_us) { stop_at_us = at_us; }
+void sim_use_pty(int fd) { pty_fd = fd; }
+void sim_realtime(int on) { realtime = on; }
+int sim_upload_waiting(void) { return upload_waiting; }
+void sim_upload_clear(void) { upload_waiting = 0; pty_magic.matched = 0; }
 uint64_t sim_now_us(void) { return now_us; }
 unsigned long sim_oled_bytes(void) { return oled_bytes; }
 
@@ -134,6 +146,7 @@ static void sample_heap(void) {
 size_t sim_heap_peak(void) { return heap_peak; }
 
 void vb_sleep_us(uint64_t us) {
+    if (realtime) usleep((useconds_t)us);
     now_us += us;
     apply_due();
     sample_heap();
@@ -142,8 +155,20 @@ void vb_sleep_us(uint64_t us) {
 void vb_log(const char* text, uint32_t len) {
     stamp();
     printf("log: %.*s\n", (int)len, text);
+    fflush(stdout);
+    if (pty_fd >= 0) {  // like the board's serial console
+        if (write(pty_fd, text, len) < 0 || write(pty_fd, "\n", 1) < 0) return;
+    }
 }
 
 int32_t vb_led_pin(void) { return 2; }
 
-int vb_poll(void) { return now_us >= stop_at_us; }
+int vb_poll(void) {
+    while (pty_fd >= 0 && !upload_waiting) {
+        struct pollfd p = {pty_fd, POLLIN, 0};
+        uint8_t b;
+        if (poll(&p, 1, 0) <= 0 || read(pty_fd, &b, 1) != 1) break;
+        if (vp_magic_feed(&pty_magic, b)) upload_waiting = 1;
+    }
+    return upload_waiting || now_us >= stop_at_us;
+}

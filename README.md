@@ -47,8 +47,9 @@ small Arduino firmware that runs it with [wasm3](https://github.com/wasm3/wasm3)
 then send new Blood programs over USB in a couple of seconds, without reflashing.
 
 ```sh
-tools/build-mcu.sh mcuweather.vein_main weather.wasm          # a 32 KB program
-blood run upload.main -- /dev/ttyUSB0 weather.wasm            # sent, saved, running
+tools/mcu run examples/mcuweather /dev/ttyUSB0      # build, upload, show what the board prints
+tools/mcu watch examples/mcuweather /dev/ttyUSB0    # and again on every save
+tools/mcu sim examples/mculamp -- --at 1500:17=1    # no board yet: a simulated one
 ```
 
 On the simulated board in CI, with the BMP280 datasheet's example sensor values:
@@ -120,8 +121,7 @@ blood run weather.main        # Pi: print a BME280 reading every 2 s
 blood run weather.main -- pi oled             # and show it on an SSD1306
 blood run lamp.main -- esp32 /dev/ttyUSB0     # the lamp on an ESP32 driven over USB
 
-tools/build-mcu.sh mculamp.vein_main lamp.wasm   # the lamp on the ESP32 itself
-blood run upload.main -- /dev/ttyUSB0 lamp.wasm
+tools/mcu run examples/mculamp /dev/ttyUSB0      # the lamp on the ESP32 itself
 ```
 
 ## Raspberry Pi

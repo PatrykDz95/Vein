@@ -94,15 +94,22 @@ test "motion lights the lamp for 30 s" {
 ## 3. Build and upload
 
 ```sh
-tools/build-mcu.sh mylamp.vein_main lamp.wasm
-blood run upload.main -- /dev/ttyUSB0 lamp.wasm --watch 30
+tools/mcu run path/to/mylamp /dev/ttyUSB0     # build, upload, show what the board prints
+tools/mcu watch path/to/mylamp /dev/ttyUSB0   # the same, again every time you save a .blood file
+tools/mcu sim path/to/mylamp -- --at 2000:17=1 --stop-after 40000   # on a simulated board
+tools/mcu build path/to/mylamp lamp.wasm      # just the .wasm
 ```
 
-`build-mcu.sh` builds without SIMD (wasm3 has none), with a 32 KiB stack instead of Blood's
-1 MiB default (`VEIN_STACK_SIZE` to change), optimised for size. It needs `wasm-ld` (the `lld`
+`tools/mcu` builds without SIMD (wasm3 has none), with a 32 KiB stack instead of Blood's 1 MiB
+default (`VEIN_STACK_SIZE` to change), optimised for size; it needs `wasm-ld` (the `lld`
 package). The uploader sends the program, the board checks its CRC-32, saves it to flash and runs
-it; `--watch` shows what the board prints. Opening the port resets most ESP32 boards; the runner
-listens for an upload for 1.5 s after a reset, and whenever a running program sleeps or waits.
+it, and the board's console shows up in your terminal. With `watch`, a save is on the board two or
+three seconds later. Opening the port resets most ESP32 boards; the runner listens for an upload
+for 1.5 s after a reset, and whenever a running program sleeps or waits. The pieces underneath
+are `tools/build-mcu.sh` and `blood run upload.main -- PORT FILE`.
+
+`sim` runs the program on vein-sim: the runner's own wasm3 glue on a simulated board, with inputs
+scripted as `--at MS:PIN=LEVEL`, a BME280 (`--bme280`) and an SSD1306 (`--ssd1306`).
 
 ## Memory
 

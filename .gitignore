@@ -6,3 +6,7 @@
 *.exp
 *.o
 *.obj
+
+# Built by tools/mcu
+.vein/
+tools/.bin/
