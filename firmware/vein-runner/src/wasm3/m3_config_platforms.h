@@ -109,7 +109,13 @@
 #endif
 
 #ifndef M3_THREAD_LOCAL
-#  if defined(M3_COMPILER_MSVC)
+// vein-runner: none on microcontrollers. arduino-pico does not link __thread (no __tls0_base),
+// and the one use outside m3_host_posix.h, the native stack base, must be read afresh each time:
+// the runner gives every program a new stack.
+#  if defined(ARDUINO) || defined(ESP_PLATFORM) || defined(PICO_BUILD)
+#    define M3_THREAD_LOCAL
+#    define M3_HAS_THREAD_LOCAL 0
+#  elif defined(M3_COMPILER_MSVC)
 #    define M3_THREAD_LOCAL __declspec(thread)
 #    define M3_HAS_THREAD_LOCAL 1
 #  elif defined(__GNUC__) || defined(__clang__)
