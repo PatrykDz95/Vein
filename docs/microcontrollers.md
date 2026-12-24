@@ -205,7 +205,7 @@ result:
 | HC-SR04 ultrasonic distance | `vein.hcsr04_mm(trig, echo)?`: millimetres, `.None` without an echo | all |
 | DHT11, DHT22 | `vein.dht_read(pin, .Dht22)?`: tenths of a °C and % | all |
 | DS18B20 (1-Wire) | `vein.ds18b20_read(pin)?`: hundredths of a °C | all |
-| WS2812, NeoPixel | `vein.Strip.new(pin, count)`, `set`, `fill`, `show` | ESP32 (RMT) |
+| WS2812, NeoPixel | `vein.Strip.new(pin, count)`, `set`, `fill`, `show` | ESP32 (RMT), Pico (PIO; not the Pico W's onboard LED) |
 | Any pulse | `vein.Pulse.measure(pin, high, timeout)?`: microseconds | all |
 
 The HC-SR04 needs 5 V; put a divider (1 kΩ and 2 kΩ) on its echo line before an ESP32 pin. DHT and

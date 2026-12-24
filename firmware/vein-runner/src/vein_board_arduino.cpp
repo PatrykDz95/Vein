@@ -429,6 +429,65 @@ extern "C" int32_t vb_dht(uint32_t pin, uint32_t model, uint8_t* frame) {
 
 #if defined(ESP32)
 static bool rmt_ready[64];
+#elif defined(ARDUINO_ARCH_RP2040)
+#include <hardware/clocks.h>
+#include <hardware/pio.h>
+
+// The WS2812 program from the pico-examples (ws2812.pio, T1 = 2, T2 = 5, T3 = 3): 10 PIO cycles
+// a bit, side-set drives the pin. Bytes are shifted out most significant bit first.
+static const uint16_t ws2812_code[] = {
+    0x6221,  // 0: out    x, 1      side 0 [2]
+    0x1123,  // 1: jmp    !x, 3     side 1 [1]
+    0x1400,  // 2: jmp    0         side 1 [4]
+    0xa442,  // 3: nop              side 0 [4]
+};
+static pio_program_t ws2812_program;  // zero-initialised; filled in on first use
+static PIO ws2812_pio = nullptr;
+static int ws2812_sm = -1;
+static uint ws2812_offset = 0;
+static int ws2812_pin = -1;
+
+// Claims a state machine and room for the program on whichever PIO has both (on a Pico W one
+// already drives the wireless chip).
+static bool ws2812_claim() {
+    ws2812_program.instructions = ws2812_code;
+    ws2812_program.length = 4;
+    ws2812_program.origin = -1;
+    PIO pios[] = {
+        pio0, pio1,
+#if NUM_PIOS > 2
+        pio2,
+#endif
+    };
+    for (PIO pio : pios) {
+        if (!pio_can_add_program(pio, &ws2812_program)) continue;
+        int sm = pio_claim_unused_sm(pio, false);
+        if (sm < 0) continue;
+        ws2812_offset = pio_add_program(pio, &ws2812_program);
+        ws2812_pio = pio;
+        ws2812_sm = sm;
+        return true;
+    }
+    return false;
+}
+
+static void ws2812_start(uint32_t pin) {
+    PIO pio = ws2812_pio;
+    uint sm = (uint)ws2812_sm;
+    pio_sm_set_enabled(pio, sm, false);
+    pio_gpio_init(pio, pin);
+    pio_sm_set_consecutive_pindirs(pio, sm, pin, 1, true);
+    pio_sm_config c = pio_get_default_sm_config();
+    sm_config_set_wrap(&c, ws2812_offset + 0, ws2812_offset + 3);
+    sm_config_set_sideset(&c, 1, false, false);
+    sm_config_set_sideset_pins(&c, pin);
+    sm_config_set_out_shift(&c, false, true, 8);  // left, autopull every byte
+    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_TX);
+    sm_config_set_clkdiv(&c, (float)clock_get_hz(clk_sys) / (800000.0f * 10.0f));
+    pio_sm_init(pio, sm, ws2812_offset, &c);
+    pio_sm_set_enabled(pio, sm, true);
+    ws2812_pin = (int)pin;
+}
 #endif
 
 extern "C" int32_t vb_ws2812(uint32_t pin, const uint8_t* grb, uint32_t len) {
@@ -456,8 +515,23 @@ extern "C" int32_t vb_ws2812(uint32_t pin, const uint8_t* grb, uint32_t len) {
     }
     bool ok = rmtWrite(pin, bits, n, RMT_WAIT_FOR_EVER);
     free(bits);
-    delayMicroseconds(80);  // latch
+    delayMicroseconds(300);  // latch: newer WS2812B need 280 us low
     return ok ? 0 : -5;
+#elif defined(ARDUINO_ARCH_RP2040)
+    if (len == 0) return 0;
+    if (pin >= NUM_BANK0_GPIOS) return VEIN_UNSUPPORTED;  // the Pico W's LED is on the radio chip
+    if (ws2812_sm < 0 && !ws2812_claim()) return -16;      // EBUSY: no free state machine
+    if ((int)pin != ws2812_pin) {
+        ws2812_start(pin);
+    } else {
+        pio_gpio_init(ws2812_pio, pin);  // another use of the pin may have taken it back
+        pio_sm_set_consecutive_pindirs(ws2812_pio, (uint)ws2812_sm, pin, 1, true);
+    }
+    for (uint32_t i = 0; i < len; i++) pio_sm_put_blocking(ws2812_pio, (uint)ws2812_sm, (uint32_t)grb[i] << 24);
+    while (!pio_sm_is_tx_fifo_empty(ws2812_pio, (uint)ws2812_sm)) {
+    }
+    delayMicroseconds(10 + 300);  // the last byte, then the latch
+    return 0;
 #else
     (void)grb;
     (void)len;

@@ -111,7 +111,7 @@ On a microcontroller, with the firmware doing the microsecond-timed part:
 - **DHT11 / DHT22** temperature and humidity: `vein.dht_read(pin, .Dht22)?`.
 - **DS18B20** waterproof thermometer on 1-Wire: `vein.ds18b20_read(pin)?` (hundredths of a °C).
 - **WS2812 / NeoPixel** strips: `vein.Strip.new(pin, 30)`, `set`, `fill`, `brightness`, `show`
-  (ESP32, through its RMT peripheral).
+  (ESP32 through its RMT peripheral, Pico through a PIO state machine).
 
 For readings and inputs, on any backend:
 

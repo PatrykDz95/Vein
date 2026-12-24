@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- WS2812 strips on the Pico, Pico W and Pico 2 W, through a PIO state machine (the pico-examples
+  program), on whichever PIO has room; the latch after a frame is now 300 us on every board, as
+  newer WS2812B need
 - Firmata: analog inputs (`vein.Adc` on `vein.Firmata`, resolution from the capability response)
   and SPI (`vein.FirmataSpi(cs, hz, mode)`, ConfigurableFirmata's SPI messages, 7-bit packed,
   long transfers split); `vein.FakeBoard` answers both. Not yet tried on a real board
