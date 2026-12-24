@@ -27,6 +27,27 @@ pub const FIRMATA_STRING_DATA: u8 = 0x71
 pub const FIRMATA_I2C_REQUEST: u8 = 0x76
 pub const FIRMATA_I2C_REPLY: u8 = 0x77
 pub const FIRMATA_I2C_CONFIG: u8 = 0x78
+pub const FIRMATA_SPI_DATA: u8 = 0x68
+pub const FIRMATA_ANALOG_MAPPING_QUERY: u8 = 0x69
+pub const FIRMATA_ANALOG_MAPPING_RESPONSE: u8 = 0x6A
+pub const FIRMATA_CAPABILITY_QUERY: u8 = 0x6B
+pub const FIRMATA_CAPABILITY_RESPONSE: u8 = 0x6C
+
+/// SPI_DATA subcommands (ConfigurableFirmata's SPI feature, firmata/protocol spi.md).
+pub const SPI_BEGIN: u8 = 0x00
+pub const SPI_DEVICE_CONFIG: u8 = 0x01
+pub const SPI_TRANSFER: u8 = 0x02
+pub const SPI_WRITE: u8 = 0x03
+pub const SPI_READ: u8 = 0x04
+pub const SPI_REPLY: u8 = 0x05
+pub const SPI_END: u8 = 0x06
+/// SPI_DEVICE_CONFIG mode byte: bit 0 most significant bit first, bit 3 data packed 7 bytes in 8.
+priv const SPI_MSB_FIRST: u8 = 0x01
+priv const SPI_PACKED: u8 = 0x08
+/// The most words one SPI_TRANSFER carries.
+priv const SPI_MAX_WORDS: u64 = 127
+/// SPI_DEVICE_CONFIG has a 4-bit device id: 16 devices at a time.
+priv const SPI_MAX_DEVICES: u64 = 16
 
 /// I2C request modes (bits 3-4 of the second byte) and the repeated-start flag (bit 6).
 pub const I2C_MODE_WRITE: u8 = 0x00
@@ -35,6 +56,7 @@ pub const I2C_RESTART: u8 = 0x40
 
 pub const MODE_INPUT: u8 = 0
 pub const MODE_OUTPUT: u8 = 1
+pub const MODE_ANALOG: u8 = 2
 pub const MODE_PWM: u8 = 3
 pub const MODE_SERVO: u8 = 4
 pub const MODE_PULLUP: u8 = 11
@@ -44,6 +66,12 @@ priv const MODE_UNKNOWN: u8 = 0xFF
 pub const FIRMATA_PINS: u64 = 128
 priv const FIRMATA_PORTS: u64 = 16
 priv const MAX_SYSEX: u64 = 1024
+/// Analog channels Firmata can report (ANALOG_MESSAGE has 4 bits of channel).
+priv const ANALOG_CHANNELS: u64 = 16
+/// ANALOG_MAPPING_RESPONSE's "this pin has no analog channel".
+priv const ANALOG_NONE: u8 = 127
+/// Analog resolution when the board does not say: an Arduino's 10 bits.
+pub const FIRMATA_ANALOG_BITS: u32 = 10
 
 /// One decoded Firmata message, in either direction.
 @derive(Show, std.Eq)
@@ -181,6 +209,43 @@ priv struct BoardState {
     i2c_on: bool,
     i2c_inbox: Vec<I2cReply>,
     i2c_failed: bool,
+    /// Pin -> analog channel (ANALOG_NONE), from ANALOG_MAPPING_RESPONSE; empty until then.
+    analog_map: Vec<u8>,
+    /// Analog resolution from CAPABILITY_RESPONSE; 0 until then.
+    analog_bits: u32,
+    analog_values: Vec<u16>,
+    analog_seen: Vec<bool>,
+    analog_reporting: Vec<bool>,
+    spi_begun: bool,
+    /// Configured SPI devices; the index is the device id.
+    spi_devices: Vec<SpiDevice>,
+    spi_next_id: u8,
+    spi_replies: Vec<SpiReply>,
+}
+
+/// One SPI device the board was told about: its chip select, clock and mode.
+@derive(Copy)
+priv struct SpiDevice {
+    cs: u32,
+    hz: u32,
+    mode: u32,
+}
+
+/// One SPI_REPLY: its request id and the bytes read.
+priv struct SpiReply {
+    id: u8,
+    data: Vec<u8>,
+}
+
+/// What `pump_until` waits for.
+@derive(Copy)
+priv enum Awaited {
+    Ready,
+    Port { port: u64 },
+    AnalogMap,
+    Analog { channel: u64 },
+    Capabilities,
+    SpiReply { id: u8 },
 }
 
 /// One I2C_REPLY: the address and the bytes read (register field dropped).
@@ -197,6 +262,64 @@ pub fn unpack7(data: [u8]) -> Vec<u16> {
         out.push((data[2 * i] & 0x7F).to_u16() | ((data[2 * i + 1] & 0x7F).to_u16() << 7))
     }
     out
+}
+
+/// Firmata's packed encoding (Encoder7Bit): 8 bits a byte into 7 bits a byte, 7 bytes in 8,
+/// lowest bits first. ConfigurableFirmata takes SPI data this way in its fast mode.
+pub fn pack7bit(bytes: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let shift: u16 = 0
+    let previous: u16 = 0
+    for b in bytes {
+        let v: u16 = b.to_u16()
+        if shift == 0 {
+            out.push((v & 0x7F).to_u8())
+            shift = 1
+            previous = v >> 7
+        } else {
+            out.push((((v << shift) & 0x7F) | previous).to_u8())
+            if shift == 6 {
+                out.push((v >> 1).to_u8())
+                shift = 0
+            } else {
+                shift += 1
+                previous = v >> (8 - shift)
+            }
+        }
+    }
+    if shift > 0 { out.push(previous.to_u8()) }
+    out
+}
+
+/// Reverses `pack7bit` for `n` bytes.
+pub fn unpack7bit(data: [u8], n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..n {
+        let bit: u64 = i * 8
+        let at: u64 = bit / 7
+        let shift: u16 = (bit % 7).to_u16()
+        let low: u16 = if at < data.len() { data[at].to_u16() >> shift } else { 0u16 }
+        let high: u16 = if at + 1 < data.len() { data[at + 1].to_u16() << (7 - shift) } else { 0u16 }
+        out.push(((low | high) & 0xFF).to_u8())
+    }
+    out
+}
+
+/// The highest analog resolution in a CAPABILITY_RESPONSE: for each pin, (mode, resolution)
+/// pairs ended by 127. 0 when no pin is analog.
+priv fn analog_bits_of(caps: [u8]) -> u32 {
+    let best: u32 = 0
+    let i: u64 = 0
+    while i < caps.len() {
+        if caps[i] == ANALOG_NONE {
+            i += 1
+        } else {
+            if i + 1 >= caps.len() { break }
+            if caps[i] == MODE_ANALOG && caps[i + 1].to_u32() > best { best = caps[i + 1].to_u32() }
+            i += 2
+        }
+    }
+    best
 }
 
 /// Splits each value into Firmata's 7-bit pairs.
@@ -229,6 +352,15 @@ priv fn board_init() -> std.sync.Shared<std.sync.Mutex<BoardState>> {
         i2c_on: false,
         i2c_inbox: [],
         i2c_failed: false,
+        analog_map: [],
+        analog_bits: 0,
+        analog_values: Vec.filled<u16>(ANALOG_CHANNELS, 0),
+        analog_seen: Vec.filled<bool>(ANALOG_CHANNELS, false),
+        analog_reporting: Vec.filled<bool>(ANALOG_CHANNELS, false),
+        spi_begun: false,
+        spi_devices: [],
+        spi_next_id: 0,
+        spi_replies: [],
     })
 }
 
@@ -254,10 +386,30 @@ priv fn absorb(mut s: BoardState, msg: Msg, at_ns: u64) {
             s.ports[p] = bits
             s.seen[p] = true
         },
+        .Analog { pin, value } => {
+            let c: u64 = pin.to_u64()
+            if c < ANALOG_CHANNELS {
+                s.analog_values[c] = value
+                s.analog_seen[c] = true
+            }
+        },
         .Version { .. } => s.ready = true,
         .Sysex { command, data } => {
             if command == FIRMATA_I2C_REPLY { s.i2c_inbox.push(i2c_reply_of(data.view_of())) }
             if command == FIRMATA_STRING_DATA { s.i2c_failed = true }
+            if command == FIRMATA_ANALOG_MAPPING_RESPONSE { s.analog_map = data.clone() }
+            if command == FIRMATA_CAPABILITY_RESPONSE {
+                let bits: u32 = analog_bits_of(data.view_of())
+                s.analog_bits = if bits > 0 { bits } else { FIRMATA_ANALOG_BITS }
+            }
+            if command == FIRMATA_SPI_DATA && data.len() >= 4 && data[0] == SPI_REPLY {
+                // subcommand, device|channel, request id, word count, then the words in 7-bit pairs
+                let count: u64 = data[3].to_u64()
+                let words: Vec<u16> = unpack7(data.slice(4, data.len()).view_of())
+                let bytes: Vec<u8> = []
+                for i in 0..std.num.min(count, words.len()) { bytes.push(words[i].to_u8()) }
+                s.spi_replies.push(SpiReply { id: data[2], data: bytes })
+            }
         },
         _ => (),
     }
@@ -279,22 +431,29 @@ priv fn pump(mut s: BoardState, timeout: std.time.Duration) -> u64 needs { Wire,
     count
 }
 
-/// Pumps until `done(s)` holds or `limit` passes on `std.sys.Clock`.
-priv fn pump_until_ready(mut s: BoardState, limit: std.time.Duration) -> bool needs { Wire, std.sys.Clock } fails { Error } {
-    let start: u64 = std.sys.Clock.now()
-    let budget: u64 = limit.ns.to_u64()
-    loop {
-        if s.ready { return true }
-        if std.sys.Clock.now() - start >= budget { return false }
-        let _ = pump(mut s, std.time.millis(50))?
+priv fn arrived(s: BoardState, what: Awaited) -> bool {
+    match what {
+        .Ready => s.ready,
+        .Port { port } => s.seen[port],
+        .AnalogMap => !s.analog_map.is_empty(),
+        .Analog { channel } => s.analog_seen[channel],
+        .Capabilities => s.analog_bits > 0,
+        .SpiReply { id } => {
+            let found: bool = false
+            for r in s.spi_replies.view_of() {
+                if r.id == id { found = true }
+            }
+            found
+        },
     }
 }
 
-priv fn pump_until_seen(mut s: BoardState, port: u64, limit: std.time.Duration) -> bool needs { Wire, std.sys.Clock } fails { Error } {
+/// Pumps until `what` has arrived or `limit` passes on `std.sys.Clock`.
+priv fn pump_until(mut s: BoardState, what: Awaited, limit: std.time.Duration) -> bool needs { Wire, std.sys.Clock } fails { Error } {
     let start: u64 = std.sys.Clock.now()
     let budget: u64 = limit.ns.to_u64()
     loop {
-        if s.seen[port] { return true }
+        if arrived(s, what) { return true }
         if std.sys.Clock.now() - start >= budget { return false }
         let _ = pump(mut s, std.time.millis(50))?
     }
@@ -303,9 +462,9 @@ priv fn pump_until_seen(mut s: BoardState, port: u64, limit: std.time.Duration) 
 /// Waits for the board's version message, asking for it if it did not come on its own.
 priv fn ensure_ready(mut s: BoardState) needs { Wire, std.sys.Clock } fails { Error } {
     if s.ready { return }
-    if pump_until_ready(mut s, std.time.millis(200))? { return }
+    if pump_until(mut s, .Ready, std.time.millis(200))? { return }
     Wire.send(encode(.Sysex { command: FIRMATA_REPORT_FIRMWARE, data: [] }).view_of())?
-    if !pump_until_ready(mut s, std.time.seconds(5))? { fail .Disconnected }
+    if !pump_until(mut s, .Ready, std.time.seconds(5))? { fail .Disconnected }
 }
 
 priv fn ensure_mode(mut s: BoardState, pin: u32, mode: u8) needs { Wire } fails { Error } {
@@ -320,7 +479,7 @@ priv fn ensure_reporting(mut s: BoardState, pin: u32) needs { Wire, std.sys.Cloc
     if s.reporting[port] { return }
     Wire.send(encode(.ReportDigital { port: port.to_u8(), on: true }).view_of())?
     s.reporting[port] = true
-    if !pump_until_seen(mut s, port, std.time.seconds(1))? { fail .Disconnected }
+    if !pump_until(mut s, .Port { port }, std.time.seconds(1))? { fail .Disconnected }
 }
 
 priv fn take_board_edge(mut s: BoardState, line: u32, edge: Edge) -> Option<EdgeEvent> {
@@ -473,11 +632,146 @@ priv fn firmata_i2c_write_read(mut s: BoardState, addr: u8, tx: [u8], n: u64) ->
     firmata_i2c_read(mut s, addr, .None, n)?
 }
 
+// ---- analog inputs ----
+
+/// Asks the board which pins are analog inputs, once.
+priv fn ensure_analog_map(mut s: BoardState) needs { Wire, std.sys.Clock } fails { Error } {
+    if !s.analog_map.is_empty() { return }
+    Wire.send(encode(.Sysex { command: FIRMATA_ANALOG_MAPPING_QUERY, data: [] }).view_of())?
+    if !pump_until(mut s, .AnalogMap, std.time.seconds(1))? { fail .Unsupported }
+}
+
+/// The latest value of the analog input on `pin`. The first read puts the pin in analog mode and
+/// turns on its reports; after that the board sends a value every sampling interval (19 ms by
+/// default) and this returns the newest.
+priv fn firmata_sample(mut s: BoardState, pin: u32) -> u16 needs { Wire, std.sys.Clock } fails { Error } {
+    check_pin(pin)?
+    ensure_ready(mut s)?
+    ensure_analog_map(mut s)?
+    let i: u64 = pin.to_u64()
+    let channel: u8 = if i < s.analog_map.len() { s.analog_map[i] } else { ANALOG_NONE }
+    if channel == ANALOG_NONE || channel.to_u64() >= ANALOG_CHANNELS { fail .BadLine { line: pin } }
+    ensure_mode(mut s, pin, MODE_ANALOG)?
+    let c: u64 = channel.to_u64()
+    if !s.analog_reporting[c] {
+        Wire.send(encode(.ReportAnalog { pin: channel, on: true }).view_of())?
+        s.analog_reporting[c] = true
+        if !pump_until(mut s, .Analog { channel: c }, std.time.seconds(1))? { fail .Disconnected }
+    }
+    let _ = pump(mut s, std.time.Duration { ns: 0 })?
+    s.analog_values[c]
+}
+
+/// The analog resolution the board reports (CAPABILITY_RESPONSE), or 10 bits when it does not.
+priv fn firmata_bits(mut s: BoardState) -> u32 needs { Wire, std.sys.Clock } fails { Error } {
+    if s.analog_bits > 0 { return s.analog_bits }
+    ensure_ready(mut s)?
+    Wire.send(encode(.Sysex { command: FIRMATA_CAPABILITY_QUERY, data: [] }).view_of())?
+    if !pump_until(mut s, .Capabilities, std.time.seconds(1))? { s.analog_bits = FIRMATA_ANALOG_BITS }
+    s.analog_bits
+}
+
+// ---- SPI ----
+
+/// The device id for chip select `cs` at `hz` and `mode`, telling the board about it first if
+/// it is new or its settings changed.
+priv fn ensure_spi_device(mut s: BoardState, cs: u32, hz: u32, mode: u32) -> u8 needs { Wire } fails { Error } {
+    if !s.spi_begun {
+        Wire.send(encode(.Sysex { command: FIRMATA_SPI_DATA, data: [SPI_BEGIN, 0u8] }).view_of())?
+        s.spi_begun = true
+    }
+    let id: u64 = s.spi_devices.len()
+    for i in 0..s.spi_devices.len() {
+        if s.spi_devices[i].cs == cs { id = i }
+    }
+    if id < s.spi_devices.len() {
+        let d: SpiDevice = s.spi_devices[id]
+        if d.hz == hz && d.mode == mode { return id.to_u8() }
+    } else if id >= SPI_MAX_DEVICES {
+        fail .Unsupported
+    }
+    // Device id in bits 3-6, channel 0; mode byte; clock in five 7-bit groups; 8-bit words;
+    // chip select driven by the board, active low; the chip select pin.
+    let config: Vec<u8> = [
+        SPI_DEVICE_CONFIG,
+        (id.to_u8() << 3),
+        SPI_PACKED | (mode.to_u8() << 1) | SPI_MSB_FIRST,
+        (hz & 0x7F).to_u8(),
+        ((hz >> 7) & 0x7F).to_u8(),
+        ((hz >> 14) & 0x7F).to_u8(),
+        ((hz >> 21) & 0x7F).to_u8(),
+        ((hz >> 28) & 0x0F).to_u8(),
+        0u8,
+        1u8,
+        cs.to_u8(),
+    ]
+    Wire.send(encode(.Sysex { command: FIRMATA_SPI_DATA, data: config }).view_of())?
+    let d = SpiDevice { cs, hz, mode }
+    if id < s.spi_devices.len() { s.spi_devices[id] = d } else { s.spi_devices.push(d) }
+    id.to_u8()
+}
+
+/// The bytes of the reply to request `id`, removed from the inbox.
+priv fn take_spi_reply(mut s: BoardState, id: u8) -> Option<Vec<u8>> {
+    let found: Option<Vec<u8>> = .None
+    let kept: Vec<SpiReply> = []
+    for r in s.spi_replies.view_of() {
+        if found.is_none() && r.id == id { found = .Some(r.data.clone()) } else { kept.push(SpiReply { id: r.id, data: r.data.clone() }) }
+    }
+    s.spi_replies = kept
+    found
+}
+
+/// A full-duplex transfer through the board: up to 127 bytes a message, the chip select held
+/// between messages of one transfer and released after the last.
+priv fn firmata_spi(mut s: BoardState, cs: u32, hz: u32, mode: u32, tx: [u8], n: u64) -> Vec<u8> needs { Wire, std.sys.Clock } fails { Error } {
+    // EINVAL, as `LinuxSpi` and `BoardSpi`
+    if tx.len() != n || mode > 3 || cs.to_u64() >= FIRMATA_PINS { fail .Io { code: 22 } }
+    if n == 0 { return [] }
+    ensure_ready(mut s)?
+    let device: u8 = ensure_spi_device(mut s, cs, if hz == 0 { 1_000_000u32 } else { hz }, mode)?
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    while at < n {
+        let count: u64 = std.num.min(n - at, SPI_MAX_WORDS)
+        let last: bool = at + count >= n
+        let id: u8 = s.spi_next_id
+        s.spi_next_id = (id + 1) & 0x7F
+        let chunk: Vec<u8> = []
+        for i in at..(at + count) { chunk.push(tx[i]) }
+        let data: Vec<u8> = [SPI_TRANSFER, device << 3, id, if last { 1u8 } else { 0u8 }, count.to_u8()]
+        for b in pack7bit(chunk.view_of()) { data.push(b) }
+        Wire.send(encode(.Sysex { command: FIRMATA_SPI_DATA, data }).view_of())?
+        if !pump_until(mut s, .SpiReply { id }, std.time.seconds(1))? { fail .Disconnected }
+        let .Some(got) = take_spi_reply(mut s, id) else { fail .Disconnected }
+        if got.len() < count { fail .Io { code: 5 } } // EIO: a short reply
+        for i in 0..count { out.push(got[i]) }
+        at += count
+    }
+    out
+}
+
+/// SPI through a board running ConfigurableFirmata with its SPI feature, for `FirmataSpi`.
+pub service FirmataSpiBus {
+    /// One full-duplex transfer: chip select `cs` (any pin), clock `hz` (0: 1 MHz), mode 0-3.
+    fn spi_transfer(cs: u32, hz: u32, mode: u32, tx: [u8], mut rx: [u8]) fails { Error };
+}
+
+/// One SPI device on a Firmata board: chip select `cs`, clock `speed_hz`, clock mode 0-3. The
+/// board drives the chip select; up to 16 devices. Needs `vein.Firmata` below it:
+/// `provide { ..., vein.Firmata, vein.FirmataSpi(5, 1_000_000, 0) } { vein.mcp3008_read(0)? }`.
+pub layer FirmataSpi(cs: u32, speed_hz: u32, mode: u32): Spi needs { FirmataSpiBus } {
+    fn transfer(tx: [u8], mut rx: [u8]) fails { Error } {
+        FirmataSpiBus.spi_transfer(cs, speed_hz, mode, tx, mut rx)?
+    }
+}
+
 /// Pins and PWM of a board running ConfigurableFirmata, over whatever `Wire` the caller
 /// provides: `Serial` for USB, or `FakeBoard` in tests. A 20 ms PWM period means a servo, and
 /// the board's servo mode takes over. I2C uses the board's default pins (GPIO 21 and 22 on an
-/// ESP32); writes are not acknowledged by Firmata, so only reads can fail `NoAck`.
-pub layer Firmata(): Gpio, Pwm, I2c needs { Wire, std.sys.Clock } {
+/// ESP32); writes are not acknowledged by Firmata, so only reads can fail `NoAck`. Analog inputs
+/// come from the board's reports (`Adc`), and SPI from its SPI feature (`FirmataSpi`).
+pub layer Firmata(): Gpio, Pwm, I2c, Adc, FirmataSpiBus needs { Wire, std.sys.Clock } {
     let st: std.sync.Shared<std.sync.Mutex<BoardState>> = board_init();
     fn set(line: u32, high: bool) fails { Error } {
         let r: Result<(), Error> = std.sync.Shared.with_mutex<BoardState, Result<(), Error>>(st, |mut s: BoardState| -> Result<(), Error> { try { firmata_set(mut s, line, high)? } })
@@ -515,6 +809,18 @@ pub layer Firmata(): Gpio, Pwm, I2c needs { Wire, std.sys.Clock } {
     fn write_read(addr: u8, tx: [u8], mut rx: [u8]) fails { Error } {
         let n: u64 = rx.len()
         let r: Result<Vec<u8>, Error> = std.sync.Shared.with_mutex<BoardState, Result<Vec<u8>, Error>>(st, |mut s: BoardState| -> Result<Vec<u8>, Error> { try { firmata_i2c_write_read(mut s, addr, tx, n)? } })
+        copy_into(mut rx, r?)
+    }
+    fn sample(pin: u32) -> u16 fails { Error } {
+        let r: Result<u16, Error> = std.sync.Shared.with_mutex<BoardState, Result<u16, Error>>(st, |mut s: BoardState| -> Result<u16, Error> { try { firmata_sample(mut s, pin)? } })
+        r?
+    }
+    fn bits() -> u32 {
+        std.sync.Shared.with_mutex<BoardState, u32>(st, |mut s: BoardState| -> u32 { firmata_bits(mut s) ?? FIRMATA_ANALOG_BITS })
+    }
+    fn spi_transfer(cs: u32, hz: u32, mode: u32, tx: [u8], mut rx: [u8]) fails { Error } {
+        let n: u64 = rx.len()
+        let r: Result<Vec<u8>, Error> = std.sync.Shared.with_mutex<BoardState, Result<Vec<u8>, Error>>(st, |mut s: BoardState| -> Result<Vec<u8>, Error> { try { firmata_spi(mut s, cs, hz, mode, tx, n)? } })
         copy_into(mut rx, r?)
     }
 }

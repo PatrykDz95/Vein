@@ -1,0 +1,117 @@
+namespace vein
+
+test "Adc over Firmata: analog mode, reports on, the board's latest value" {
+    provide { std.sys.Clock.Test, vein.FakeBoard, vein.Firmata } {
+        vein.BoardProbe.set_analog(36, 0, 512)
+        assert vein.Adc.sample(36)? == 512
+        assert vein.BoardProbe.mode(36) == vein.MODE_ANALOG
+        vein.BoardProbe.set_analog(36, 0, 700)
+        assert vein.Adc.sample(36)? == 700
+    }
+}
+
+test "Adc over Firmata: two pins on their own channels" {
+    provide { std.sys.Clock.Test, vein.FakeBoard, vein.Firmata } {
+        vein.BoardProbe.set_analog(14, 0, 100)
+        vein.BoardProbe.set_analog(15, 1, 900)
+        assert vein.Adc.sample(15)? == 900
+        assert vein.Adc.sample(14)? == 100
+    }
+}
+
+test "Adc over Firmata: bits come from the capability response" {
+    provide { std.sys.Clock.Test, vein.FakeBoard, vein.Firmata } {
+        vein.BoardProbe.set_analog_bits(12)
+        vein.BoardProbe.set_analog(34, 6, 4095)
+        assert vein.Adc.bits() == 12
+        assert vein.Adc.sample(34)? == 4095
+    }
+}
+
+test "Adc over Firmata: 10 bits when the board names no analog pin" {
+    provide { std.sys.Clock.Test, vein.FakeBoard, vein.Firmata } {
+        assert vein.Adc.bits() == 10
+    }
+}
+
+test "Adc over Firmata: a pin with no analog channel fails BadLine" {
+    provide { std.sys.Clock.Test, vein.FakeBoard, vein.Firmata } {
+        vein.BoardProbe.set_analog(36, 0, 1)
+        let got = try { let _ = vein.Adc.sample(13)?; 0u32 } catch { vein.Error.BadLine { line } => line, _ => ? }
+        assert got == 13
+        assert vein.BoardProbe.mode(13) == 0xFF
+    }
+}
+
+test "Firmata packed 7-bit encoding: known bytes and round trips" {
+    let a: [u8; 2] = [0x01u8, 0x02u8]
+    assert vein.pack7bit(a) == [0x01u8, 0x04u8, 0x00u8]
+    let b: [u8; 1] = [0xFFu8]
+    assert vein.pack7bit(b) == [0x7Fu8, 0x01u8]
+    for n in 0..21u64 {
+        let bytes: Vec<u8> = []
+        for i in 0..n { bytes.push(((i * 37 + 200) & 0xFF).to_u8()) }
+        let packed: Vec<u8> = vein.pack7bit(bytes.view_of())
+        assert packed.len() == (n * 8 + 6) / 7
+        for p in packed.view_of() { assert p < 0x80 }
+        assert vein.unpack7bit(packed.view_of(), n) == bytes
+    }
+}
+
+test "MCP3008 over Firmata SPI" {
+    provide { std.sys.Clock.Test, vein.FakeBoard, vein.Firmata, vein.FirmataSpi(5, 1_000_000, 0) } {
+        let answer: [u8; 3] = [0x00u8, 0x02u8, 0x9Au8]
+        vein.BoardProbe.spi_respond(answer)
+        assert vein.mcp3008_read(5)? == 666
+        assert vein.BoardProbe.spi_sent() == [0x01u8, 0xD0u8, 0x00u8]
+        assert vein.BoardProbe.spi_speed(5) == 1_000_000
+        assert vein.BoardProbe.spi_mode(5) == 0
+        assert vein.BoardProbe.spi_transfers() == 1
+    }
+}
+
+test "SPI over Firmata: a long transfer goes 127 bytes a message" {
+    provide { std.sys.Clock.Test, vein.FakeBoard, vein.Firmata, vein.FirmataSpi(10, 8_000_000, 3) } {
+        let tx: Vec<u8> = []
+        let answer: Vec<u8> = []
+        for i in 0..300u64 {
+            tx.push((i & 0xFF).to_u8())
+            answer.push(((i * 7) & 0xFF).to_u8() ^ 0x5A)
+        }
+        vein.BoardProbe.spi_respond(answer.view_of())
+        let rx: [u8; 300] = [0u8; 300]
+        vein.Spi.transfer(tx.view_of(), mut rx)?
+        for i in 0..300u64 { assert rx[i] == answer[i] }
+        assert vein.BoardProbe.spi_sent() == tx
+        assert vein.BoardProbe.spi_transfers() == 3
+        assert vein.BoardProbe.spi_speed(10) == 8_000_000
+        assert vein.BoardProbe.spi_mode(10) == 3
+    }
+}
+
+test "SPI over Firmata: two chip selects keep their own settings" {
+    provide { std.sys.Clock.Test, vein.FakeBoard, vein.Firmata } {
+        let one: [u8; 1] = [0xA5u8]
+        let rx: [u8; 1] = [0u8]
+        vein.FirmataSpiBus.spi_transfer(5, 1_000_000, 0, one, mut rx)?
+        vein.FirmataSpiBus.spi_transfer(15, 250_000, 2, one, mut rx)?
+        vein.FirmataSpiBus.spi_transfer(5, 2_000_000, 0, one, mut rx)?
+        assert vein.BoardProbe.spi_speed(5) == 2_000_000
+        assert vein.BoardProbe.spi_speed(15) == 250_000
+        assert vein.BoardProbe.spi_mode(15) == 2
+        assert vein.BoardProbe.spi_transfers() == 3
+    }
+}
+
+test "SPI over Firmata: unequal buffers or mode 4 fail with EINVAL" {
+    provide { std.sys.Clock.Test, vein.FakeBoard, vein.Firmata } {
+        let tx: [u8; 2] = [1u8, 2u8]
+        let rx: [u8; 1] = [0u8]
+        let short = try { vein.FirmataSpiBus.spi_transfer(5, 0, 0, tx, mut rx)?; 0i32 } catch { vein.Error.Io { code } => code, _ => ? }
+        assert short == 22
+        let rx2: [u8; 2] = [0u8, 0u8]
+        let mode = try { vein.FirmataSpiBus.spi_transfer(5, 0, 4, tx, mut rx2)?; 0i32 } catch { vein.Error.Io { code } => code, _ => ? }
+        assert mode == 22
+        assert vein.BoardProbe.spi_transfers() == 0
+    }
+}

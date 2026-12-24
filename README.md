@@ -74,8 +74,8 @@ more C stack there. Boards, memory figures, the program template and the design 
 | `vein.Gpio`: `set`, `get`, `wait_edge`, `input` with a pull-up or pull-down | `vein.Linux` (GPIO character device, uAPI v2) | `vein.Board` | `vein.Firmata` | `vein.Sim`, `vein.BoardSim` |
 | `vein.Pwm`: `start`, `stop`, plus `servo_angle`, `brightness` | `vein.PwmSysfs("/sys/class/pwm/pwmchipN")` | `vein.Board` | `vein.Firmata` | `vein.PwmSim`, `vein.BoardSim` |
 | `vein.I2c`: `write`, `read`, `write_read`, plus `read_reg`, `write_reg`, `read_regs`, `scan` | `vein.LinuxI2c("/dev/i2c-1")` | `vein.Board` | `vein.Firmata` | `vein.I2cSim`, `vein.BoardSim` |
-| `vein.Spi`: `transfer` (full duplex) | `vein.LinuxSpi("/dev/spidev0.0", hz, mode)` | `vein.BoardSpi(cs, hz, mode)` | not yet | `vein.SpiSim`, `vein.BoardSim` |
-| `vein.Adc`: `sample`, `bits` | (use an MCP3008) | `vein.Board` | not yet | `vein.BoardSim` |
+| `vein.Spi`: `transfer` (full duplex) | `vein.LinuxSpi("/dev/spidev0.0", hz, mode)` | `vein.BoardSpi(cs, hz, mode)` | `vein.FirmataSpi(cs, hz, mode)` | `vein.SpiSim`, `vein.BoardSim` |
+| `vein.Adc`: `sample`, `bits` | (use an MCP3008) | `vein.Board` | `vein.Firmata` | `vein.BoardSim` |
 | `vein.Pulse`, `vein.Dht`, `vein.LedStrip`, `vein.OneWire`: devices with microsecond timing | (Linux can't time them) | `vein.Board` | | `vein.BoardSim` |
 | `vein.Net`: TCP `connect`, `send`, `receive`, `close` | `vein.HostNet` (any computer) | `vein.Board` (Wi-Fi) | | `vein.BoardSim` |
 | `vein.Wire`: the byte stream to a board | `vein.Serial(path, baud)` (termios2, any baud), `vein.Tcp(host, port)` | | | `vein.FakeBoard` |
