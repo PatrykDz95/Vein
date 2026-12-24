@@ -2,7 +2,7 @@ namespace vein
 
 /// A hardware operation that failed: a line the board does not have, a line another program
 /// holds, an OS error code, a board that stopped answering, an I2C address outside 0x08-0x77,
-/// or an I2C device that did not acknowledge.
+/// an I2C device that did not acknowledge, or a different chip than the driver expected.
 @derive(Copy, Show, std.Eq)
 pub enum Error {
     BadLine { line: u32 },
@@ -13,6 +13,7 @@ pub enum Error {
     Disconnected,
     BadAddr { addr: u8 },
     NoAck { addr: u8 },
+    WrongChip { addr: u8, id: u8 },
 }
 
 /// The errno behind a failed file operation, for `Error.Io`.

@@ -44,7 +44,7 @@ only moves when the code sleeps.
 | --- | --- | --- | --- |
 | `vein.Gpio`: `set`, `get`, `wait_edge` | `vein.Linux` (GPIO character device, uAPI v2) | `vein.Firmata` | `vein.Sim` + `vein.SimControl` |
 | `vein.Pwm`: `start`, `stop`, plus `servo_angle`, `brightness` | `vein.PwmSysfs("/sys/class/pwm/pwmchipN")` | `vein.Firmata` (a 20 ms period becomes servo mode) | `vein.PwmSim` + `vein.PwmProbe` |
-| `vein.I2c`: `write`, `read`, `write_read`, plus `read_reg`, `write_reg`, `read_regs`, `scan` | `vein.LinuxI2c("/dev/i2c-1")` | not yet | `vein.I2cSim` + `vein.I2cBench` (register-map devices) |
+| `vein.I2c`: `write`, `read`, `write_read`, plus `read_reg`, `write_reg`, `read_regs`, `scan` | `vein.LinuxI2c("/dev/i2c-1")` | `vein.Firmata` | `vein.I2cSim` + `vein.I2cBench` (register-map devices) |
 | `vein.Wire`: the byte stream to a board | `vein.Serial(path, baud)` (termios2, any baud) | | `vein.FakeBoard` + `vein.BoardProbe` |
 
 An I2C register read is one transaction with a repeated start, as sensors expect:
@@ -54,6 +54,11 @@ provide { std.sys.Host, vein.I2cSys, vein.LinuxI2c("/dev/i2c-1") } {
     let id = vein.read_reg(0x76, 0xD0)?    // BME280 answers 0x60
 }
 ```
+
+### Drivers
+
+- **BME280 / BMP280** (temperature, pressure, humidity): `vein.Bme280.open(0x76)?.read()?`. The
+  compensation is Bosch's integer code, checked against its reference output.
 
 Also: full-duplex SPI through a small header-free C shim (`vein.SpiSys`), and a Firmata
 protocol parser and encoder (`vein.Parser`, `vein.encode`).
@@ -77,10 +82,12 @@ Then `blood pkg lock`.
 ## Examples
 
 ```sh
-blood test                    # 41 tests, no hardware needed
+blood test                    # 52 tests, no hardware needed
 blood run blink.main          # Pi: blink an LED on GPIO 18
 blood run lamp.main           # Pi: motion sensor on GPIO 17 lights GPIO 18 for 30 s
 blood run lamp.main -- esp32 /dev/ttyUSB0   # the same lamp on an ESP32
+blood run weather.main        # Pi: print a BME280 reading every 2 s
+blood run weather.main -- esp32 /dev/ttyUSB0
 ```
 
 ## Raspberry Pi
@@ -100,13 +107,15 @@ blood run lamp.main -- esp32 /dev/ttyUSB0   # the same lamp on an ESP32
 Flash ConfigurableFirmata: in the Arduino IDE, install the ConfigurableFirmata library and upload
 its `ConfigurableFirmata` example. `vein.Serial` defaults to 115200 baud in the examples; use the
 same speed as the sketch (StandardFirmata uses 57600). Edges are detected on the host from the
-board's reports, so expect a few milliseconds of latency.
+board's reports, so expect a few milliseconds of latency. I2C uses the board's default pins (GPIO 21
+SDA, GPIO 22 SCL on an ESP32). Firmata does not report a missing device on writes, only on reads.
 
 ## Roadmap
 
 - [ ] First run on a real Raspberry Pi 5
-- [x] I2C service: Linux `i2c-dev` and simulator
-- [ ] I2C over Firmata, and the first drivers: BME280, SSD1306
+- [x] I2C service: Linux `i2c-dev`, Firmata and simulator
+- [x] BME280 driver
+- [ ] SSD1306 display driver
 - [ ] SPI service on top of the shim
 - [ ] Firmata over Wi-Fi (TCP)
 - [ ] Fault injection in the simulator: busy lines, missing I2C ACKs, dropped connections

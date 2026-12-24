@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- I2C over Firmata: `vein.Firmata` now provides `vein.I2c`; `FakeBoard` simulates I2C devices
+- BME280 and BMP280 driver (`vein.Bme280`), with Bosch's integer compensation
+- New error `WrongChip`; `vein.io_code` turns a file error into its errno
+- Example: `weather`
+
 ## 0.1.0 (2026-12-24)
 
 - `vein.Gpio` service: `set`, `get`, `wait_edge`

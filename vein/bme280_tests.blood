@@ -1,0 +1,109 @@
+namespace vein
+
+// Reference values from Bosch's integer code (C, compiled separately) with the BMP280
+// datasheet's example calibration: raw T 519888 and P 415148 give 25.08 °C and 100653 Pa.
+
+priv fn sample_cal() -> vein.Bme280Cal {
+    vein.Bme280Cal {
+        t1: 27504, t2: 26435, t3: -1000,
+        p1: 36477, p2: -10685, p3: 3024, p4: 2855, p5: 140, p6: -7, p7: 15500, p8: -14600, p9: 6000,
+        h1: 75, h2: 362, h3: 0, h4: 313, h5: 50, h6: 30,
+    }
+}
+
+/// The same calibration and a raw sample as register bytes, as the chip holds them.
+priv fn sample_regs() -> Vec<u8> {
+    let r: Vec<u8> = Vec.filled<u8>(256, 0u8)
+    let tp: [i64; 12] = [27504, 26435, -1000, 36477, -10685, 3024, 2855, 140, -7, 15500, -14600, 6000]
+    for i in 0..12u64 {
+        let v: u16 = tp[i].to_u16()
+        r[0x88 + 2 * i] = (v & 0xFF).to_u8()
+        r[0x89 + 2 * i] = (v >> 8).to_u8()
+    }
+    r[0xA1] = 75
+    r[0xD0] = 0x60
+    r[0xE1] = 0x6A
+    r[0xE2] = 0x01
+    r[0xE3] = 0x00
+    r[0xE4] = 0x13
+    r[0xE5] = 0x29
+    r[0xE6] = 0x03
+    r[0xE7] = 30
+    // raw P 415148 = 0x655AC, T 519888 = 0x7EED0, H 30000 = 0x7530
+    r[0xF7] = 0x65
+    r[0xF8] = 0x5A
+    r[0xF9] = 0xC0
+    r[0xFA] = 0x7E
+    r[0xFB] = 0xED
+    r[0xFC] = 0x00
+    r[0xFD] = 0x75
+    r[0xFE] = 0x30
+    r
+}
+
+test "compensation matches Bosch's reference code" {
+    let a = vein.bme280_compensate(sample_cal(), 519888, 415148, 30000, true)
+    assert a.centi_celsius == 2508
+    assert a.pascals == 100653
+    assert a.milli_percent == .Some(54997)
+    let b = vein.bme280_compensate(sample_cal(), 500000, 350000, 25000, true)
+    assert b.centi_celsius == 1885 && b.pascals == 110846 && b.milli_percent == .Some(27241)
+}
+
+test "calibration bytes decode, including the split H4 and H5" {
+    let regs = sample_regs()
+    let tp: Vec<u8> = regs.slice(0x88, 0xA2)
+    let h: Vec<u8> = regs.slice(0xE1, 0xE8)
+    assert vein.bme280_calibration(tp.view_of(), h.view_of()) == sample_cal()
+}
+
+test "a BME280 on the simulated bus reads 25.08 °C, 1006.53 hPa, 54.9 %" {
+    provide { vein.I2cSim, std.sys.Clock.Test } {
+        vein.I2cBench.attach(0x76, 256)
+        let regs = sample_regs()
+        for i in 0..256u64 { vein.I2cBench.poke(0x76, i.to_u8(), regs[i]) }
+        let dev = vein.Bme280.open(0x76)?
+        assert vein.I2cBench.peek(0x76, 0xF2) == 0x01
+        let r = dev.read()?
+        assert vein.I2cBench.peek(0x76, 0xF4) == 0x25
+        assert r.text() == "25.08 °C, 1006.53 hPa, 54.9 %"
+    }
+}
+
+test "the same driver works on an ESP32 through Firmata" {
+    provide { vein.FakeBoard, std.sys.Clock.Test, vein.Firmata } {
+        vein.BoardProbe.attach_i2c(0x76, 256)
+        let regs = sample_regs()
+        for i in 0..256u64 { vein.BoardProbe.poke_i2c(0x76, i.to_u8(), regs[i]) }
+        let r = vein.Bme280.open(0x76)?.read()?
+        assert r.centi_celsius == 2508 && r.pascals == 100653 && r.milli_percent == .Some(54997)
+    }
+}
+
+test "a BMP280 has no humidity" {
+    provide { vein.I2cSim, std.sys.Clock.Test } {
+        vein.I2cBench.attach(0x77, 256)
+        let regs = sample_regs()
+        for i in 0..256u64 { vein.I2cBench.poke(0x77, i.to_u8(), regs[i]) }
+        vein.I2cBench.poke(0x77, 0xD0, 0x58)
+        let r = vein.Bme280.open(0x77)?.read()?
+        assert r.milli_percent.is_none() && r.text() == "25.08 °C, 1006.53 hPa"
+    }
+}
+
+test "another chip at the address fails WrongChip" {
+    provide { vein.I2cSim } {
+        vein.I2cBench.attach(0x76, 256)
+        vein.I2cBench.poke(0x76, 0xD0, 0x55)
+        let id = try { let _ = vein.Bme280.open(0x76)?; 0u8 } catch { vein.Error.WrongChip { addr: _, id } => id, _ => ? }
+        assert id == 0x55
+    }
+}
+
+test "fixed-point text" {
+    assert vein.fixed(2508, 100, 2) == "25.08"
+    assert vein.fixed(-512, 100, 2) == "-5.12"
+    assert vein.fixed(54997, 1000, 1) == "54.9"
+    assert vein.fixed(105, 100, 2) == "1.05"
+    assert vein.fixed(7, 1, 0) == "7"
+}

@@ -1,0 +1,180 @@
+namespace vein
+
+// Bosch BME280 (temperature, pressure, humidity) and BMP280 (no humidity) over any `I2c`. The
+// compensation is the datasheet's integer code, so results match Bosch's reference exactly.
+
+/// The address with SDO wired to ground, on most breakout boards.
+pub const BME280_ADDR: u8 = 0x76
+/// The address with SDO wired to VCC.
+pub const BME280_ADDR_ALT: u8 = 0x77
+pub const BME280_CHIP_ID: u8 = 0x60
+pub const BMP280_CHIP_ID: u8 = 0x58
+
+priv const REG_CALIB_TP: u8 = 0x88
+priv const REG_CALIB_H1: u8 = 0xA1
+priv const REG_ID: u8 = 0xD0
+priv const REG_CALIB_H2: u8 = 0xE1
+priv const REG_CTRL_HUM: u8 = 0xF2
+priv const REG_STATUS: u8 = 0xF3
+priv const REG_CTRL_MEAS: u8 = 0xF4
+priv const REG_CONFIG: u8 = 0xF5
+priv const REG_DATA: u8 = 0xF7
+/// Oversampling x1 for temperature and pressure; mode bits 00 sleep, 01 forced.
+priv const MEAS_SLEEP: u8 = 0x24
+priv const MEAS_FORCED: u8 = 0x25
+priv const STATUS_MEASURING: u8 = 0x08
+
+/// The chip's factory calibration, read once by `Bme280.open`.
+@derive(Show, std.Eq)
+pub struct Bme280Cal {
+    t1: i64, t2: i64, t3: i64,
+    p1: i64, p2: i64, p3: i64, p4: i64, p5: i64, p6: i64, p7: i64, p8: i64, p9: i64,
+    h1: i64, h2: i64, h3: i64, h4: i64, h5: i64, h6: i64,
+}
+
+/// One measurement in integers: 2508 is 25.08 °C, 100653 is 1006.53 hPa, 54997 is 54.997 %.
+/// A BMP280 has no humidity sensor, so `milli_percent` is `.None` there.
+@derive(Copy, Show, std.Eq)
+pub struct Bme280Reading {
+    centi_celsius: i64,
+    pascals: i64,
+    milli_percent: Option<i64>,
+}
+
+/// An opened sensor: where it is, whether it measures humidity, and its calibration.
+@derive(Show, std.Eq)
+pub struct Bme280 {
+    addr: u8,
+    humidity: bool,
+    cal: Bme280Cal,
+}
+
+priv fn le_u16(b: [u8], i: u64) -> i64 {
+    (b[i].to_u16() | (b[i + 1].to_u16() << 8)).to_i64()
+}
+
+priv fn le_i16(b: [u8], i: u64) -> i64 {
+    (b[i].to_u16() | (b[i + 1].to_u16() << 8)).to_i16().to_i64()
+}
+
+/// Calibration from its two register blocks: 0x88..0xA1 (26 bytes) and 0xE1..0xE7 (7 bytes).
+pub fn bme280_calibration(tp: [u8], h: [u8]) -> Bme280Cal {
+    let has_h: bool = h.len() >= 7
+    let e4: i64 = if has_h { h[3].to_i8().to_i64() } else { 0 }
+    let e5: i64 = if has_h { h[4].to_i64() } else { 0 }
+    let e6: i64 = if has_h { h[5].to_i8().to_i64() } else { 0 }
+    Bme280Cal {
+        t1: le_u16(tp, 0), t2: le_i16(tp, 2), t3: le_i16(tp, 4),
+        p1: le_u16(tp, 6), p2: le_i16(tp, 8), p3: le_i16(tp, 10), p4: le_i16(tp, 12), p5: le_i16(tp, 14),
+        p6: le_i16(tp, 16), p7: le_i16(tp, 18), p8: le_i16(tp, 20), p9: le_i16(tp, 22),
+        h1: tp[25].to_i64(),
+        h2: if has_h { le_i16(h, 0) } else { 0 },
+        h3: if has_h { h[2].to_i64() } else { 0 },
+        h4: e4 * 16 + (e5 & 0x0F),
+        h5: e6 * 16 + (e5 >> 4),
+        h6: if has_h { h[6].to_i8().to_i64() } else { 0 },
+    }
+}
+
+/// Bosch's integer compensation for raw 20-bit temperature and pressure and 16-bit humidity.
+pub fn bme280_compensate(c: Bme280Cal, adc_t: i64, adc_p: i64, adc_h: i64, humidity: bool) -> Bme280Reading {
+    let tv1: i64 = (((adc_t >> 3) - c.t1 * 2) * c.t2) >> 11
+    let td: i64 = (adc_t >> 4) - c.t1
+    let tv2: i64 = (((td * td) >> 12) * c.t3) >> 14
+    let t_fine: i64 = tv1 + tv2
+    let centi: i64 = (t_fine * 5 + 128) >> 8
+
+    let a: i64 = t_fine - 128000
+    let b: i64 = a * a * c.p6 + a * c.p5 * 131072 + c.p4 * 34359738368
+    let a2: i64 = ((a * a * c.p3) >> 8) + a * c.p2 * 4096
+    let d: i64 = ((140737488355328 + a2) * c.p1) >> 33
+    let pa: i64 = if d == 0 { 0 } else {
+        let p0: i64 = 1048576 - adc_p
+        let p1: i64 = ((p0 * 2147483648 - b) * 3125) / d
+        let q1: i64 = (c.p9 * (p1 >> 13) * (p1 >> 13)) >> 25
+        let q2: i64 = (c.p8 * p1) >> 19
+        (((p1 + q1 + q2) >> 8) + c.p7 * 16) >> 8
+    }
+
+    let rh: Option<i64> = if !humidity { .None } else {
+        let v: i64 = t_fine - 76800
+        let x: i64 = ((adc_h * 16384) - (c.h4 * 1048576) - (c.h5 * v) + 16384) >> 15
+        let y1: i64 = (v * c.h6) >> 10
+        let y2: i64 = ((v * c.h3) >> 11) + 32768
+        let y3: i64 = ((y1 * y2) >> 10) + 2097152
+        let y: i64 = (y3 * c.h2 + 8192) >> 14
+        let w: i64 = x * y
+        let z: i64 = std.num.clamp(w - (((((w >> 15) * (w >> 15)) >> 7) * c.h1) >> 4), 0, 419430400)
+        .Some(((z >> 12) * 1000) >> 10)
+    }
+    Bme280Reading { centi_celsius: centi, pascals: pa, milli_percent: rh }
+}
+
+/// Finds the chip at `addr`, reads its calibration and leaves it asleep until `read`.
+/// Fails `WrongChip` when something else answers there.
+pub fn Bme280.open(addr: u8) -> Bme280 needs { I2c } fails { Error } {
+    let id: u8 = read_reg(addr, REG_ID)?
+    if id != BME280_CHIP_ID && id != BMP280_CHIP_ID { fail .WrongChip { addr, id } }
+    let humidity: bool = id == BME280_CHIP_ID
+    let tp: [u8; 26] = [0u8; 26]
+    read_regs(addr, REG_CALIB_TP, mut tp)?
+    let h: [u8; 7] = [0u8; 7]
+    if humidity {
+        read_regs(addr, REG_CALIB_H2, mut h)?
+        write_reg(addr, REG_CTRL_HUM, 0x01)?
+    }
+    write_reg(addr, REG_CONFIG, 0x00)?
+    write_reg(addr, REG_CTRL_MEAS, MEAS_SLEEP)?
+    let cal: Bme280Cal = if humidity {
+        bme280_calibration(tp, h)
+    } else {
+        let none: [u8; 0] = []
+        bme280_calibration(tp, none)
+    }
+    Bme280 { addr, humidity, cal }
+}
+
+/// Takes one forced-mode measurement (about 10 ms) and returns it compensated.
+pub fn Bme280.read(dev: Bme280) -> Bme280Reading needs { I2c, std.sys.Clock } fails { Error } {
+    write_reg(dev.addr, REG_CTRL_MEAS, MEAS_FORCED)?
+    std.sys.Clock.sleep(std.time.millis(10))
+    for _ in 0..20u64 {
+        if (read_reg(dev.addr, REG_STATUS)? & STATUS_MEASURING) == 0 { break }
+        std.sys.Clock.sleep(std.time.millis(2))
+    }
+    let raw: [u8; 8] = [0u8; 8]
+    read_regs(dev.addr, REG_DATA, mut raw)?
+    let adc_p: i64 = (raw[0].to_i64() << 12) | (raw[1].to_i64() << 4) | (raw[2].to_i64() >> 4)
+    let adc_t: i64 = (raw[3].to_i64() << 12) | (raw[4].to_i64() << 4) | (raw[5].to_i64() >> 4)
+    let adc_h: i64 = (raw[6].to_i64() << 8) | raw[7].to_i64()
+    bme280_compensate(dev.cal, adc_t, adc_p, adc_h, dev.humidity)
+}
+
+/// "25.08 °C, 1006.53 hPa, 54.9 %" (humidity left out on a BMP280).
+pub fn Bme280Reading.text(r: Bme280Reading) -> str {
+    let t: str = fixed(r.centi_celsius, 100, 2)
+    let p: str = fixed(r.pascals, 100, 2)
+    match r.milli_percent {
+        .Some(h) => "$t °C, $p hPa, ${fixed(h, 1000, 1)} %",
+        .None => "$t °C, $p hPa",
+    }
+}
+
+/// `value / scale` with `digits` decimals, truncated: fixed(-512, 100, 2) is "-5.12".
+pub fn fixed(value: i64, scale: i64, digits: u64) -> str {
+    let sign: str = if value < 0 { "-" } else { "" }
+    let v: i64 = if value < 0 { -value } else { value }
+    let whole: i64 = v / scale
+    let frac: i64 = v % scale
+    let shown: i64 = frac
+    let width: u64 = 0
+    let s: i64 = scale
+    while s > 1 {
+        s = s / 10
+        width += 1
+    }
+    for _ in digits..width { shown = shown / 10 }
+    let text: str = "$shown"
+    while text.len < digits { text = "0$text" }
+    if digits == 0 { "$sign$whole" } else { "$sign$whole.$text" }
+}

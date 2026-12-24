@@ -111,3 +111,28 @@ test "a file that is no serial port fails with ENOTTY" {
     }
     assert got == std.os.ENOTTY
 }
+
+test "I2C over Firmata: config first, then a register read with a repeated start" {
+    provide { vein.FakeBoard, std.sys.Clock.Test, vein.Firmata } {
+        vein.BoardProbe.attach_i2c(0x3C, 16)
+        vein.BoardProbe.poke_i2c(0x3C, 0x05, 0xAB)
+        assert vein.read_reg(0x3C, 0x05)? == 0xAB
+        vein.write_reg(0x3C, 0x06, 0xCD)?
+        assert vein.BoardProbe.peek_i2c(0x3C, 0x06) == 0xCD
+    }
+}
+
+test "I2C over Firmata: a missing device fails NoAck quickly" {
+    provide { vein.FakeBoard, std.sys.Clock.Test, vein.Firmata } {
+        let start = std.sys.Clock.now()
+        let addr = try { let _ = vein.read_reg(0x40, 0)?; 0u8 } catch { vein.Error.NoAck { addr } => addr, _ => ? }
+        assert addr == 0x40
+        assert std.sys.Clock.now() - start < std.time.millis(500).ns.to_u64()
+    }
+}
+
+test "Firmata 7-bit pairs round trip" {
+    let bytes: [u8; 4] = [0x00u8, 0x7Fu8, 0x80u8, 0xFFu8]
+    let words = vein.unpack7(vein.pack7(bytes).view_of())
+    assert words.len() == 4 && words[2] == 0x80 && words[3] == 0xFF
+}

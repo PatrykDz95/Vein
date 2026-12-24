@@ -10,6 +10,12 @@ pub service BoardProbe {
     fn mode(pin: u8) -> u8;
     /// The last analog value the host wrote to `pin` (PWM duty or servo degrees).
     fn analog(pin: u8) -> u16;
+    /// Plugs a register-map I2C device into the board's bus (see `I2cSim`).
+    fn attach_i2c(addr: u8, size: u64);
+    /// Sets one of that device's registers.
+    fn poke_i2c(addr: u8, reg: u8, value: u8);
+    /// Reads one of that device's registers; 0 for a missing device.
+    fn peek_i2c(addr: u8, reg: u8) -> u8;
 }
 
 priv struct FakeState {
@@ -19,6 +25,8 @@ priv struct FakeState {
     analog: Vec<u16>,
     reporting: Vec<bool>,
     outbox: Vec<u8>,
+    i2c_on: bool,
+    i2c: Vec<SimDevice>,
 }
 
 priv fn fake_init() -> std.sync.Shared<std.sync.Mutex<FakeState>> {
@@ -30,6 +38,8 @@ priv fn fake_init() -> std.sync.Shared<std.sync.Mutex<FakeState>> {
         analog: Vec.filled<u16>(FIRMATA_PINS, 0),
         reporting: Vec.filled<bool>(16, false),
         outbox: encode(.Version { major: 2, minor: 6 }),
+        i2c_on: false,
+        i2c: [],
     })
 }
 
@@ -45,6 +55,38 @@ priv fn queue(mut s: FakeState, msg: Msg) {
     for b in encode(msg).view_of() { s.outbox.push(b) }
 }
 
+/// What ConfigurableFirmata does with an I2C_REQUEST, against the board's simulated devices.
+/// A missing device gets a string message, as the real firmware's "too few bytes" warning.
+priv fn fake_i2c(mut s: FakeState, data: [u8]) {
+    let addr: u8 = data[0] & 0x7F
+    let mode: u8 = data[1] & 0x18
+    let rest: Vec<u8> = []
+    for i in 2..data.len() { rest.push(data[i]) }
+    let words: Vec<u16> = unpack7(rest.view_of())
+    let .Some(d) = find_device(s.i2c, addr) else {
+        let nack: [u8; 4] = [0x4Eu8, 0x41u8, 0x43u8, 0x4Bu8]
+        queue(mut s, .Sysex { command: FIRMATA_STRING_DATA, data: pack7(nack) })
+        return
+    }
+    if mode == I2C_MODE_WRITE {
+        let bytes: Vec<u8> = []
+        for w in words { bytes.push(w.to_u8()) }
+        device_write(mut s.i2c[d], bytes.view_of())
+        return
+    }
+    if mode != I2C_MODE_READ || words.is_empty() { return }
+    let reg: u8 = 0xFF
+    let n: u64 = words[words.len() - 1].to_u64()
+    if words.len() >= 2 {
+        reg = words[0].to_u8()
+        let ptr: [u8; 1] = [reg]
+        device_write(mut s.i2c[d], ptr)
+    }
+    let reply: Vec<u8> = [addr, reg]
+    for b in device_read(mut s.i2c[d], n) { reply.push(b) }
+    queue(mut s, .Sysex { command: FIRMATA_I2C_REPLY, data: pack7(reply.view_of()) })
+}
+
 priv fn fake_handle(mut s: FakeState, msg: Msg) {
     match msg {
         .PinMode { pin, mode } => s.modes[pin.to_u64()] = mode,
@@ -57,6 +99,8 @@ priv fn fake_handle(mut s: FakeState, msg: Msg) {
         },
         .Sysex { command, data } => {
             if command == FIRMATA_REPORT_FIRMWARE { queue(mut s, .Version { major: 2, minor: 6 }) }
+            if command == FIRMATA_I2C_CONFIG { s.i2c_on = true }
+            if command == FIRMATA_I2C_REQUEST && s.i2c_on && data.len() >= 2 { fake_i2c(mut s, data.view_of()) }
             if command == FIRMATA_EXTENDED_ANALOG && data.len() >= 3 {
                 s.analog[data[0].to_u64()] = (data[1] & 0x7F).to_u16() | ((data[2] & 0x7F).to_u16() << 7)
             }
@@ -106,5 +150,24 @@ pub layer FakeBoard(): Wire, BoardProbe needs { std.sys.Clock } {
     }
     fn analog(pin: u8) -> u16 {
         std.sync.Shared.with_mutex<FakeState, u16>(st, |mut s: FakeState| -> u16 { s.analog[pin.to_u64()] })
+    }
+    fn attach_i2c(addr: u8, size: u64) {
+        std.sync.Shared.with_mutex<FakeState, ()>(st, |mut s: FakeState| {
+            s.i2c.push(SimDevice { addr, regs: Vec.filled<u8>(size, 0u8), pointer: 0 })
+        })
+    }
+    fn poke_i2c(addr: u8, reg: u8, value: u8) {
+        std.sync.Shared.with_mutex<FakeState, ()>(st, |mut s: FakeState| {
+            let .Some(i) = find_device(s.i2c, addr) else { return }
+            let size: u64 = s.i2c[i].regs.len()
+            if size > 0 { s.i2c[i].regs[reg.to_u64() % size] = value }
+        })
+    }
+    fn peek_i2c(addr: u8, reg: u8) -> u8 {
+        std.sync.Shared.with_mutex<FakeState, u8>(st, |mut s: FakeState| -> u8 {
+            let .Some(i) = find_device(s.i2c, addr) else { return 0u8 }
+            let size: u64 = s.i2c[i].regs.len()
+            if size == 0 { 0u8 } else { s.i2c[i].regs[reg.to_u64() % size] }
+        })
     }
 }

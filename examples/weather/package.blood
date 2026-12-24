@@ -1,0 +1,6 @@
+Package {
+    name: "weather"
+    version: "0.1.0"
+    entry: "weather.main"
+    deps: [Dep { name: "vein", caps: [.Clock, .Fs, .Env], allow_ffi: true }]
+}

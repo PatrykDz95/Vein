@@ -1,0 +1,11 @@
+namespace weather
+
+test "watch prints the requested number of readings" {
+    provide { std.sys.Host } {
+        provide { vein.I2cSim, std.sys.Clock.Test } {
+            vein.I2cBench.attach(0x76, 256)
+            vein.I2cBench.poke(0x76, 0xD0, 0x60)
+            assert watch(0x76, std.time.seconds(2), 3)? == 3
+        }
+    }
+}
