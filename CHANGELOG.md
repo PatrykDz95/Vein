@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Firmata: analog inputs (`vein.Adc` on `vein.Firmata`, resolution from the capability response)
+  and SPI (`vein.FirmataSpi(cs, hz, mode)`, ConfigurableFirmata's SPI messages, 7-bit packed,
+  long transfers split); `vein.FakeBoard` answers both. Not yet tried on a real board
 - Servo and LED animation (`vein/animation.blood`): `vein.Animation` with keyframes, ten easings
   in whole numbers (sine from a table), several tracks at once, `show(t)` and `play(rate_hz)` on
   the clock; `vein.PwmLog` records PWM writes with their times for tests

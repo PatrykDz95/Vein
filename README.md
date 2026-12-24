@@ -222,6 +222,11 @@ from the board's reports, so expect a few milliseconds of latency. I2C uses the 
 pins (GPIO 21 SDA, GPIO 22 SCL on an ESP32). Firmata does not report a missing device on writes,
 only on reads.
 
+Analog inputs go through `vein.Adc` (`sample(pin)` gives the board's latest report, at the
+resolution the board announces), and SPI through `provide { vein.FirmataSpi(cs, hz, mode) }`, which
+needs ConfigurableFirmata's SPI module. Both follow the Firmata protocol documents and pass against
+the fake board, but have not met a real board yet.
+
 ## Roadmap
 
 - [ ] First run on real hardware: ESP32 with vein-runner, Raspberry Pi 5
@@ -233,7 +238,7 @@ only on reads.
 - [ ] VL53L0X distance sensor (its setup is undocumented ST code; wants a board to test on)
 - [ ] A faster runner for the ESP32 (WAMR with ahead-of-time compilation)
 - [ ] Release builds translated to C (wasm2c): native speed, flashed like any firmware
-- [ ] SPI and ADC over Firmata
+- [x] SPI and ADC over Firmata (untested on hardware)
 - [x] Fault injection in the simulators: busy lines, missing I2C ACKs, dropped connections
 
 ## License

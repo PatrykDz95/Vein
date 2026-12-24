@@ -166,6 +166,13 @@ pub service BoardProbe  // Test-only control over `FakeBoard`: press its inputs 
     fn attach_i2c(addr: u8, size: u64)
     fn poke_i2c(addr: u8, reg: u8, value: u8)
     fn peek_i2c(addr: u8, reg: u8) -> u8
+    fn set_analog(pin: u8, channel: u8, value: u16)
+    fn set_analog_bits(bits: u8)
+    fn spi_respond(bytes: [u8])
+    fn spi_sent() -> std.Vec<u8>
+    fn spi_speed(cs: u8) -> u32
+    fn spi_mode(cs: u8) -> u8
+    fn spi_transfers() -> u64
 pub layer FakeBoard(): Wire, BoardProbe needs { std.sys.Clock }  // A Firmata board in memory, for testing the `Firmata` backend without hardware.
 ```
 
@@ -195,6 +202,11 @@ pub fn Throttle.push(mut f: Throttle, value: i64) -> Option<i64> needs { std.sys
 
 ```blood
 pub const FIRMATA_ANALOG: u8
+pub const FIRMATA_ANALOG_BITS: u32  // Analog resolution when the board does not say: an Arduino's 10 bits.
+pub const FIRMATA_ANALOG_MAPPING_QUERY: u8
+pub const FIRMATA_ANALOG_MAPPING_RESPONSE: u8
+pub const FIRMATA_CAPABILITY_QUERY: u8
+pub const FIRMATA_CAPABILITY_RESPONSE: u8
 pub const FIRMATA_DIGITAL: u8
 pub const FIRMATA_EXTENDED_ANALOG: u8
 pub const FIRMATA_I2C_CONFIG: u8
@@ -207,22 +219,36 @@ pub const FIRMATA_REPORT_FIRMWARE: u8
 pub const FIRMATA_RESET: u8
 pub const FIRMATA_SET_DIGITAL: u8
 pub const FIRMATA_SET_PIN_MODE: u8
+pub const FIRMATA_SPI_DATA: u8
 pub const FIRMATA_STRING_DATA: u8
 pub const FIRMATA_SYSEX_END: u8
 pub const FIRMATA_SYSEX_START: u8
 pub const FIRMATA_VERSION: u8
-pub layer Firmata(): Gpio, Pwm, I2c needs { Wire, std.sys.Clock }  // Pins and PWM of a board running ConfigurableFirmata, over whatever `Wire` the caller provides: `Serial` for USB, or `FakeBoard` in tests.
+pub layer Firmata(): Gpio, Pwm, I2c, Adc, FirmataSpiBus needs { Wire, std.sys.Clock }  // Pins and PWM of a board running ConfigurableFirmata, over whatever `Wire` the caller provides: `Serial` for USB, or `FakeBoard` in tests.
+pub layer FirmataSpi(cs: u32, speed_hz: u32, mode: u32): Spi needs { FirmataSpiBus }  // One SPI device on a Firmata board: chip select `cs`, clock `speed_hz`, clock mode 0-3.
 pub const I2C_MODE_READ: u8
 pub const I2C_MODE_WRITE: u8  // I2C request modes (bits 3-4 of the second byte) and the repeated-start flag (bit 6).
 pub const I2C_RESTART: u8
+pub const MODE_ANALOG: u8
 pub const MODE_INPUT: u8
 pub const MODE_OUTPUT: u8
 pub const MODE_PULLUP: u8
 pub const MODE_PWM: u8
 pub const MODE_SERVO: u8
+pub const SPI_BEGIN: u8  // SPI_DATA subcommands (ConfigurableFirmata's SPI feature, firmata/protocol spi.md).
+pub const SPI_DEVICE_CONFIG: u8
+pub const SPI_END: u8
+pub const SPI_READ: u8
+pub const SPI_REPLY: u8
+pub const SPI_TRANSFER: u8
+pub const SPI_WRITE: u8
 pub fn encode(msg: Msg) -> Vec<u8>  // Encodes `msg` the way it goes on the wire.
 pub fn pack7(values: [u8]) -> Vec<u8>  // Splits each value into Firmata's 7-bit pairs.
+pub fn pack7bit(bytes: [u8]) -> Vec<u8>  // Firmata's packed encoding (Encoder7Bit): 8 bits a byte into 7 bits a byte, 7 bytes in 8, lowest bits first.
 pub fn unpack7(data: [u8]) -> Vec<u16>  // Joins Firmata's 7-bit pairs (LSB, then MSB) back into 14-bit words.
+pub fn unpack7bit(data: [u8], n: u64) -> Vec<u8>  // Reverses `pack7bit` for `n` bytes.
+pub service FirmataSpiBus  // SPI through a board running ConfigurableFirmata with its SPI feature, for `FirmataSpi`.
+    fn spi_transfer(cs: u32, hz: u32, mode: u32, tx: [u8], mut rx: [u8]) fails { Error }
 pub enum Msg  // One decoded Firmata message, in either direction.
 pub struct Parser  // Turns a Firmata byte stream into messages, one byte at a time.
 pub fn Parser.feed(mut p: Parser, byte: u8) -> Option<Msg>  // Feeds one byte; returns a message when `byte` completes one.
