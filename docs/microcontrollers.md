@@ -24,7 +24,7 @@ on the board and in tests.
 | --- | --- | --- |
 | ESP32-C3, ESP32-C6 (RISC-V) | 400-512 KB | Best fit: wasm3 runs with tail calls, so programs need little C stack |
 | Raspberry Pi Pico 2 W, Pico 2 (RP2350) | 520 KB | Best fit, for the same reason; Wi-Fi on the 2 W |
-| ESP32, ESP32-S3 with PSRAM | 520 KB, 512 KB + PSRAM | Good: programs get a 128 KB stack and their heap in PSRAM |
+| ESP32, ESP32-S3 with PSRAM | 520 KB, 512 KB + PSRAM | Good: programs get up to 192 KB of stack and their heap in PSRAM |
 | ESP32, ESP32-S3 (Xtensa) | 520 KB, 512 KB | Small and middle-sized programs: no tail calls on Xtensa (see Memory) |
 | Raspberry Pi Pico W, Pico (RP2040) | 264 KB | Small programs only: little RAM and no tail calls |
 | ESP8266, Arduino Uno/Nano | 80 KB, 2 KB | No: a WebAssembly program needs at least 64 KB of memory |
@@ -204,7 +204,7 @@ Measured with the same wasm3 build on a 32-bit simulated board (`firmware/host-t
 | Motion lamp (uploaded) | 67 KB | ~197 KB | 7 KB | 30 KB |
 | Parking sensor, HC-SR04 and WS2812 (uploaded) | 74 KB | ~235 KB | 13 KB | 47 KB |
 | Weather station with display (uploaded) | 32 KB | ~212 KB | 23 KB | 103 KB |
-| BME280 to MQTT over Wi-Fi (uploaded) | 35 KB | ~230 KB | 23 KB | 113 KB |
+| BME280 to MQTT, with Home Assistant discovery (uploaded) | 49 KB | ~277 KB | 19 KB | 133 KB |
 
 Each program gets 64 KB of WebAssembly memory, the smallest a module can have; wasm3's compiled
 code takes most of the rest. The sim counts the program's own bytes too; on an ESP32 those stay
@@ -222,7 +222,7 @@ loop task's:
 
 | Board | C stack per program |
 | --- | --- |
-| ESP32, ESP32-S3 with PSRAM | 128 KB; wasm3's heap goes to PSRAM, leaving internal RAM for it |
+| ESP32, ESP32-S3 with PSRAM | Internal RAM less 48 KB, up to 192 KB: wasm3's heap goes to PSRAM |
 | ESP32, ESP32-S3 without | What internal RAM allows after about 192 KB for the program: 40 to 96 KB |
 | ESP32-C3, C6, Pico 2, Pico | 40 KB |
 
@@ -231,6 +231,12 @@ instead of overwriting memory. After each program the runner logs how much it us
 `C stack: 31 KB used of 96 KB`. If a program crashes the board all the same, the runner does not
 start it again by itself after the restart (an ESP32 would otherwise crash and restart for ever):
 reset, or upload a program, to run one.
+
+**Code size is memory.** wasm3 compiles each function a program calls, so a program's WebAssembly
+size shows up several times over in RAM. Converting bytes to `str` (`std.bytes.to_str`) pulls in
+std's UTF-8 validator, about 55 KB of code: Vein builds its JSON from `str` pieces for that reason,
+which halved the MQTT example. `Mqtt.poll` (for the topic) and `HttpResponse.text` still convert,
+so programs that use them are larger.
 
 **Programs stay in flash on an ESP32.** An upload is written to the partition after the app
 (the "spiffs" one) and run from there, mapped into memory, so it takes no RAM; Wi-Fi settings go

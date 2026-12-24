@@ -14,6 +14,11 @@ expect() { grep -qF -- "$2" "$1" || { cat "$1" >&2; fail "expected '$2' in $(bas
 for p in mcublink mculamp mcuweather mcuparking mcunet; do
     "$root/tools/build-mcu.sh" "$p.vein_main" "$out/$p.wasm" > /dev/null
 done
+# wasm3 compiles what a program calls, so its size shows up several times over in RAM. The MQTT
+# example was 109 KB until its JSON stopped going through std's UTF-8 validator; keep it lean.
+size=$(wc -c < "$out/mcunet.wasm")
+[ "$size" -lt 65536 ] || fail "the MQTT example is $size bytes of WebAssembly; it was 49 KB"
+
 "$here/build.sh" "$out/vein-sim" > /dev/null
 
 "$out/vein-sim" --stop-after 4000 "$out/mcublink.wasm" > "$out/blink.txt"
@@ -47,6 +52,14 @@ for p in mcublink mculamp mcuparking mcuweather; do
     "$out/vein-sim-notail" --bme280 --ssd1306 --pulse 5=1166 --at 1500:17=1 --stop-after 3000 "$out/$p.wasm" > "$out/notail-$p.txt" 2>&1 || true
     echo "C stack without tail calls, $p: $(sed -n 's/^C stack used: \([0-9]*\) bytes$/\1/p' "$out/notail-$p.txt") bytes"
 done
+# The MQTT example, against a broker on this machine, on the same sim.
+python3 "$here/fake_broker.py" 18885 7 > "$out/notail-broker.txt" 2>&1 &
+notail_broker=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q '^PORT ' "$out/notail-broker.txt" && break; sleep 0.3; done
+"$out/vein-sim-notail" --bme280 --connect-to 127.0.0.1:18885 --stop-after 25000 "$out/mcunet.wasm" > "$out/notail-mcunet.txt" 2>&1 || true
+wait "$notail_broker" || true
+expect "$out/notail-mcunet.txt" "log: mqtt: connected"
+echo "C stack without tail calls, mcunet: $(sed -n 's/^C stack used: \([0-9]*\) bytes$/\1/p' "$out/notail-mcunet.txt") bytes"
 stack=$(sed -n 's/^C stack used: \([0-9]*\) bytes$/\1/p' "$out/notail-mcublink.txt")
 [ "$stack" -lt 36864 ] || fail "the built-in blink needs $stack bytes of C stack without tail calls; the runner gives at least 40 KiB"
 # On a stack too small for it, as the runner gives a plain ESP32, a program traps cleanly.

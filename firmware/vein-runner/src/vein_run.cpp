@@ -16,11 +16,21 @@ const uint8_t PAINT = 0xA5;
 // How much C stack to give the next program.
 uint32_t choose_stack() {
 #if defined(ESP32) && defined(__XTENSA__)
-    // No tail calls: the weather example needs about 100 KB, the blink about 24 KB.
-    if (psramFound()) return 128u * 1024u;  // wasm3's heap goes to PSRAM (wasm3/m3_core.c)
+    // No tail calls: the blink needs about 24 KB, the weather example about 100 KB and the MQTT
+    // one with Home Assistant discovery about 130 KB (estimates from the 32-bit sim).
+    size_t internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (psramFound()) {
+        // wasm3's heap goes to PSRAM (wasm3/m3_core.c), so most of internal RAM can be stack;
+        // keep 48 KB of it for Wi-Fi and the rest of the system.
+        long room = (long)internal - 48L * 1024L;
+        uint32_t size = room > 192L * 1024L ? 192u * 1024u : room < 64L * 1024L ? 64u * 1024u : (uint32_t)room;
+        size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        if (size + 4u * 1024u > largest) size = largest > 68u * 1024u ? (uint32_t)largest - 4u * 1024u : 64u * 1024u;
+        return size & ~15u;
+    }
     // Internal RAM holds both, so leave about 192 KB for the program's memory (64 KB) and
     // wasm3's compiled code, and take what is left, between 40 and 96 KB.
-    long room = (long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) - 192L * 1024L;
+    long room = (long)internal - 192L * 1024L;
     uint32_t size = room > 96L * 1024L ? 96u * 1024u : room < 40L * 1024L ? 40u * 1024u : (uint32_t)room;
     size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (size + 8u * 1024u > largest) size = largest > 48u * 1024u ? (uint32_t)largest - 8u * 1024u : 40u * 1024u;

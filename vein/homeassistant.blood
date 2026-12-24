@@ -32,32 +32,45 @@ pub fn ha_config_topic(prefix: str, device: HaDevice, sensor: HaSensor) -> str {
 
 /// `s` as a JSON string, quotes included.
 pub fn json_quote(s: str) -> str {
-    let out: Vec<u8> = [0x22u8]
-    let raw: [u8] = s
-    for b in raw {
-        if b == 0x22 || b == 0x5C {
-            out.push(0x5C)
-            out.push(b)
-        } else if b == 0x0A {
-            out.push(0x5C)
-            out.push(0x6E)
-        } else if b == 0x0D {
-            out.push(0x5C)
-            out.push(0x72)
-        } else if b == 0x09 {
-            out.push(0x5C)
-            out.push(0x74)
-        } else if b < 0x20 {
-            let hex: [u8; 16] = [0x30u8, 0x31u8, 0x32u8, 0x33u8, 0x34u8, 0x35u8, 0x36u8, 0x37u8, 0x38u8, 0x39u8, 0x61u8, 0x62u8, 0x63u8, 0x64u8, 0x65u8, 0x66u8]
-            for c in [0x5Cu8, 0x75u8, 0x30u8, 0x30u8] { out.push(c) }
-            out.push(hex[(b >> 4).to_u64()])
-            out.push(hex[(b & 0x0F).to_u64()])
-        } else {
-            out.push(b)
+    let out: str = ""
+    json_put(mut out, s)
+    out
+}
+
+priv const JSON_HEX: str = "0123456789abcdef"
+
+/// Appends `s` to `out` as a JSON string. Built from str pieces, never from bytes, so a board
+/// program does not pull in std's UTF-8 validator (about 55 KB of WebAssembly): the escapes are
+/// all ASCII, so the cuts between them fall on character boundaries.
+priv fn json_put(mut out: str, s: str) {
+    out.push("\"")
+    let start: u64 = 0
+    for i in 0..s.len() {
+        let b: u8 = s.byte(i)
+        if b == 0x22 || b == 0x5C || b < 0x20 {
+            out.push(s[start..i])
+            if b == 0x22 {
+                out.push("\\\"")
+            } else if b == 0x5C {
+                out.push("\\\\")
+            } else if b == 0x0A {
+                out.push("\\n")
+            } else if b == 0x0D {
+                out.push("\\r")
+            } else if b == 0x09 {
+                out.push("\\t")
+            } else {
+                let hi: u64 = (b >> 4).to_u64()
+                let lo: u64 = (b & 0x0F).to_u64()
+                out.push("\\u00")
+                out.push(JSON_HEX[hi..(hi + 1)])
+                out.push(JSON_HEX[lo..(lo + 1)])
+            }
+            start = i + 1
         }
     }
-    out.push(0x22)
-    std.bytes.to_str(out.view_of()) ?? "\"\""
+    out.push(s[start..s.len()])
+    out.push("\"")
 }
 
 priv fn json_field(key: str, value: str) -> str {

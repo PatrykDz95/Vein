@@ -9,6 +9,10 @@
   instead of leaked
 - `examples/mcunet` announces its sensors to Home Assistant; the fake broker in the board tests
   shows retained messages and wills
+- Home Assistant JSON is built from `str` pieces, not bytes, so board programs no longer pull in
+  std's UTF-8 validator (55 KB of code): the MQTT example went from 109 KB to 49 KB, and its heap
+  in the sim from 583 KB to 277 KB. The board tests now fail if it grows past 64 KB, and measure
+  its C stack without tail calls (133 KB, so the runner gives PSRAM boards up to 192 KB)
 - Reading filters (`vein/filters.blood`): `MovingAverage`, `Median`, `Ema`, `Delta`, `Throttle` and
   `calibrate_linear`, on whole numbers
 - `vein.Button` (`vein/button.blood`): debounce, click, double click, long press and release, as
@@ -23,7 +27,7 @@
 - Docs: ESP32-C3/C6 and Pico 2 W are the best fit; on Xtensa and RP2040 programs need several
   times the C stack. The board tests measure it with a sim built without tail calls
 - vein-runner 0.3.0: each program runs on a C stack of its own, sized for the board (a FreeRTOS
-  task on ESP32, a stack switch on RP2040 and RP2350): 128 KB on an ESP32 with PSRAM, 40-96 KB
+  task on ESP32, a stack switch on RP2040 and RP2350): up to 192 KB on an ESP32 with PSRAM, 40-96 KB
   without, 40 KB elsewhere. The loop task keeps 12 KB instead of 48
 - wasm3 knows where that stack ends: a program that needs more stops with "out of C stack"
   instead of overwriting memory (tested in the board tests on a small stack)
