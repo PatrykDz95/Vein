@@ -1,0 +1,169 @@
+namespace vein
+
+// A push button, the way the Arduino OneButton library reads one: debounced, telling a click
+// from a double click and a long press. Poll it often (every few milliseconds), or wait on it
+// with `next`:
+//
+//   let b = vein.Button.new(4)      // a button from GPIO 4 to ground, with a pull-up
+//   match b.next(std.time.seconds(60))? {
+//       .Some(.Click) => ..., .Some(.DoubleClick) => ..., .Some(.LongPress) => ..., _ => {},
+//   }
+//
+// Wiring: a button to ground needs a pull-up resistor (10 kOhm to 3.3 V), or one to 3.3 V a
+// pull-down and `Button.active_high`; `vein.Gpio` sets no internal pulls.
+
+/// What a button did.
+@derive(Copy, Show, std.Eq)
+pub enum ButtonEvent {
+    /// Pressed and let go once, with no second press within the double-click time.
+    Click,
+    /// Pressed twice, the second press within the double-click time of letting go.
+    DoubleClick,
+    /// Held for the long-press time; comes while it is still held.
+    LongPress,
+    /// Let go after a long press.
+    LongRelease,
+}
+
+priv const BUTTON_IDLE: u8 = 0
+priv const BUTTON_DOWN: u8 = 1
+priv const BUTTON_WAITING: u8 = 2
+priv const BUTTON_LONG: u8 = 3
+priv const BUTTON_HELD_AT_START: u8 = 4
+
+/// A push button on a GPIO pin. The timings can be changed before the first poll.
+@derive(Copy)
+pub struct Button {
+    pin: u32,
+    /// Pressed reads low: a button to ground with a pull-up, the usual wiring.
+    active_low: bool,
+    /// A change must last this long to count (contact bounce is shorter).
+    debounce: std.time.Duration,
+    /// How soon after letting go a second press makes a double click.
+    double_click: std.time.Duration,
+    /// How long a press must last to be a long press.
+    long_press: std.time.Duration,
+    started: bool,
+    raw: bool,
+    raw_since: u64,
+    stable: bool,
+    state: u8,
+    since: u64,
+    clicks: u8,
+    pending: Option<ButtonEvent>,
+}
+
+/// A button that reads low when pressed, with OneButton's timings: 20 ms debounce, 400 ms for a
+/// double click, 800 ms for a long press.
+pub fn Button.new(pin: u32) -> Button {
+    Button {
+        pin,
+        active_low: true,
+        debounce: std.time.millis(20),
+        double_click: std.time.millis(400),
+        long_press: std.time.millis(800),
+        started: false,
+        raw: false,
+        raw_since: 0,
+        stable: false,
+        state: BUTTON_IDLE,
+        since: 0,
+        clicks: 0,
+        pending: .None,
+    }
+}
+
+/// A button that reads high when pressed (to 3.3 V, with a pull-down).
+pub fn Button.active_high(pin: u32) -> Button {
+    let b = Button.new(pin)
+    b.active_low = false
+    b
+}
+
+priv fn duration_ns(d: std.time.Duration) -> u64 {
+    if d.ns > 0 { d.ns.to_u64() } else { 0 }
+}
+
+/// Reads the button once and returns what it did, if anything. Call it every few milliseconds:
+/// presses shorter than the time between calls can be missed. A click is reported once the
+/// double-click time has passed without a second press.
+pub fn Button.poll(mut b: Button) -> Option<ButtonEvent> needs { Gpio, std.sys.Clock } fails { Error } {
+    if b.pending is .Some(e) {
+        b.pending = .None
+        return .Some(e)
+    }
+    let now: u64 = std.sys.Clock.now()
+    let level: bool = Gpio.get(b.pin)?
+    let pressed: bool = level != b.active_low
+    if !b.started {
+        // Where the button is at the first reading is no press: one already held is ignored
+        // until it is let go.
+        b.started = true
+        b.raw = pressed
+        b.raw_since = now
+        b.stable = pressed
+        b.since = now
+        if pressed { b.state = BUTTON_HELD_AT_START }
+        return .None
+    }
+    if pressed != b.raw {
+        b.raw = pressed
+        b.raw_since = now
+    }
+    if b.raw != b.stable && now - b.raw_since >= duration_ns(b.debounce) {
+        b.stable = b.raw
+        if b.stable {
+            if b.state == BUTTON_IDLE {
+                b.state = BUTTON_DOWN
+                b.clicks = 0
+                b.since = b.raw_since
+            } else if b.state == BUTTON_WAITING {
+                b.state = BUTTON_DOWN
+                b.since = b.raw_since
+            }
+        } else if b.state == BUTTON_DOWN {
+            b.clicks += 1
+            if b.clicks >= 2 {
+                b.state = BUTTON_IDLE
+                b.clicks = 0
+                return .Some(.DoubleClick)
+            }
+            b.state = BUTTON_WAITING
+            b.since = b.raw_since
+        } else if b.state == BUTTON_LONG {
+            b.state = BUTTON_IDLE
+            return .Some(.LongRelease)
+        } else if b.state == BUTTON_HELD_AT_START {
+            b.state = BUTTON_IDLE
+        }
+    }
+    if b.state == BUTTON_DOWN && now - b.since >= duration_ns(b.long_press) {
+        b.state = BUTTON_LONG
+        if b.clicks == 1 {
+            // A click, then a press held long: both happened.
+            b.clicks = 0
+            b.pending = .Some(.LongPress)
+            return .Some(.Click)
+        }
+        return .Some(.LongPress)
+    }
+    if b.state == BUTTON_WAITING && now - b.since >= duration_ns(b.double_click) {
+        b.state = BUTTON_IDLE
+        b.clicks = 0
+        return .Some(.Click)
+    }
+    .None
+}
+
+/// Waits up to `timeout` for the button to do something, polling every 5 ms.
+pub fn Button.next(mut b: Button, timeout: std.time.Duration) -> Option<ButtonEvent> needs { Gpio, std.sys.Clock } fails { Error } {
+    let start: u64 = std.sys.Clock.now()
+    let found: Option<ButtonEvent> = .None
+    loop {
+        found = b.poll()?
+        if found.is_some() { break }
+        if std.sys.Clock.now() - start >= duration_ns(timeout) { break }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    found
+}
