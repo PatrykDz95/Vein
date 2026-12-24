@@ -60,16 +60,20 @@ expect "$out/parking.txt" "STRIP 13: 8 LEDs 003200 003200 003200 3e2500 3e2500 3
 "$out/vein-sim" --stop-after 250 "$out/mcuparking.wasm" > "$out/parking-clear.txt"
 expect "$out/parking-clear.txt" "STRIP 13: 8 LEDs 000000 000000"
 
-# The MQTT weather program against a broker on this machine: three readings arrive.
-python3 "$here/fake_broker.py" 18883 3 > "$out/broker.txt" 2>&1 &
+# The MQTT weather program against a broker on this machine: it says it is online, announces its
+# three sensors to Home Assistant (all retained), then three readings arrive.
+python3 "$here/fake_broker.py" 18883 7 > "$out/broker.txt" 2>&1 &
 broker=$!
 for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q '^PORT ' "$out/broker.txt" && break; sleep 0.3; done
 "$out/vein-sim" --bme280 --connect-to 127.0.0.1:18883 --stop-after 40000 "$out/mcunet.wasm" > "$out/mqtt.txt" || true
 wait "$broker" || true
-expect "$out/mqtt.txt" "log: mqtt: connected to 192.168.1.10, publishing on vein/weather"
-expect "$out/broker.txt" "CONNECT vein-weather"
+expect "$out/mqtt.txt" "log: mqtt: connected to 192.168.1.10, publishing on vein/weather, announced to Home Assistant"
+expect "$out/broker.txt" "CONNECT vein-weather will vein/weather/status offline (retained)"
+expect "$out/broker.txt" "PUBLISH (retained) vein/weather/status online"
+expect "$out/broker.txt" 'PUBLISH (retained) homeassistant/sensor/vein_weather/temperature/config {"name":"Temperature","unique_id":"vein_weather_temperature","state_topic":"vein/weather","value_template":"{{ value_json.temperature }}","device_class":"temperature","unit_of_measurement":"°C"'
+expect "$out/broker.txt" "PUBLISH (retained) homeassistant/sensor/vein_weather/humidity/config"
 expect "$out/broker.txt" 'PUBLISH vein/weather {"temperature":25.08,"pressure":1006.53,"humidity":54.9}'
-expect "$out/broker.txt" "DONE 3"
+expect "$out/broker.txt" "DONE 7"
 "$out/vein-sim" --bme280 --offline --stop-after 40000 "$out/mcunet.wasm" > "$out/mqtt-offline.txt" || true
 expect "$out/mqtt-offline.txt" "log: mqtt: no Wi-Fi; set it once with: tools/mcu wifi PORT SSID PASSWORD"
 

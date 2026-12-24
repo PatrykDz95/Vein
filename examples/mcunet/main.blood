@@ -4,6 +4,8 @@ namespace mcunet
 pub const BROKER: str = "192.168.1.10"
 pub const PORT: u16 = 1883
 pub const TOPIC: str = "vein/weather"
+/// "online" or "offline" (the broker says that one if the board goes away), for Home Assistant.
+pub const STATUS: str = "vein/weather/status"
 
 /// A reading as JSON: {"temperature":22.41,"pressure":1003.12,"humidity":41.2}.
 pub fn json(r: vein.Bme280Reading) -> str {
@@ -15,11 +17,68 @@ pub fn json(r: vein.Bme280Reading) -> str {
     }
 }
 
-/// Publishes a BME280 reading to TOPIC every `every`, `count` times (0: forever).
+/// The board as Home Assistant shows it.
+pub fn device() -> vein.HaDevice {
+    vein.HaDevice { id: "vein_weather", name: "Vein weather station", model: "BME280", sw_version: "0.1.0" }
+}
+
+/// The readings in TOPIC's JSON.
+@derive(Copy)
+pub enum Reading {
+    Temperature,
+    Pressure,
+    Humidity,
+}
+
+/// A reading as a Home Assistant sensor, its value picked out of TOPIC's JSON.
+pub fn sensor(r: Reading) -> vein.HaSensor {
+    match r {
+        .Temperature => vein.HaSensor {
+            object_id: "temperature",
+            name: "Temperature",
+            device_class: "temperature",
+            unit: "°C",
+            state_topic: TOPIC,
+            value_template: "{{ value_json.temperature }}",
+            state_class: "measurement",
+        },
+        .Pressure => vein.HaSensor {
+            object_id: "pressure",
+            name: "Pressure",
+            device_class: "atmospheric_pressure",
+            unit: "hPa",
+            state_topic: TOPIC,
+            value_template: "{{ value_json.pressure }}",
+            state_class: "measurement",
+        },
+        .Humidity => vein.HaSensor {
+            object_id: "humidity",
+            name: "Humidity",
+            device_class: "humidity",
+            unit: "%",
+            state_topic: TOPIC,
+            value_template: "{{ value_json.humidity }}",
+            state_class: "measurement",
+        },
+    }
+}
+
+/// Tells Home Assistant about the sensors: temperature and pressure, and humidity when the chip
+/// measures it (a BME280 does, a BMP280 does not).
+pub fn announce(m: vein.Mqtt, humidity: bool) needs { vein.Net } fails { vein.Error } {
+    m.announce("homeassistant", device(), sensor(.Temperature), STATUS)?
+    m.announce("homeassistant", device(), sensor(.Pressure), STATUS)?
+    if humidity { m.announce("homeassistant", device(), sensor(.Humidity), STATUS)? }
+}
+
+/// Publishes a BME280 reading to TOPIC every `every`, `count` times (0: forever), after
+/// announcing the sensors to Home Assistant.
 pub fn publish(count: u64, every: std.time.Duration) -> u64 needs { vein.I2c, vein.Net, std.sys.Clock, vein.BoardHal } fails { vein.Error } {
     let dev = vein.Bme280.open(vein.BME280_ADDR)?
-    let m = vein.Mqtt.connect(BROKER, PORT, "vein-weather", 60)?
-    vein.board_log("mqtt: connected to $BROKER, publishing on $TOPIC")
+    let first = dev.read()?
+    let m = vein.Mqtt.connect_available(BROKER, PORT, "vein-weather", 60, STATUS)?
+    announce(m, first.milli_percent.is_some())?
+    vein.board_log("mqtt: connected to $BROKER, publishing on $TOPIC, announced to Home Assistant")
     let sent: u64 = 0
     while count == 0 || sent < count {
         let r = dev.read()?

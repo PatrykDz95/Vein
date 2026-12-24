@@ -1,0 +1,94 @@
+namespace vein
+
+// Home Assistant MQTT discovery: a board announces its sensors once, and Home Assistant adds
+// them by itself, no YAML. Each sensor gets a retained config message on
+// <prefix>/sensor/<device id>/<object id>/config; its readings go to its state topic as before.
+
+/// The device the sensors belong to; Home Assistant groups them under it.
+pub struct HaDevice {
+    id: str,
+    name: str,
+    model: str,
+    sw_version: str,
+}
+
+/// One sensor. `value_template` picks the value out of the state topic's payload, such as
+/// "{{ value_json.temperature }}". Empty strings leave their key out.
+pub struct HaSensor {
+    object_id: str,
+    name: str,
+    device_class: str,
+    unit: str,
+    state_topic: str,
+    value_template: str,
+    state_class: str,
+}
+
+/// Where the sensor's config goes: `<prefix>/sensor/<device id>/<object id>/config`. The prefix
+/// is "homeassistant" unless Home Assistant was set up with another.
+pub fn ha_config_topic(prefix: str, device: HaDevice, sensor: HaSensor) -> str {
+    "$prefix/sensor/${device.id}/${sensor.object_id}/config"
+}
+
+/// `s` as a JSON string, quotes included.
+pub fn json_quote(s: str) -> str {
+    let out: Vec<u8> = [0x22u8]
+    let raw: [u8] = s
+    for b in raw {
+        if b == 0x22 || b == 0x5C {
+            out.push(0x5C)
+            out.push(b)
+        } else if b == 0x0A {
+            out.push(0x5C)
+            out.push(0x6E)
+        } else if b == 0x0D {
+            out.push(0x5C)
+            out.push(0x72)
+        } else if b == 0x09 {
+            out.push(0x5C)
+            out.push(0x74)
+        } else if b < 0x20 {
+            let hex: [u8; 16] = [0x30u8, 0x31u8, 0x32u8, 0x33u8, 0x34u8, 0x35u8, 0x36u8, 0x37u8, 0x38u8, 0x39u8, 0x61u8, 0x62u8, 0x63u8, 0x64u8, 0x65u8, 0x66u8]
+            for c in [0x5Cu8, 0x75u8, 0x30u8, 0x30u8] { out.push(c) }
+            out.push(hex[(b >> 4).to_u64()])
+            out.push(hex[(b & 0x0F).to_u64()])
+        } else {
+            out.push(b)
+        }
+    }
+    out.push(0x22)
+    std.bytes.to_str(out.view_of()) ?? "\"\""
+}
+
+priv fn json_field(key: str, value: str) -> str {
+    if value.len == 0 { return "" }
+    ",${json_quote(key)}:${json_quote(value)}"
+}
+
+/// The discovery payload for `sensor`: name, unique id, topics and template, units, and the
+/// device block. `availability_topic` (empty for none) is where "online" and "offline" go.
+pub fn ha_sensor_config(sensor: HaSensor, device: HaDevice, availability_topic: str) -> str {
+    let unique: str = "${device.id}_${sensor.object_id}"
+    let head: str = "{\"name\":${json_quote(sensor.name)},\"unique_id\":${json_quote(unique)}"
+    let topics: str = "${json_field("state_topic", sensor.state_topic)}${json_field("value_template", sensor.value_template)}"
+    let kind: str = "${json_field("device_class", sensor.device_class)}${json_field("unit_of_measurement", sensor.unit)}${json_field("state_class", sensor.state_class)}"
+    let avail: str = json_field("availability_topic", availability_topic)
+    let dev: str = "{\"identifiers\":[${json_quote(device.id)}]${json_field("name", device.name)}${json_field("model", device.model)}${json_field("sw_version", device.sw_version)},\"manufacturer\":\"Vein\"}"
+    "$head$topics$kind$avail,\"device\":$dev}"
+}
+
+/// Announces `sensor` to Home Assistant: its config, retained, so Home Assistant finds it after
+/// a restart too. Call once after connecting.
+pub fn Mqtt.announce(m: Mqtt, prefix: str, device: HaDevice, sensor: HaSensor, availability_topic: str) needs { Net } fails { Error } {
+    m.publish(ha_config_topic(prefix, device, sensor), ha_sensor_config(sensor, device, availability_topic), true)?
+}
+
+/// Connects with availability, as Home Assistant expects it: the broker publishes "offline" on
+/// `availability_topic` if the board goes away, and this publishes "online" there now. Both
+/// are retained.
+pub fn Mqtt.connect_available(host: str, port: u16, client_id: str, keepalive_s: u16, availability_topic: str) -> Mqtt needs { Net, std.sys.Clock } fails { Error } {
+    let will = MqttWill { topic: availability_topic.clone(), payload: "offline", retain: true }
+    let m = Mqtt.connect_with_will(host, port, client_id, keepalive_s, will)?
+    m.publish(availability_topic, "online", true)?
+    m
+}

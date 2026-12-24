@@ -187,6 +187,29 @@ pub fn mqtt_connect_packet(client_id: str, keepalive_s: u16) -> Vec<u8> {
     mqtt_packet(0x10, body.view_of())
 }
 
+/// A last will: what the broker publishes for a client that goes away without saying goodbye,
+/// such as "offline" on a status topic, retained so that late subscribers see it too.
+pub struct MqttWill {
+    topic: str,
+    payload: str,
+    retain: bool,
+}
+
+/// The CONNECT packet with a last will (QoS 0): flags will (bit 2) and will retain (bit 5), and
+/// the will's topic and payload after the client id.
+pub fn mqtt_connect_will_packet(client_id: str, keepalive_s: u16, will: MqttWill) -> Vec<u8> {
+    let body: Vec<u8> = []
+    put_str(mut body, "MQTT")
+    body.push(4)
+    body.push(if will.retain { 0x26u8 } else { 0x06u8 })
+    body.push((keepalive_s >> 8).to_u8())
+    body.push((keepalive_s & 0xFF).to_u8())
+    put_str(mut body, client_id)
+    put_str(mut body, will.topic)
+    put_str(mut body, will.payload)
+    mqtt_packet(0x10, body.view_of())
+}
+
 pub fn mqtt_publish_packet(topic: str, payload: [u8], retain: bool) -> Vec<u8> {
     let body: Vec<u8> = []
     put_str(mut body, topic)
@@ -237,13 +260,33 @@ priv struct MqttFrame {
 /// Connects to the broker at `host`:`port` (1883 usually) as `client_id`. Fails `Protocol` with
 /// the broker's return code when it refuses.
 pub fn Mqtt.connect(host: str, port: u16, client_id: str, keepalive_s: u16) -> Mqtt needs { Net, std.sys.Clock } fails { Error } {
+    mqtt_open(host, port, mqtt_connect_packet(client_id, keepalive_s))?
+}
+
+/// Connects as `Mqtt.connect` does, with a last will the broker publishes if this client goes
+/// away without `disconnect` (power lost, Wi-Fi gone).
+pub fn Mqtt.connect_with_will(host: str, port: u16, client_id: str, keepalive_s: u16, will: MqttWill) -> Mqtt needs { Net, std.sys.Clock } fails { Error } {
+    mqtt_open(host, port, mqtt_connect_will_packet(client_id, keepalive_s, will))?
+}
+
+/// Opens the connection, sends `connect` and waits for the broker's CONNACK; closes the
+/// connection again if that fails.
+priv fn mqtt_open(host: str, port: u16, connect: Vec<u8>) -> Mqtt needs { Net, std.sys.Clock } fails { Error } {
     let conn: u32 = Net.connect(host, port, std.time.seconds(5))?
     let m: Mqtt = Mqtt { conn, next_id: 1, inbox: [] }
-    Net.send(conn, mqtt_connect_packet(client_id, keepalive_s).view_of())?
+    let done = try mqtt_handshake(mut m, connect)
+    if done is .Err(e) {
+        Net.close(conn)
+        fail e
+    }
+    m
+}
+
+priv fn mqtt_handshake(mut m: Mqtt, connect: Vec<u8>) needs { Net, std.sys.Clock } fails { Error } {
+    Net.send(m.conn, connect.view_of())?
     let .Some(ack) = mqtt_next(mut m, std.time.seconds(5))? else { fail .Disconnected }
     if (ack.kind & 0xF0) != 0x20 || ack.body.len() < 2 { fail .Protocol { byte: ack.kind } }
     if ack.body[1] != 0 { fail .Protocol { byte: ack.body[1] } }
-    m
 }
 
 /// Publishes `payload` on `topic` at QoS 0.
