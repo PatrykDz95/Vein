@@ -211,6 +211,56 @@ pub service I2cBench  // Test-only control over `I2cSim`: plug in devices and lo
     fn writes_to(addr: u8) -> std.Vec<std.Vec<u8>>
 ```
 
+## i2c_drivers
+
+```blood
+pub const ADS1115_ADDR: u8
+pub const AHT20_ADDR: u8
+pub const INA219_ADDR: u8
+pub const INA219_DEFAULT_CONFIG: u16  // 32 V bus range, ±320 mV shunt range, 12-bit samples, shunt and bus measured continuously: the power-on value.
+pub const SHT31_ADDR: u8
+pub fn ads1115_config(input: AdsInput, range: AdsRange, rate: AdsRate) -> u16  // The config register that starts one conversion: OS set, single-shot mode, comparator off.
+pub fn ads1115_full_scale_uv(range: AdsRange) -> i64  // Half the full-scale range in microvolts: what a reading of 32768 counts would be.
+pub fn ads1115_microvolts(raw: i16, range: AdsRange) -> i64  // Counts to microvolts, rounded: one count is 62.5 µV at ±2.048 V, 7.8125 µV at ±0.256 V.
+pub fn ads1115_read(addr: u8, input: AdsInput, range: AdsRange, rate: AdsRate) -> i16 needs { I2c, std.sys.Clock } fails { Error }  // One conversion: starts it, waits the conversion time (plus the rate's 10% tolerance), polls the OS bit every millisecond up to 20 times, and returns the signed result.
+pub fn ads1115_read_uv(addr: u8, input: AdsInput, range: AdsRange, rate: AdsRate) -> i64 needs { I2c, std.sys.Clock } fails { Error }  // `ads1115_read` in microvolts.
+pub fn aht20_decode(b: [u8]) -> ClimateReading fails { Error }  // Decodes status, five data bytes and, when there, the CRC: 20 bits of humidity, then 20 of temperature.
+pub fn aht20_open(addr: u8) needs { I2c, std.sys.Clock } fails { Error }  // Checks that the AHT20 at `addr` is calibrated (status bit 3), and calibrates it (0xBE 0x08 0x00) if not.
+pub fn aht20_read(addr: u8) -> ClimateReading needs { I2c, std.sys.Clock } fails { Error }  // One measurement (0xAC 0x33 0x00, then 80 ms).
+pub fn crc8_sensirion(bytes: [u8]) -> u8  // The CRC Sensirion and Aosong sensors (SHT3x, AHT20) put after their data: CRC-8, polynomial 0x31, start 0xFF.
+pub fn ina219_calibration(shunt_milliohms: u32, current_lsb_ua: u32) -> u16 fails { Error }  // The calibration register: 0.04096 / (current LSB × shunt), with the LSB in µA and the shunt in mΩ.
+pub fn ina219_current_lsb(max_current_ma: u32) -> u32  // The smallest current step that still covers `max_current_ma`: max / 2^15, rounded up.
+pub fn sht31_decode(b: [u8]) -> ClimateReading fails { Error }  // Decodes a measurement: temperature word, its CRC, humidity word, its CRC.
+pub fn sht31_read(addr: u8) -> ClimateReading needs { I2c, std.sys.Clock } fails { Error }  // One measurement from the SHT31 at `addr` (0x44, or 0x45 with ADDR high): high repeatability, clock stretching off (command 0x2400), read after the 15 ms it takes.
+pub fn sht31_reset(addr: u8) needs { I2c, std.sys.Clock } fails { Error }  // Soft reset (command 0x30A2); the sensor is ready again within 2 ms.
+pub enum AdsInput  // What the ADS1115 measures: a difference between two inputs, or one input against ground.
+pub enum AdsRange  // Full-scale range of the programmable gain amplifier: ±6.144 V down to ±0.256 V.
+pub enum AdsRate  // Samples per second.
+pub struct ClimateReading  // Temperature in hundredths of a degree Celsius and relative humidity in hundredths of a percent.
+pub struct Ina219  // An INA219 set up for its shunt resistor.
+pub fn Ina219.open(addr: u8, shunt_milliohms: u32, max_current_ma: u32) -> Ina219 needs { I2c } fails { Error }  // Sets up the INA219 at `addr` for a shunt of `shunt_milliohms` (100 on most breakout boards) and currents up to `max_current_ma`.
+pub fn Ina219.open_with_lsb(addr: u8, shunt_milliohms: u32, current_lsb_ua: u32) -> Ina219 needs { I2c } fails { Error }  // As `open`, with the current step chosen directly, such as a round 100 µA.
+pub fn Ina219.read(d: Ina219) -> PowerReading needs { I2c } fails { Error }  // Bus voltage, shunt voltage, current and power.
+pub struct PowerReading  // One INA219 reading.
+```
+
+## i2c_sims
+
+```blood
+pub service CmdBench  // Test-only control over `I2cCmdSim`.
+    fn attach(addr: u8)
+    fn reply(addr: u8, bytes: [u8])
+    fn writes_to(addr: u8) -> std.Vec<std.Vec<u8>>
+pub layer I2cCmdSim(): I2c, CmdBench  // Command devices, in memory.
+pub layer I2cWordSim(): I2c, WordBench  // Devices with 16-bit registers, in memory.
+pub service WordBench  // Test-only control over `I2cWordSim`.
+    fn attach(addr: u8)
+    fn set(addr: u8, reg: u8, value: u16)
+    fn get(addr: u8, reg: u8) -> u16
+    fn queue(addr: u8, reg: u8, values: [u16])
+    fn writes_to(addr: u8) -> std.Vec<std.Vec<u8>>
+```
+
 ## lib
 
 ```blood
@@ -318,6 +368,22 @@ pub service PwmProbe  // Test-only view of `PwmSim`.
     fn state(channel: u32) -> std.Option<PwmState>
 pub struct PwmState  // What a channel of `PwmSim` is doing.
 pub struct Servo  // A hobby servo's pulse range: 50 Hz, with the pulse widths for 0 and 180 degrees.
+```
+
+## registers
+
+```blood
+pub fn read_field(addr: u8, f: RegField) -> u8 needs { I2c } fails { Error }  // The field's value, shifted down.
+pub fn read_i16_be(addr: u8, reg: u8) -> i16 needs { I2c } fails { Error }  // `read_u16_be` as a two's-complement number.
+pub fn read_i16_le(addr: u8, reg: u8) -> i16 needs { I2c } fails { Error }  // `read_u16_le` as a two's-complement number.
+pub fn read_u16_be(addr: u8, reg: u8) -> u16 needs { I2c } fails { Error }  // A 16-bit register sent high byte first, as most sensors do (INA219, ADS1115, SHT31 data).
+pub fn read_u16_le(addr: u8, reg: u8) -> u16 needs { I2c } fails { Error }  // A 16-bit register sent low byte first (BME280 calibration words, for one).
+pub fn u16_be_at(b: [u8], i: u64) -> u16  // Big-endian u16 at `i` of `b`, for decoding a block read in one go.
+pub fn write_field(addr: u8, f: RegField, value: u8) needs { I2c } fails { Error }  // Sets the field to `value` and keeps the register's other bits (read, change, write).
+pub fn write_u16_be(addr: u8, reg: u8, value: u16) needs { I2c } fails { Error }  // Writes a 16-bit register, high byte first, in one transaction.
+pub fn write_u16_le(addr: u8, reg: u8, value: u16) needs { I2c } fails { Error }  // Writes a 16-bit register, low byte first, in one transaction.
+pub struct RegField  // Bits `shift` to `shift + width - 1` of the 8-bit register `reg`.
+pub fn RegField.mask(f: RegField) -> u8  // The field's bits in place, such as 0b0001_1000 for shift 3, width 2.
 ```
 
 ## serial

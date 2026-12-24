@@ -97,6 +97,11 @@ provide { std.sys.Host, vein.I2cSys, vein.LinuxI2c("/dev/i2c-1") } {
 - **MCP3008** 8-channel 10-bit ADC over SPI: `vein.mcp3008_read(channel)?`.
 - **MPU6050** accelerometer and gyroscope: `vein.mpu6050_read(0x68)?`.
 - **BH1750** light sensor: `vein.bh1750_lux(0x23)?`.
+- **SHT31** and **AHT20** temperature and humidity: `vein.sht31_read(0x44)?`, `vein.aht20_read(0x38)?`
+  (CRC-checked, hundredths of a °C and %).
+- **INA219** current and power: `vein.Ina219.open(0x40, shunt_mohm, max_ma)?.read()?` gives mV, µV,
+  mA and mW.
+- **ADS1115** 16-bit ADC: `vein.ads1115_read_uv(0x48, .Single0, .Fs2048mv, .Sps128)?`.
 - **PCA9685** 16-channel PWM: `vein.pca9685_set`, or `provide { vein.Pca9685Pwm(0x40) }` to drive
   16 servos or LEDs through the ordinary `vein.Pwm` service, from a Pi too.
 
@@ -121,6 +126,9 @@ And for the network, over `vein.Net`: an **MQTT 3.1.1** client (`vein.Mqtt.conne
 **Home Assistant** finds Vein sensors by itself: `m.announce(...)` publishes MQTT discovery
 configs, and `vein.Mqtt.connect_available` keeps the device's online/offline state. Plain TCP only:
 no TLS yet, so keep them on your own network (a local broker such as Mosquitto or Home Assistant's).
+
+Writing a driver of your own: `vein.RegField` describes a field of bits in a register
+(`read_field`, `write_field`), with 16-bit big- and little-endian helpers.
 
 Every public function, type and service, with its signature: [docs/api.md](docs/api.md).
 
