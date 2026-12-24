@@ -23,6 +23,8 @@ jobs:
       - run: blood check
       - run: blood test
       - run: blood lint
+      - name: docs/api.md matches the source
+        run: sh tools/api-doc.sh --check
 
   board:
     runs-on: ubuntu-24.04

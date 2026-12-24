@@ -122,6 +122,8 @@ And for the network, over `vein.Net`: an **MQTT 3.1.1** client (`vein.Mqtt.conne
 configs, and `vein.Mqtt.connect_available` keeps the device's online/offline state. Plain TCP only:
 no TLS yet, so keep them on your own network (a local broker such as Mosquitto or Home Assistant's).
 
+Every public function, type and service, with its signature: [docs/api.md](docs/api.md).
+
 Also: a Firmata protocol parser and encoder (`vein.Parser`, `vein.encode`). SPI and I2C transfers
 on Linux go through two small header-free C shims, because their kernel structs hold buffer
 addresses.
