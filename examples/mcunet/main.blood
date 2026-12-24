@@ -1,0 +1,65 @@
+namespace mcunet
+
+/// Your MQTT broker: Mosquitto, Home Assistant's add-on, Node-RED... Put its address here.
+pub const BROKER: str = "192.168.1.10"
+pub const PORT: u16 = 1883
+pub const TOPIC: str = "vein/weather"
+
+/// A reading as JSON: {"temperature":22.41,"pressure":1003.12,"humidity":41.2}.
+pub fn json(r: vein.Bme280Reading) -> str {
+    let t: str = vein.fixed(r.centi_celsius, 100, 2)
+    let p: str = vein.fixed(r.pascals, 100, 2)
+    match r.milli_percent {
+        .Some(h) => "{\"temperature\":$t,\"pressure\":$p,\"humidity\":${vein.fixed(h, 1000, 1)}}",
+        .None => "{\"temperature\":$t,\"pressure\":$p}",
+    }
+}
+
+/// Publishes a BME280 reading to TOPIC every `every`, `count` times (0: forever).
+pub fn publish(count: u64, every: std.time.Duration) -> u64 needs { vein.I2c, vein.Net, std.sys.Clock, vein.BoardHal } fails { vein.Error } {
+    let dev = vein.Bme280.open(vein.BME280_ADDR)?
+    let m = vein.Mqtt.connect(BROKER, PORT, "vein-weather", 60)?
+    vein.board_log("mqtt: connected to $BROKER, publishing on $TOPIC")
+    let sent: u64 = 0
+    while count == 0 || sent < count {
+        let r = dev.read()?
+        let text: str = json(r)
+        m.publish(TOPIC, text, false)?
+        vein.board_log("mqtt: $text")
+        sent += 1
+        std.sys.Clock.sleep(every)
+        m.ping()?
+    }
+    m.disconnect()?
+    sent
+}
+
+/// Waits up to `limit` for the board to join its Wi-Fi.
+pub fn wait_online(limit: std.time.Duration) -> bool needs { vein.BoardHal, std.sys.Clock } {
+    let start: u64 = std.sys.Clock.now()
+    while !vein.board_online() {
+        if std.sys.Clock.now() - start >= limit.ns.to_u64() { return false }
+        std.sys.Clock.sleep(std.time.millis(250))
+    }
+    true
+}
+
+/// The firmware calls this after loading the program.
+@export("vein_main")
+pub fn vein_main() -> i32 {
+    provide { std.Unsafe, vein.BoardSys, vein.BoardImports, vein.BoardClock, vein.Board } {
+        if !wait_online(std.time.seconds(30)) {
+            vein.board_log("mqtt: no Wi-Fi; set it once with: tools/mcu wifi PORT SSID PASSWORD")
+            return 1
+        }
+        try {
+            let _ = publish(0, std.time.seconds(10))?
+            0i32
+        } catch {
+            e => {
+                vein.board_log("mqtt: $e")
+                1i32
+            },
+        }
+    }
+}

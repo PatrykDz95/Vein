@@ -5,9 +5,11 @@
 #   tools/mcu run DIR PORT              build, upload, then show what the board prints (Ctrl+C ends)
 #   tools/mcu watch DIR PORT            the same, and again every time a .blood file in DIR is saved
 #   tools/mcu sim DIR [-- OPTIONS]      build and run on the simulated board (vein-sim), no hardware
+#   tools/mcu wifi PORT SSID PASSWORD   give the board your Wi-Fi, over USB, once
 #
 # DIR is a package directory such as examples/mculamp. PORT is the board's serial port, such as
-# /dev/ttyUSB0. Set VEIN_BAUD for another speed than 115200. Linux only, like the serial code.
+# /dev/ttyUSB0, or tcp:HOST once it is on Wi-Fi (tcp:vein-a1b2c3.local, port 4242). Set
+# VEIN_BAUD for another speed than 115200. Linux only, like the serial code.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -15,7 +17,7 @@ root=$(cd "$here/.." && pwd)
 bin="$here/.bin"
 
 usage() {
-    sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//' >&2
+    sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//' >&2
     exit 2
 }
 
@@ -39,11 +41,10 @@ build_root() {
     echo "$1"
 }
 
-# The uploader, built once into tools/.bin and rebuilt when its source changes.
+# The uploader, built once into tools/.bin and rebuilt when its source or Vein's changes.
 uploader() {
     exe="$bin/vein-upload"
-    src="$here/upload/main.blood"
-    if [ ! -x "$exe" ] || [ "$src" -nt "$exe" ]; then
+    if [ ! -x "$exe" ] || [ -n "$(find "$here/upload" "$root/vein" -name '*.blood' -newer "$exe" | head -n 1)" ]; then
         mkdir -p "$bin"
         echo "mcu: building the uploader" >&2
         (cd "$root" && blood build upload.main -o "$exe" > /dev/null)
@@ -63,6 +64,10 @@ build() {
 
 [ $# -ge 2 ] || usage
 cmd=$1
+if [ "$cmd" = wifi ]; then
+    [ $# -eq 4 ] || usage
+    exec "$(uploader)" "$2" --wifi "$3" "$4" --baud "${VEIN_BAUD:-115200}" --watch "${VEIN_WATCH_SECONDS:-20}"
+fi
 dir=$(cd "$2" && pwd)
 [ -f "$dir/package.blood" ] || { echo "mcu: $2 has no package.blood" >&2; exit 2; }
 wasm="$dir/.vein/$(package_name "$dir").wasm"

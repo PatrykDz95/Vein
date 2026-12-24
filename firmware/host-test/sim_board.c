@@ -8,6 +8,10 @@
 
 #include <unistd.h>
 #include <poll.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/socket.h>
 
 #include "sim_board.h"
 #include "vein_board.h"
@@ -30,7 +34,18 @@ static uint64_t stop_at_us = UINT64_MAX;
 static int pty_fd = -1;
 static int realtime = 0;
 static vp_magic pty_magic;
-static int upload_waiting;
+static int upload_waiting;  // VP_UPLOAD or VP_WIFI
+static int64_t pulse_us[PINS];
+static int dht_on;
+static int ds_pin = -1;
+static int ds_centi = 2500;
+static int ds_state;
+static int ds_cursor;
+static uint8_t ds_pad[9];
+static char connect_to[128];
+static int offline;
+#define TCP_MAX 4
+static int tcp_fds[TCP_MAX] = {-1, -1, -1, -1};
 static int bme280_on, ssd1306_on;
 static uint8_t bme[256];
 static uint8_t bme_ptr;
@@ -54,6 +69,41 @@ void sim_schedule(uint32_t pin, int level, uint64_t at_us) {
 }
 
 void sim_stop_at(uint64_t at_us) { stop_at_us = at_us; }
+
+void sim_set_pulse(uint32_t pin, int64_t us) {
+    static int init;
+    if (!init) {
+        for (int i = 0; i < PINS; i++) pulse_us[i] = -1;
+        init = 1;
+    }
+    if (pin < PINS && us >= 0) pulse_us[pin] = us;
+}
+void sim_enable_dht(void) { dht_on = 1; }
+void sim_connect_to(const char* host_port) { snprintf(connect_to, sizeof connect_to, "%s", host_port); }
+void sim_offline(void) { offline = 1; }
+
+static uint8_t crc8(const uint8_t* p, int n) {
+    uint8_t crc = 0;
+    for (int i = 0; i < n; i++) {
+        uint8_t x = p[i];
+        for (int b = 0; b < 8; b++) {
+            uint8_t mix = (crc ^ x) & 1;
+            crc >>= 1;
+            if (mix) crc ^= 0x8C;
+            x >>= 1;
+        }
+    }
+    return crc;
+}
+
+void sim_enable_ds18b20(int pin, int centi) {
+    ds_pin = pin;
+    ds_centi = centi;
+    int16_t raw = (int16_t)(centi * 16 / 100);
+    uint8_t pad[9] = {(uint8_t)(raw & 0xFF), (uint8_t)((uint16_t)raw >> 8), 0x4B, 0x46, 0x7F, 0xFF, 0x0C, 0x10, 0};
+    pad[8] = crc8(pad, 8);
+    memcpy(ds_pad, pad, 9);
+}
 void sim_use_pty(int fd) { pty_fd = fd; }
 void sim_realtime(int on) { realtime = on; }
 int sim_upload_waiting(void) { return upload_waiting; }
@@ -168,7 +218,127 @@ int vb_poll(void) {
         struct pollfd p = {pty_fd, POLLIN, 0};
         uint8_t b;
         if (poll(&p, 1, 0) <= 0 || read(pty_fd, &b, 1) != 1) break;
-        if (vp_magic_feed(&pty_magic, b)) upload_waiting = 1;
+        upload_waiting = vp_magic_feed(&pty_magic, b);
     }
     return upload_waiting || now_us >= stop_at_us;
 }
+
+int64_t vb_pulse_in(uint32_t pin, uint32_t level, uint32_t timeout_us) {
+    (void)level;
+    if (pin >= PINS) return -1;
+    sim_set_pulse(PINS, -1);  // makes sure the table is set up
+    int64_t us = pulse_us[pin];
+    now_us += us < 0 ? timeout_us : (uint64_t)us;
+    return us < 0 ? -1 : us;
+}
+
+int32_t vb_dht(uint32_t pin, uint32_t model, uint8_t* frame) {
+    (void)pin;
+    (void)model;
+    now_us += 25000;
+    if (!dht_on) return -1;
+    const uint8_t f[5] = {0x02, 0x29, 0x00, 0xE1, 0x0C};  // 55.3 %, 22.5 C
+    memcpy(frame, f, 5);
+    return 0;
+}
+
+int32_t vb_ws2812(uint32_t pin, const uint8_t* grb, uint32_t len) {
+    stamp();
+    printf("STRIP %u: %u LEDs", pin, len / 3);
+    for (uint32_t i = 0; i + 2 < len && i < 8 * 3; i += 3) printf(" %02x%02x%02x", grb[i + 1], grb[i], grb[i + 2]);
+    printf("\n");
+    return 0;
+}
+
+int32_t vb_ow_reset(uint32_t pin) {
+    now_us += 960;
+    if ((int)pin != ds_pin) return 0;
+    ds_state = 1;
+    return 1;
+}
+
+int32_t vb_ow_write(uint32_t pin, const uint8_t* bytes, uint32_t len, uint32_t power) {
+    (void)power;
+    if ((int)pin != ds_pin) return 0;
+    for (uint32_t i = 0; i < len; i++) {
+        if (ds_state == 1) ds_state = bytes[i] == 0xCC ? 2 : 0;
+        else if (ds_state == 2) {
+            ds_state = bytes[i] == 0xBE ? 3 : 0;
+            ds_cursor = 0;
+        }
+    }
+    return 0;
+}
+
+int32_t vb_ow_read(uint32_t pin, uint8_t* bytes, uint32_t len) {
+    for (uint32_t i = 0; i < len; i++) {
+        bytes[i] = ((int)pin == ds_pin && ds_state == 3 && ds_cursor < 9) ? ds_pad[ds_cursor++] : 0xFF;
+    }
+    return 0;
+}
+
+// Real sockets: a program on the simulated board can talk to servers on this machine.
+int32_t vb_tcp_connect(const char* host, uint32_t host_len, uint32_t port, uint32_t timeout_ms) {
+    (void)timeout_ms;
+    if (offline) return -2;
+    char name[256], service[16];
+    if (connect_to[0]) {
+        snprintf(name, sizeof name, "%s", connect_to);
+        char* colon = strrchr(name, ':');
+        if (!colon) return -3;
+        *colon = 0;
+        snprintf(service, sizeof service, "%s", colon + 1);
+    } else {
+        if (host_len >= sizeof name) return -3;
+        memcpy(name, host, host_len);
+        name[host_len] = 0;
+        snprintf(service, sizeof service, "%u", port);
+    }
+    struct addrinfo hints = {0}, *res = NULL;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(name, service, &hints, &res) != 0 || !res) return -3;
+    int fd = socket(res->ai_family, SOCK_STREAM, 0);
+    int ok = fd >= 0 && connect(fd, res->ai_addr, res->ai_addrlen) == 0;
+    freeaddrinfo(res);
+    if (!ok) {
+        if (fd >= 0) close(fd);
+        return -111;
+    }
+    for (int i = 0; i < TCP_MAX; i++) {
+        if (tcp_fds[i] < 0) {
+            tcp_fds[i] = fd;
+            return i;
+        }
+    }
+    close(fd);
+    return -24;
+}
+
+int32_t vb_tcp_send(uint32_t conn, const uint8_t* bytes, uint32_t len) {
+    if (conn >= TCP_MAX || tcp_fds[conn] < 0) return -4;
+    while (len > 0) {
+        ssize_t n = send(tcp_fds[conn], bytes, len, MSG_NOSIGNAL);
+        if (n <= 0) return -4;
+        bytes += n;
+        len -= (uint32_t)n;
+    }
+    return 0;
+}
+
+int32_t vb_tcp_recv(uint32_t conn, uint8_t* into, uint32_t cap, uint32_t timeout_ms) {
+    if (conn >= TCP_MAX || tcp_fds[conn] < 0) return -4;
+    struct pollfd p = {tcp_fds[conn], POLLIN, 0};
+    int ready = poll(&p, 1, (int)timeout_ms);
+    now_us += ready > 0 ? 0 : (uint64_t)timeout_ms * 1000;
+    if (ready <= 0) return 0;
+    ssize_t n = recv(tcp_fds[conn], into, cap, 0);
+    return n > 0 ? (int32_t)n : -4;
+}
+
+void vb_tcp_close(uint32_t conn) {
+    if (conn >= TCP_MAX || tcp_fds[conn] < 0) return;
+    close(tcp_fds[conn]);
+    tcp_fds[conn] = -1;
+}
+
+int32_t vb_net_status(void) { return offline ? 0 : 1; }

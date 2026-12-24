@@ -7,7 +7,7 @@
 #ifndef VEIN_ABI_H
 #define VEIN_ABI_H
 
-#define VEIN_ABI_VERSION 1
+#define VEIN_ABI_VERSION 2
 
 #define VEIN_IMPORTS(X)                                       \
     X(vein_board_pin_mode,      "i(ii)",      h_pin_mode)      \
@@ -22,6 +22,25 @@
     X(vein_board_micros,        "I()",        h_micros)        \
     X(vein_board_sleep_us,      "v(I)",       h_sleep_us)      \
     X(vein_board_log,           "v(*i)",      h_log)           \
-    X(vein_board_led_pin,       "i()",        h_led_pin)
+    X(vein_board_led_pin,       "i()",        h_led_pin)       \
+    X(vein_board_pulse_in,      "I(iii)",     h_pulse_in)      \
+    X(vein_board_dht,           "i(ii*i)",    h_dht)           \
+    X(vein_board_ws2812,        "i(i*i)",     h_ws2812)        \
+    X(vein_board_ow_reset,      "i(i)",       h_ow_reset)      \
+    X(vein_board_ow_write,      "i(i*ii)",    h_ow_write)      \
+    X(vein_board_ow_read,       "i(i*i)",     h_ow_read)       \
+    X(vein_board_tcp_connect,   "i(*iii)",    h_tcp_connect)   \
+    X(vein_board_tcp_send,      "i(i*i)",     h_tcp_send)      \
+    X(vein_board_tcp_recv,      "i(i*ii)",    h_tcp_recv)      \
+    X(vein_board_tcp_close,     "v(i)",       h_tcp_close)     \
+    X(vein_board_net_status,    "i()",        h_net_status)
+
+// Negative results the program understands (Vein's Error): -1 nothing came, -2 no network,
+// -3 unknown host, -4 connection closed, -38 not supported on this board.
+#define VEIN_NONE -1
+#define VEIN_NO_NETWORK -2
+#define VEIN_UNKNOWN_HOST -3
+#define VEIN_CLOSED -4
+#define VEIN_UNSUPPORTED -38
 
 #endif

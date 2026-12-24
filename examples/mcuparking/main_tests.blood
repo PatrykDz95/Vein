@@ -1,0 +1,25 @@
+namespace mcuparking
+
+test "more LEDs light as the obstacle comes closer" {
+    assert lit(1500, 8) == 0
+    assert lit(1000, 8) == 0
+    assert lit(550, 8) == 4
+    assert lit(100, 8) == 8
+    assert lit(20, 8) == 8
+}
+
+test "green, then yellow, then red" {
+    assert colour(0, 8)[1] == 160
+    assert colour(3, 8)[0] == 200
+    assert colour(7, 8)[0] == 220
+}
+
+test "20 cm away lights seven of eight LEDs" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        vein.BoardBench.set_pulse(ECHO, 1166)
+        let strip = vein.Strip.new(STRIP, LEDS)
+        assert step(mut strip)? == .Some(199)
+        let g = vein.BoardBench.strip_of(STRIP)
+        assert g.len() == 24 && g[6 * 3 + 1] == 220 && g[7 * 3 + 1] == 0
+    }
+}

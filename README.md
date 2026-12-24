@@ -44,12 +44,15 @@ only moves when the code sleeps.
 
 Blood does not compile for microcontrollers, but it compiles to WebAssembly. **vein-runner** is a
 small Arduino firmware that runs it with [wasm3](https://github.com/wasm3/wasm3): flash it once,
-then send new Blood programs over USB in a couple of seconds, without reflashing.
+then send new Blood programs over USB or Wi-Fi in a couple of seconds, without reflashing.
 
 ```sh
 tools/mcu run examples/mcuweather /dev/ttyUSB0      # build, upload, show what the board prints
 tools/mcu watch examples/mcuweather /dev/ttyUSB0    # and again on every save
 tools/mcu sim examples/mculamp -- --at 1500:17=1    # no board yet: a simulated one
+
+tools/mcu wifi /dev/ttyUSB0 MyWifi password         # once: the board joins your Wi-Fi
+tools/mcu run examples/mcunet tcp:vein-a1b2c3.local # from then on, no cable (name in its log)
 ```
 
 On the simulated board in CI, with the BMP280 datasheet's example sensor values:
@@ -72,7 +75,9 @@ programs. Boards, memory figures, the program template and the design choices be
 | `vein.I2c`: `write`, `read`, `write_read`, plus `read_reg`, `write_reg`, `read_regs`, `scan` | `vein.LinuxI2c("/dev/i2c-1")` | `vein.Board` | `vein.Firmata` | `vein.I2cSim`, `vein.BoardSim` |
 | `vein.Spi`: `transfer` (full duplex) | `vein.LinuxSpi("/dev/spidev0.0", hz, mode)` | `vein.BoardSpi(cs, hz, mode)` | not yet | `vein.SpiSim`, `vein.BoardSim` |
 | `vein.Adc`: `sample`, `bits` | (use an MCP3008) | `vein.Board` | not yet | `vein.BoardSim` |
-| `vein.Wire`: the byte stream to a board | `vein.Serial(path, baud)` (termios2, any baud) | | | `vein.FakeBoard` |
+| `vein.Pulse`, `vein.Dht`, `vein.LedStrip`, `vein.OneWire`: devices with microsecond timing | (Linux can't time them) | `vein.Board` | | `vein.BoardSim` |
+| `vein.Net`: TCP `connect`, `send`, `receive`, `close` | `vein.HostNet` (any computer) | `vein.Board` (Wi-Fi) | | `vein.BoardSim` |
+| `vein.Wire`: the byte stream to a board | `vein.Serial(path, baud)` (termios2, any baud), `vein.Tcp(host, port)` | | | `vein.FakeBoard` |
 
 An I2C register read is one transaction with a repeated start, as sensors expect:
 
@@ -89,6 +94,22 @@ provide { std.sys.Host, vein.I2cSys, vein.LinuxI2c("/dev/i2c-1") } {
 - **SSD1306** 128x64 OLED over I2C: pixels, text with Vein's own 5x7 font (digits and the symbols
   a readout needs), `show_reading` for a BME280 reading.
 - **MCP3008** 8-channel 10-bit ADC over SPI: `vein.mcp3008_read(channel)?`.
+- **MPU6050** accelerometer and gyroscope: `vein.mpu6050_read(0x68)?`.
+- **BH1750** light sensor: `vein.bh1750_lux(0x23)?`.
+- **PCA9685** 16-channel PWM: `vein.pca9685_set`, or `provide { vein.Pca9685Pwm(0x40) }` to drive
+  16 servos or LEDs through the ordinary `vein.Pwm` service, from a Pi too.
+
+On a microcontroller, with the firmware doing the microsecond-timed part:
+
+- **HC-SR04** ultrasonic distance: `vein.hcsr04_mm(trig, echo)?`.
+- **DHT11 / DHT22** temperature and humidity: `vein.dht_read(pin, .Dht22)?`.
+- **DS18B20** waterproof thermometer on 1-Wire: `vein.ds18b20_read(pin)?` (hundredths of a °C).
+- **WS2812 / NeoPixel** strips: `vein.Strip.new(pin, 30)`, `set`, `fill`, `brightness`, `show`
+  (ESP32, through its RMT peripheral).
+
+And for the network, over `vein.Net`: an **MQTT 3.1.1** client (`vein.Mqtt.connect`, `publish`,
+`subscribe`, `poll`; QoS 0) and **HTTP/1.0** `vein.http_get` and `vein.http_post`. Plain TCP only:
+no TLS yet, so keep them on your own network (a local broker such as Mosquitto or Home Assistant's).
 
 Also: a Firmata protocol parser and encoder (`vein.Parser`, `vein.encode`). SPI and I2C transfers
 on Linux go through two small header-free C shims, because their kernel structs hold buffer
@@ -112,7 +133,7 @@ Then `blood pkg lock`.
 ## Examples
 
 ```sh
-blood test                    # 79 tests, no hardware needed
+blood test                    # 114 tests, no hardware needed
 firmware/host-test/run-tests.sh   # the board programs on wasm3 and a simulated board
 
 blood run blink.main          # Pi: blink an LED on GPIO 18
@@ -122,6 +143,8 @@ blood run weather.main -- pi oled             # and show it on an SSD1306
 blood run lamp.main -- esp32 /dev/ttyUSB0     # the lamp on an ESP32 driven over USB
 
 tools/mcu run examples/mculamp /dev/ttyUSB0      # the lamp on the ESP32 itself
+tools/mcu run examples/mcuparking /dev/ttyUSB0   # HC-SR04 parking sensor with a WS2812 bar
+tools/mcu run examples/mcunet /dev/ttyUSB0       # BME280 readings to an MQTT broker over Wi-Fi
 ```
 
 ## Raspberry Pi
@@ -157,7 +180,10 @@ only on reads.
 - [ ] First run on real hardware: ESP32 with vein-runner, Raspberry Pi 5
 - [x] I2C and SPI services, BME280, SSD1306 and MCP3008 drivers
 - [x] Blood programs running on the microcontroller itself (vein-runner, wasm3)
-- [ ] Uploads over Wi-Fi to an ESP32
+- [x] Uploads over Wi-Fi to an ESP32 (and a Pico W)
+- [x] HC-SR04, DHT, DS18B20, WS2812, MPU6050, BH1750, PCA9685; MQTT and HTTP clients
+- [ ] TLS for MQTT and HTTP
+- [ ] VL53L0X distance sensor (its setup is undocumented ST code; wants a board to test on)
 - [ ] A faster runner for the ESP32 (WAMR with ahead-of-time compilation)
 - [ ] Release builds translated to C (wasm2c): native speed, flashed like any firmware
 - [ ] SPI and ADC over Firmata

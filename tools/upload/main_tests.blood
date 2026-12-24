@@ -10,3 +10,18 @@ test "the header carries the size and CRC little-endian" {
     assert h[5] == 9 && h[6] == 0
     assert h[9] == 0x26 && h[10] == 0x39 && h[11] == 0xF4 && h[12] == 0xCB
 }
+
+test "Wi-Fi settings: VEIW, then each field after its length" {
+    let p = wifi_packet("home", "secret")
+    assert p.len() == 4 + 1 + 4 + 1 + 6
+    assert p[3] == 0x57 && p[4] == 4 && p[9] == 6
+}
+
+test "network targets: tcp:HOST and tcp:HOST:PORT" {
+    let a = tcp_target("tcp:vein-a1b2c3.local")
+    assert a is .Some(t) && t.host == "vein-a1b2c3.local" && t.port == 4242
+    let b = tcp_target("tcp:192.168.1.50:5000")
+    assert b is .Some(t) && t.host == "192.168.1.50" && t.port == 5000
+    assert tcp_target("/dev/ttyUSB0").is_none()
+    assert tcp_target("tcp:host:99999").is_none()
+}

@@ -7,6 +7,24 @@
 - vein-sim on a pseudo-terminal behaves like vein-runner: real time, log on the port, new uploads
   while a program runs
 - The uploader no longer drops the board's first lines after an upload
+- Wi-Fi on ESP32, Pico W and Pico 2 W: `tools/mcu wifi PORT SSID PASSWORD` once, then uploads and
+  `watch` over the network (`tcp:vein-xxxxxx.local`, port 4242), with the board's log
+- `vein.Net` (TCP) with `vein.HostNet` on computers and `vein.Board` on the board; `vein.Tcp` is
+  a `vein.Wire` over TCP
+- MQTT 3.1.1 client (`vein.Mqtt`: connect, publish, subscribe, poll, ping, QoS 0) and HTTP/1.0
+  (`vein.http_get`, `vein.http_post`); no TLS yet
+- Devices with microsecond timing, timed by the firmware: `vein.Pulse` and HC-SR04
+  (`vein.hcsr04_mm`), DHT11/DHT22 (`vein.dht_read`), DS18B20 on 1-Wire (`vein.ds18b20_read`),
+  WS2812 strips (`vein.Strip`, ESP32)
+- Drivers: MPU6050, BH1750, PCA9685 (also as `vein.Pca9685Pwm`, a `vein.Pwm` with 16 channels)
+- New errors `NoNetwork`, `UnknownHost`, `Unsupported`
+- vein-runner 0.2.0, ABI 2. A program that needs a function the runner lacks is refused when it
+  loads, with the function's name, instead of trapping when it first calls it
+- vein-runner includes wasm3 by its folder, as an Arduino build of the sketch needs
+- vein-sim: `--pulse`, `--dht`, `--ds18b20`, LED strips, real TCP connections (`--connect-to`,
+  `--offline`), uploads over TCP (`--tcp PORT`), Wi-Fi settings
+- Examples: `mcuparking` (HC-SR04 and a WS2812 bar), `mcunet` (BME280 readings to MQTT)
+- `firmware/host-test/fake_broker.py`: the board tests publish to a broker on the CI machine
 
 ## 0.1.0 (2026-12-24)
 

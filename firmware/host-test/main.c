@@ -6,10 +6,13 @@
 //                                  takes a program over it, runs it in real time with its log
 //                                  on the port, and takes the next upload while it runs
 //            [--uploads N]         with --pty: exit once the Nth program has run
+//   vein-sim --tcp PORT [options]  the same over the network, as vein-runner on Wi-Fi
+//   devices: --pulse PIN=US, --dht, --ds18b20 PIN[=CENTI], --connect-to HOST:PORT, --offline
 #define _XOPEN_SOURCE 700
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
 #include <sys/mman.h>
 #include <limits.h>
 #include <pthread.h>
@@ -48,13 +51,17 @@ static uint8_t* read_file(const char* path, size_t* len) {
     return buf;
 }
 
+// A byte, -1 on timeout, -2 when the other side has gone (a network uploader that finished).
 static int pty_read(void* ctx, uint32_t timeout_ms) {
     int fd = *(int*)ctx;
     struct pollfd p = {fd, POLLIN, 0};
     if (poll(&p, 1, (int)timeout_ms) <= 0) return -1;
     uint8_t b;
-    return read(fd, &b, 1) == 1 ? b : -1;
+    ssize_t n = read(fd, &b, 1);
+    return n == 1 ? b : -2;
 }
+
+static int serve_tcp_port;
 
 static void pty_write(void* ctx, const uint8_t* bytes, size_t len) {
     int fd = *(int*)ctx;
@@ -74,6 +81,30 @@ static uint8_t* pty_alloc(void* ctx, uint32_t size) {
     return last_alloc;
 }
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+
+// Listens on 127.0.0.1:port and waits for the uploader to connect.
+static int accept_tcp(int port) {
+    static int listener = -1;
+    if (listener < 0) {
+        listener = socket(AF_INET, SOCK_STREAM, 0);
+        int one = 1;
+        setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+        struct sockaddr_in a = {0};
+        a.sin_family = AF_INET;
+        a.sin_port = htons((uint16_t)port);
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        if (bind(listener, (struct sockaddr*)&a, sizeof a) || listen(listener, 4)) { perror("listen"); exit(2); }
+        printf("TCP 127.0.0.1:%d\n", port);
+        fflush(stdout);
+    }
+    int fd = accept(listener, NULL, NULL);
+    if (fd < 0) { perror("accept"); exit(2); }
+    return fd;
+}
+
 static int open_pty(void) {
     int master = posix_openpt(O_RDWR | O_NOCTTY);
     if (master < 0 || grantpt(master) || unlockpt(master)) { perror("pty"); exit(2); }
@@ -86,16 +117,44 @@ static int open_pty(void) {
     return master;
 }
 
-// Waits for "VEIN" unless the running program already saw it, then takes the upload.
-static uint8_t* receive_over_pty(int master, size_t* len) {
-    if (!sim_upload_waiting()) {
+// Waits for "VEIN" unless the running program already saw it, then takes the upload. Wi-Fi
+// settings ("VEIW") on the way are taken and printed, as the board would store them.
+static uint8_t* receive_over_pty(int* master_fd, size_t* len) {
+    int kind = sim_upload_waiting();
+    for (;;) {
+        if (kind == VP_WIFI) {
+            vp_io wio = {master_fd, pty_read, pty_write, pty_alloc};
+            char ssid[64], pass[96];
+            const char* werr = NULL;
+            if (vp_receive_wifi(&wio, ssid, sizeof ssid, pass, sizeof pass, &werr) == 0) {
+                printf("wifi: %s (%zu-character password)\n", ssid, strlen(pass));
+                fflush(stdout);
+                const char line[] = "vein: wifi: connected, 127.0.0.1 (simulated)\n";
+                pty_write(master_fd, (const uint8_t*)line, sizeof line - 1);
+            }
+            kind = 0;
+        }
+        if (kind == VP_UPLOAD) break;
         vp_magic m = {0};
-        for (;;) {
-            int b = pty_read(&master, 120000);
-            if (b < 0) { fprintf(stderr, "no upload within 120 s\n"); exit(3); }
-            if (vp_magic_feed(&m, (uint8_t)b)) break;
+        int waited_ms = 0;
+        while (!kind) {
+            int b = pty_read(master_fd, 100);
+            if (b == -2 && serve_tcp_port) {  // that uploader is done; wait for the next one
+                close(*master_fd);
+                *master_fd = accept_tcp(serve_tcp_port);
+                sim_use_pty(*master_fd);
+                continue;
+            }
+            if (b == -2) usleep(100000);  // nobody has the port open; wait as a board would
+            if (b < 0) {
+                waited_ms += 100;
+                if (waited_ms >= 120000) { fprintf(stderr, "no upload within 120 s\n"); exit(3); }
+                continue;
+            }
+            kind = vp_magic_feed(&m, (uint8_t)b);
         }
     }
+    int master = *master_fd;
     sim_upload_clear();
     vp_io io = {&master, pty_read, pty_write, pty_alloc};
     uint8_t* prog = NULL;
@@ -115,6 +174,7 @@ int main(int argc, char** argv) {
     const char* path = NULL;
     size_t c_stack = 0;
     int use_pty = 0;
+    int tcp_port = 0;
     int uploads = 0;
     for (int i = 1; i < argc; i++) {
         unsigned ms, pin;
@@ -134,18 +194,37 @@ int main(int argc, char** argv) {
             use_pty = 1;
         } else if (!strcmp(argv[i], "--uploads") && i + 1 < argc) {
             uploads = atoi(argv[++i]);
+        } else if (!strcmp(argv[i], "--tcp") && i + 1 < argc) {
+            tcp_port = atoi(argv[++i]);
+        } else if (!strcmp(argv[i], "--pulse") && i + 1 < argc && sscanf(argv[i + 1], "%u=%u", &pin, &ms) == 2) {
+            sim_set_pulse(pin, ms);
+            i++;
+        } else if (!strcmp(argv[i], "--dht")) {
+            sim_enable_dht();
+        } else if (!strcmp(argv[i], "--ds18b20") && i + 1 < argc) {
+            int centi = 2500;
+            int dpin = 0;
+            if (sscanf(argv[i + 1], "%d=%d", &dpin, &centi) < 1) dpin = atoi(argv[i + 1]);
+            sim_enable_ds18b20(dpin, centi);
+            i++;
+        } else if (!strcmp(argv[i], "--connect-to") && i + 1 < argc) {
+            sim_connect_to(argv[++i]);
+        } else if (!strcmp(argv[i], "--offline")) {
+            sim_offline();
         } else {
             path = argv[i];
         }
     }
     job_t job = {0};
-    if (use_pty) {
-        int master = open_pty();
+    if (use_pty || tcp_port) {
+        signal(SIGPIPE, SIG_IGN);
+        serve_tcp_port = use_pty ? 0 : tcp_port;
+        int master = use_pty ? open_pty() : accept_tcp(tcp_port);
         sim_use_pty(master);
         sim_realtime(1);
         for (int n = 1;; n++) {
             uint8_t* prog = NULL;
-            while (!(prog = receive_over_pty(master, &job.len))) {}
+            while (!(prog = receive_over_pty(&master, &job.len))) {}
             job.wasm = prog;
             vein_host_run(job.wasm, job.len, &job.result);
             printf("result: %s\n", job.result.message);

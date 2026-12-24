@@ -37,7 +37,10 @@ on the board and in tests.
 3. Pick your board and port. On a Pico, choose a **Flash Size** with a filesystem (for example
    "2MB (Sketch: 1MB, FS: 1MB)") so uploaded programs survive a reset.
 4. Upload, then open the Serial Monitor at 115200 baud. You should see
-   `vein-runner 0.1.0 ready` and the built-in program blinking the board's LED.
+   `vein-runner 0.2.0 ready: ABI 2, ...` and the built-in program blinking the board's LED.
+
+Programs need the runner they were built for: one that uses a function the runner lacks is
+refused when it loads, with the function's name. Reflash the runner after updating Vein.
 
 ## 2. Write a program
 
@@ -109,7 +112,67 @@ for 1.5 s after a reset, and whenever a running program sleeps or waits. The pie
 are `tools/build-mcu.sh` and `blood run upload.main -- PORT FILE`.
 
 `sim` runs the program on vein-sim: the runner's own wasm3 glue on a simulated board, with inputs
-scripted as `--at MS:PIN=LEVEL`, a BME280 (`--bme280`) and an SSD1306 (`--ssd1306`).
+scripted as `--at MS:PIN=LEVEL`, a BME280 (`--bme280`), an SSD1306 (`--ssd1306`), an echo for
+`pulse_in` (`--pulse PIN=US`), a DHT22 (`--dht`), a DS18B20 (`--ds18b20 PIN[=CENTI]`) and LED
+strips, which it prints. Network connections are real ones from your computer;
+`--connect-to HOST:PORT` sends them all somewhere else, `--offline` takes the board off Wi-Fi.
+
+## 4. Wi-Fi (ESP32, Pico W)
+
+Give the board your network once, over USB. It saves it to flash and connects on every start:
+
+```sh
+tools/mcu wifi /dev/ttyUSB0 MyWifi password
+```
+
+```
+upload: Wi-Fi settings saved on the board; it is connecting
+board: vein: wifi: connected, 192.168.1.57 (vein-a1b2c3.local), uploads on port 4242
+```
+
+From then on, upload and watch without a cable. The `.local` name works on macOS and on Linux with
+Avahi (most desktops); otherwise use the address:
+
+```sh
+tools/mcu run path/to/mylamp tcp:vein-a1b2c3.local
+tools/mcu watch path/to/mylamp tcp:192.168.1.57
+```
+
+The connection that uploaded a program also gets its log, as the USB port does. A newer
+connection replaces an older one, so a laptop that went to sleep mid-session doesn't lock you out.
+Uploads over Wi-Fi are not authenticated: anyone on your network can send the board a program, as
+anyone with the cable can. Keep boards on a network you trust.
+
+Programs use the network through `vein.Net`, with the MQTT and HTTP clients on top:
+
+```blood
+pub fn report(reading: str) needs { vein.Net, std.sys.Clock, vein.BoardHal } fails { vein.Error } {
+    if !vein.board_online() { return }
+    let m = vein.Mqtt.connect("192.168.1.10", 1883, "garden", 60)?
+    m.publish("garden/soil", reading, false)?
+    m.disconnect()?
+}
+```
+
+`examples/mcunet` publishes BME280 readings to a broker every 10 seconds. A program can test
+these against `vein.BoardSim`, which records what was sent and replays what you queue with
+`net_reply`; on your computer the same code runs with `vein.HostNet`.
+
+## Devices with microsecond timing
+
+wasm3 is too slow to bit-bang these, so the runner does the timed part and the program gets the
+result:
+
+| Device | Call | Boards |
+| --- | --- | --- |
+| HC-SR04 ultrasonic distance | `vein.hcsr04_mm(trig, echo)?`: millimetres, `.None` without an echo | all |
+| DHT11, DHT22 | `vein.dht_read(pin, .Dht22)?`: tenths of a °C and % | all |
+| DS18B20 (1-Wire) | `vein.ds18b20_read(pin)?`: hundredths of a °C | all |
+| WS2812, NeoPixel | `vein.Strip.new(pin, count)`, `set`, `fill`, `show` | ESP32 (RMT) |
+| Any pulse | `vein.Pulse.measure(pin, high, timeout)?`: microseconds | all |
+
+The HC-SR04 needs 5 V; put a divider (1 kΩ and 2 kΩ) on its echo line before an ESP32 pin. DHT and
+DS18B20 need a 4.7 kΩ pull-up on the data line. On a Pico, `show` fails `Unsupported` for now.
 
 ## Memory
 
@@ -120,11 +183,16 @@ Measured with the same wasm3 build on a 32-bit simulated board (`firmware/host-t
 | Blink (built in, read from flash) | 66 KB | ~150 KB | 7 KB |
 | Motion lamp (uploaded) | 67 KB | ~206 KB | 7 KB |
 | Weather station with display (uploaded) | 32 KB | ~220 KB | 23 KB |
+| Parking sensor, HC-SR04 and WS2812 (uploaded) | 74 KB | ~235 KB | 13 KB |
+| BME280 to MQTT over Wi-Fi (uploaded) | 35 KB | ~230 KB | 23 KB |
 
 Each program gets 64 KB of WebAssembly memory, the smallest a module can have; wasm3's compiled
 code takes most of the rest. An uploaded program also sits in RAM. The runner gives the ESP32's
-loop task 48 KB of stack. On a first-generation Pico, with about 260 KB in all, expect only small
-programs to fit.
+loop task 48 KB of stack. Wi-Fi takes about 45 KB of an ESP32's heap
+([measured on arduino-esp32 3.0.7](https://forum.arduino.cc/t/esp32-using-more-than-50-000-bytes-of-memory-for-wifi/1378106):
+about 311 KB free before, 264 KB after), and each open connection a few KB more, so with Wi-Fi on
+these programs leave some 30 KB spare. On a first-generation Pico, with about 260 KB in all,
+expect only small programs to fit; an ESP32-S3 with PSRAM has room to spare.
 
 ## Limits
 
@@ -132,10 +200,14 @@ programs to fit.
   when the runner checks for a new upload.
 - Inputs are polled about once a millisecond for `wait_edge`, so a shorter pulse can be missed.
 - wasm3 interprets, roughly 10x slower than native code: fine for sensors, displays and motors,
-  not for bit-banged protocols with microsecond timing (WS2812 LEDs need a firmware function).
+  not for bit-banged protocols with microsecond timing. The ones above are firmware functions;
+  others (IR remotes, for one) would need one too.
+- Interrupts are off for a DHT or 1-Wire transfer (about 5 ms and 1 ms), so Wi-Fi traffic waits.
 - PWM: exact frequency and 14-bit resolution on an ESP32 (servos included); on a Pico one frequency
   for all pins; on other boards the core's fixed frequency with 8 bits.
-- No Wi-Fi API for programs yet.
+- Network: TCP only, four connections at a time, no TLS, so no MQTTS or HTTPS; use a broker or
+  server on your own network. HTTP is 1.0 with `Content-Length` bodies (no chunked responses).
+  Wi-Fi on ESP32, Pico W and Pico 2 W only.
 
 ## Design choices
 

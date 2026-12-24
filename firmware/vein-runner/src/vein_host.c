@@ -4,7 +4,8 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "wasm3.h"
+#include "wasm3/wasm3.h"
+#include "wasm3/m3_env.h"
 #include "vein_abi.h"
 #include "vein_board.h"
 #include "vein_host.h"
@@ -137,19 +138,132 @@ static m3ApiRawFunction(h_led_pin) {
     m3ApiReturn(vb_led_pin());
 }
 
+static m3ApiRawFunction(h_pulse_in) {
+    m3ApiReturnType(int64_t)
+    m3ApiGetArg(uint32_t, pin)
+    m3ApiGetArg(uint32_t, level)
+    m3ApiGetArg(uint32_t, timeout_us)
+    int64_t us = vb_pulse_in(pin, level, timeout_us);
+    if (vb_poll()) m3ApiTrap(VEIN_TRAP_STOP);
+    m3ApiReturn(us);
+}
+
+static m3ApiRawFunction(h_dht) {
+    m3ApiReturnType(int32_t)
+    m3ApiGetArg(uint32_t, pin)
+    m3ApiGetArg(uint32_t, model)
+    m3ApiGetArgMem(uint8_t*, frame)
+    m3ApiGetArg(uint32_t, len)
+    if (len < 5) m3ApiReturn(22);
+    m3ApiCheckMem(frame, 5);
+    m3ApiReturn(vb_dht(pin, model, frame));
+}
+
+static m3ApiRawFunction(h_ws2812) {
+    m3ApiReturnType(int32_t)
+    m3ApiGetArg(uint32_t, pin)
+    m3ApiGetArgMem(const uint8_t*, grb)
+    m3ApiGetArg(uint32_t, len)
+    if (len) m3ApiCheckMem(grb, len);
+    m3ApiReturn(vb_ws2812(pin, grb, len));
+}
+
+static m3ApiRawFunction(h_ow_reset) {
+    m3ApiReturnType(int32_t)
+    m3ApiGetArg(uint32_t, pin)
+    m3ApiReturn(vb_ow_reset(pin));
+}
+
+static m3ApiRawFunction(h_ow_write) {
+    m3ApiReturnType(int32_t)
+    m3ApiGetArg(uint32_t, pin)
+    m3ApiGetArgMem(const uint8_t*, bytes)
+    m3ApiGetArg(uint32_t, len)
+    m3ApiGetArg(uint32_t, power)
+    if (len) m3ApiCheckMem(bytes, len);
+    m3ApiReturn(vb_ow_write(pin, bytes, len, power));
+}
+
+static m3ApiRawFunction(h_ow_read) {
+    m3ApiReturnType(int32_t)
+    m3ApiGetArg(uint32_t, pin)
+    m3ApiGetArgMem(uint8_t*, bytes)
+    m3ApiGetArg(uint32_t, len)
+    if (len) m3ApiCheckMem(bytes, len);
+    m3ApiReturn(vb_ow_read(pin, bytes, len));
+}
+
+static m3ApiRawFunction(h_tcp_connect) {
+    m3ApiReturnType(int32_t)
+    m3ApiGetArgMem(const char*, host)
+    m3ApiGetArg(uint32_t, host_len)
+    m3ApiGetArg(uint32_t, port)
+    m3ApiGetArg(uint32_t, timeout_ms)
+    if (host_len == 0 || host_len > 253) m3ApiReturn(VEIN_UNKNOWN_HOST);
+    m3ApiCheckMem(host, host_len);
+    m3ApiReturn(vb_tcp_connect(host, host_len, port, timeout_ms));
+}
+
+static m3ApiRawFunction(h_tcp_send) {
+    m3ApiReturnType(int32_t)
+    m3ApiGetArg(uint32_t, conn)
+    m3ApiGetArgMem(const uint8_t*, bytes)
+    m3ApiGetArg(uint32_t, len)
+    if (len) m3ApiCheckMem(bytes, len);
+    m3ApiReturn(vb_tcp_send(conn, bytes, len));
+}
+
+// Waits in 10 ms slices, checking for an upload between them.
+static m3ApiRawFunction(h_tcp_recv) {
+    m3ApiReturnType(int32_t)
+    m3ApiGetArg(uint32_t, conn)
+    m3ApiGetArgMem(uint8_t*, into)
+    m3ApiGetArg(uint32_t, cap)
+    m3ApiGetArg(uint32_t, timeout_ms)
+    if (cap) m3ApiCheckMem(into, cap);
+    uint64_t deadline = vb_micros() + (uint64_t)timeout_ms * 1000u;
+    for (;;) {
+        uint64_t now = vb_micros();
+        uint32_t left_ms = now >= deadline ? 0 : (uint32_t)((deadline - now + 999) / 1000);
+        int32_t n = vb_tcp_recv(conn, into, cap, left_ms < 10 ? left_ms : 10);
+        if (n != 0) m3ApiReturn(n);
+        if (vb_poll()) m3ApiTrap(VEIN_TRAP_STOP);
+        if (vb_micros() >= deadline) m3ApiReturn(0);
+    }
+}
+
+static m3ApiRawFunction(h_tcp_close) {
+    m3ApiGetArg(uint32_t, conn)
+    vb_tcp_close(conn);
+    m3ApiSuccess();
+}
+
+static m3ApiRawFunction(h_net_status) {
+    m3ApiReturnType(int32_t)
+    m3ApiReturn(vb_net_status());
+}
+
 static void fail(vein_run_result* out, vein_run_status status, const char* what, const char* why) {
     out->status = status;
     snprintf(out->message, sizeof out->message, "%s: %s", what, why ? why : "?");
 }
 
-// Binds every import the module has; one it does not import is not an error.
-static M3Result link_imports(IM3Module module) {
+// Binds every import the module has; one it does not import is not an error. One this runner
+// does not have is: a program built against a newer Vein would otherwise trap mid-run, the first
+// time it called it. `missing` gets its name.
+static M3Result link_imports(IM3Module module, const char** missing) {
     M3Result r;
 #define VEIN_LINK(name, sig, fn)                                         \
     r = m3_LinkRawFunction(module, "env", #name, sig, &fn);              \
     if (r && r != m3Err_functionLookupFailed) return r;
     VEIN_IMPORTS(VEIN_LINK)
 #undef VEIN_LINK
+    for (u32 i = 0; i < module->numFuncImports; i++) {
+        if (!module->functions[i].compiled) {
+            *missing = module->functions[i].import.fieldUtf8;
+            return m3Err_functionLookupFailed;
+        }
+    }
     return m3Err_none;
 }
 
@@ -164,7 +278,13 @@ void vein_host_run(const uint8_t* wasm, size_t len, vein_run_result* out) {
     if (r) { fail(out, VEIN_RUN_BAD_MODULE, "parse", r); goto done; }
     r = m3_LoadModule(runtime, module);
     if (r) { m3_FreeModule(module); fail(out, VEIN_RUN_BAD_MODULE, "load", r); goto done; }
-    r = link_imports(module);
+    const char* missing = NULL;
+    r = link_imports(module, &missing);
+    if (r && missing) {
+        out->status = VEIN_RUN_BAD_MODULE;
+        snprintf(out->message, sizeof out->message, "needs %.40s, which this vein-runner lacks; reflash it", missing);
+        goto done;
+    }
     if (r) { fail(out, VEIN_RUN_BAD_MODULE, "link", r); goto done; }
 
     IM3Function ctors;

@@ -4,12 +4,14 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #define HIGH 1
 #define LOW 0
 #define INPUT 0x01
 #define OUTPUT 0x03
 #define INPUT_PULLUP 0x05
 #define INPUT_PULLDOWN 0x09
+#define OUTPUT_OPEN_DRAIN 0x13
 #define LED_BUILTIN 2
 void pinMode(uint8_t pin, uint8_t mode);
 void digitalWrite(uint8_t pin, uint8_t val);
@@ -17,10 +19,25 @@ int digitalRead(uint8_t pin);
 int analogRead(uint8_t pin);
 void analogReadResolution(uint8_t bits);
 void analogWrite(uint8_t pin, int value);
+unsigned long pulseIn(uint8_t pin, uint8_t state, unsigned long timeout);
 unsigned long millis(void);
 unsigned long micros(void);
 void delay(unsigned long ms);
 void delayMicroseconds(unsigned int us);
+void noInterrupts(void);
+void interrupts(void);
+class String {
+  public:
+    const char* c_str() const;
+};
+class Stream {
+  public:
+    virtual int available() = 0;
+    virtual int read() = 0;
+    virtual size_t write(uint8_t b) = 0;
+    virtual size_t write(const uint8_t* buf, size_t len) = 0;
+    virtual void flush() = 0;
+};
 #if defined(ESP32)
 #define ESP_ARDUINO_VERSION_MAJOR 3
 #define SOC_GPIO_PIN_COUNT 40
@@ -28,8 +45,26 @@ void delayMicroseconds(unsigned int us);
 void analogWriteResolution(uint8_t pin, uint8_t bits);
 void analogWriteFrequency(uint8_t pin, uint32_t freq);
 bool ledcDetach(uint8_t pin);
-struct EspClass { uint32_t getFreeHeap(); };
+struct EspClass { uint32_t getFreeHeap(); uint64_t getEfuseMac(); };
 extern EspClass ESP;
+typedef struct { int owner; } portMUX_TYPE;
+#define portMUX_INITIALIZER_UNLOCKED {0}
+void portENTER_CRITICAL(portMUX_TYPE* mux);
+void portEXIT_CRITICAL(portMUX_TYPE* mux);
+typedef union {
+    struct {
+        uint32_t duration0 : 15;
+        uint32_t level0 : 1;
+        uint32_t duration1 : 15;
+        uint32_t level1 : 1;
+    };
+    uint32_t val;
+} rmt_data_t;
+typedef enum { RMT_RX_MODE, RMT_TX_MODE } rmt_ch_dir_t;
+typedef enum { RMT_MEM_NUM_BLOCKS_1 = 1 } rmt_reserve_memsize_t;
+#define RMT_WAIT_FOR_EVER 0xFFFFFFFF
+bool rmtInit(int pin, rmt_ch_dir_t channel_direction, rmt_reserve_memsize_t memsize, uint32_t frequency_Hz);
+bool rmtWrite(int pin, rmt_data_t* data, size_t num_rmt_symbols, uint32_t timeout_ms);
 #endif
 #if defined(ARDUINO_ARCH_RP2040)
 #define NUM_DIGITAL_PINS 30
@@ -39,15 +74,15 @@ uint64_t time_us_64(void);
 struct RP2040Class { int getFreeHeap(); };
 extern RP2040Class rp2040;
 #endif
-class HardwareSerial {
+class HardwareSerial : public Stream {
   public:
     void begin(unsigned long baud);
     void setRxBufferSize(size_t size);
-    int available();
-    int read();
-    size_t write(uint8_t b);
-    size_t write(const uint8_t* buf, size_t len);
-    void flush();
+    int available() override;
+    int read() override;
+    size_t write(uint8_t b) override;
+    size_t write(const uint8_t* buf, size_t len) override;
+    void flush() override;
     size_t print(const char* s);
     size_t print(unsigned long n);
     size_t println(const char* s = "");

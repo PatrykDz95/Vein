@@ -1,9 +1,11 @@
 namespace upload
 
-// Sends a program to a board running vein-runner, over USB serial, and shows what the board
-// prints afterwards. The protocol is in firmware/vein-runner/src/vein_proto.h.
+// Sends a program to a board running vein-runner, over USB serial or Wi-Fi, and shows what the
+// board prints afterwards. The protocol is in firmware/vein-runner/src/vein_proto.h.
 //
 //   blood run upload.main -- /dev/ttyUSB0 weather.wasm [--watch SECONDS] [--baud 115200]
+//   blood run upload.main -- tcp:vein-a1b2c3.local weather.wasm      (port 4242 unless given)
+//   blood run upload.main -- /dev/ttyUSB0 --wifi SSID PASSWORD        (once: the board remembers)
 
 /// Bytes per chunk; the board acknowledges each with ".".
 pub const CHUNK: u64 = 256
@@ -134,13 +136,55 @@ pub fn send(program: [u8], mut pending: Vec<u8>) -> bool needs { vein.Wire, std.
     true
 }
 
+/// The Wi-Fi settings packet: "VEIW", then the SSID and the password, each after its length.
+pub fn wifi_packet(ssid: str, password: str) -> Vec<u8> {
+    let out: Vec<u8> = [0x56u8, 0x45u8, 0x49u8, 0x57u8]
+    let s: Vec<u8> = bytes_of(ssid)
+    let p: Vec<u8> = bytes_of(password)
+    out.push(s.len().to_u8())
+    for b in s.view_of() { out.push(b) }
+    out.push(p.len().to_u8())
+    for b in p.view_of() { out.push(b) }
+    out
+}
+
+priv fn bytes_of(s: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for b in s { out.push(b) }
+    out
+}
+
+/// Sends Wi-Fi settings; true once the board says OK. What it prints next stays in `pending`.
+pub fn send_wifi(ssid: str, password: str, mut pending: Vec<u8>) -> bool needs { vein.Wire, std.sys.Clock, std.sys.Stdio } fails { vein.Error } {
+    if ssid.len == 0 || ssid.len > 63 || password.len > 95 {
+        show("upload: the SSID must be 1-63 bytes and the password at most 95")
+        return false
+    }
+    let answer: Option<str> = .None
+    for _ in 0..5u64 {
+        vein.Wire.send(wifi_packet(ssid, password).view_of())?
+        answer = wait_line(mut pending, ["OK wifi", "ERR"], std.time.millis(2500))?
+        if answer.is_some() { break }
+    }
+    let .Some(a) = answer else {
+        show("upload: the board does not answer; is vein-runner flashed, and the port right?")
+        return false
+    }
+    if a.starts_with("ERR") {
+        show("upload: the board refused the Wi-Fi settings")
+        return false
+    }
+    show("upload: Wi-Fi settings saved on the board; it is connecting")
+    true
+}
+
 /// Shows the board's output for `seconds`; a board that goes away ends it quietly.
 pub fn watch(seconds: i64, mut pending: Vec<u8>) needs { vein.Wire, std.sys.Clock, std.sys.Stdio } fails { vein.Error } {
     let none: Vec<str> = []
     try {
         let _ = wait_line(mut pending, none, std.time.seconds(seconds))?
     } catch {
-        vein.Error.Disconnected => show("upload: the board closed the port"),
+        vein.Error.Disconnected => show("upload: the board closed the connection"),
         _ => ?,
     }
 }
@@ -156,26 +200,69 @@ priv fn read_program(path: str) -> Vec<u8> needs { std.sys.Fs } fails { vein.Err
     std.sys.Fs.read(path) catch { e => fail .Io { code: vein.io_code(e) } }
 }
 
-/// `upload PORT PROGRAM.wasm [--watch SECONDS] [--baud BAUD]`
+/// A network target, "tcp:HOST" or "tcp:HOST:PORT": host and port (4242 by default).
+pub fn tcp_target(target: str) -> Option<Target> {
+    if !target.starts_with("tcp:") { return .None }
+    let rest: str = target[4u64..target.len].clone()
+    let colon: Option<u64> = .None
+    for i in 0..rest.len {
+        if rest.byte(i) == 0x3A { colon = .Some(i) }
+    }
+    match colon {
+        .Some(i) => {
+            let port: u64 = std.num.parse_u64(rest[(i + 1)..rest.len]) ?? 0
+            if port == 0 || port > 65535 { return .None }
+            .Some(Target { host: rest[0u64..i].clone(), port: port.to_u16() })
+        },
+        .None => .Some(Target { host: rest.clone(), port: 4242 }),
+    }
+}
+
+/// Where a network upload goes.
+pub struct Target {
+    host: str,
+    port: u16,
+}
+
+/// What to do once connected: send `program`, or the Wi-Fi settings; then watch.
+priv fn session(program: Vec<u8>, wifi: Vec<str>, seconds: i64) -> u8 needs { vein.Wire, std.sys.Clock, std.sys.Stdio } fails { vein.Error } {
+    let pending: Vec<u8> = []
+    let ok: bool = if wifi.len() == 2 { send_wifi(wifi[0], wifi[1], mut pending)? } else { send(program.view_of(), mut pending)? }
+    if !ok { return 1 }
+    if seconds > 0 { watch(seconds, mut pending)? }
+    0
+}
+
+/// `upload TARGET PROGRAM.wasm [--watch SECONDS] [--baud BAUD]`, or `upload PORT --wifi SSID PASSWORD`.
 pub fn main() -> u8 needs { std.sys.Stdio } {
     try {
         provide { std.sys.Host } {
             let args = std.os.args()
             if args.len() < 2 {
-                show("usage: blood run upload.main -- PORT PROGRAM.wasm [--watch SECONDS] [--baud 115200]")
+                show("usage: blood run upload.main -- PORT|tcp:HOST[:PORT] PROGRAM.wasm [--watch SECONDS] [--baud 115200]")
+                show("       blood run upload.main -- PORT --wifi SSID PASSWORD")
                 return 2
             }
-            let port: str = args[0].clone()
-            let program: Vec<u8> = read_program(args[1].clone())?
-            let baud: u32 = option(args, "--baud", 115200).to_u32()
-            let seconds: i64 = option(args, "--watch", 10).to_i64()
-            provide { vein.SerialSys, vein.Serial(port, baud) } {
-                let pending: Vec<u8> = []
-                if !send(program.view_of(), mut pending)? { return 1 }
-                if seconds > 0 { watch(seconds, mut pending)? }
+            let target: str = args[0].clone()
+            let wifi: Vec<str> = []
+            let program: Vec<u8> = []
+            if args[1] == "--wifi" {
+                if args.len() < 4 {
+                    show("usage: blood run upload.main -- PORT --wifi SSID PASSWORD")
+                    return 2
+                }
+                wifi.push(args[2].clone())
+                wifi.push(args[3].clone())
+            } else {
+                program = read_program(args[1].clone())?
             }
+            let baud: u32 = option(args, "--baud", 115200).to_u32()
+            let seconds: i64 = option(args, "--watch", if wifi.len() == 2 { 20 } else { 10 }).to_i64()
+            if tcp_target(target) is .Some(t) {
+                provide { vein.Tcp(t.host, t.port) } { return session(program, wifi, seconds)? }
+            }
+            provide { vein.SerialSys, vein.Serial(target, baud) } { return session(program, wifi, seconds)? }
         }
-        0u8
     } catch {
         e => {
             std.sys.Stdio.eprintln("upload: $e")

@@ -1,0 +1,38 @@
+#pragma once
+#include "Arduino.h"
+#define WL_CONNECTED 3
+#define WIFI_STA 1
+class IPAddress {
+  public:
+    String toString() const;
+};
+class WiFiClient : public Stream {
+  public:
+    int connect(IPAddress ip, uint16_t port);
+    int available() override;
+    int read() override;
+    int read(uint8_t* buf, size_t size);
+    size_t write(uint8_t b) override;
+    size_t write(const uint8_t* buf, size_t len) override;
+    void flush() override;
+    uint8_t connected();
+    void stop();
+    void setTimeout(unsigned long ms);
+    operator bool();
+};
+class WiFiServer {
+  public:
+    WiFiServer(uint16_t port);
+    void begin();
+    WiFiClient available();
+    WiFiClient accept();
+};
+class WiFiClass {
+  public:
+    int status();
+    bool mode(int m);
+    int begin(const char* ssid, const char* pass);
+    IPAddress localIP();
+    int hostByName(const char* host, IPAddress& ip);
+};
+extern WiFiClass WiFi;

@@ -1,16 +1,29 @@
 // vein_board.h on the Arduino API. Tuned for ESP32 (Arduino core 3.x) and the Raspberry Pi
 // Pico (arduino-pico); other Arduino boards with enough RAM fall back to plain Arduino calls.
+// Wi-Fi (TCP for programs, uploads over the network) on the ESP32 and the Pico W.
 #include <Arduino.h>
 #include <SPI.h>
 #include <Wire.h>
 
 extern "C" {
+#include "vein_abi.h"
 #include "vein_board.h"
 #include "vein_proto.h"
 }
+#include "vein_board_arduino.h"
 
 #if defined(ESP32)
 #include <esp_timer.h>
+static portMUX_TYPE vein_mux = portMUX_INITIALIZER_UNLOCKED;
+#define VEIN_CRITICAL_BEGIN() portENTER_CRITICAL(&vein_mux)
+#define VEIN_CRITICAL_END() portEXIT_CRITICAL(&vein_mux)
+#else
+#define VEIN_CRITICAL_BEGIN() noInterrupts()
+#define VEIN_CRITICAL_END() interrupts()
+#endif
+
+#if VEIN_HAS_WIFI
+#include <WiFi.h>
 #endif
 
 #if defined(ESP32) && defined(SOC_GPIO_PIN_COUNT)
@@ -23,8 +36,16 @@ extern "C" {
 
 static bool wire_started = false;
 static bool spi_started = false;
-static vp_magic upload_magic;
-static volatile bool upload_waiting = false;
+static vp_magic serial_magic;
+static int pending_kind = 0;           // VP_UPLOAD or VP_WIFI once its magic arrived
+static Stream* pending_stream = nullptr;
+
+#if VEIN_HAS_WIFI
+static WiFiServer upload_server(VEIN_UPLOAD_PORT);
+static WiFiClient console;             // a connected uploader: takes uploads, gets the log
+static vp_magic net_magic;
+static bool server_started = false;
+#endif
 
 static bool valid_pin(uint32_t pin) {
 #if defined(LED_BUILTIN)
@@ -160,6 +181,12 @@ extern "C" void vb_sleep_us(uint64_t us) {
 extern "C" void vb_log(const char* text, uint32_t len) {
     Serial.write((const uint8_t*)text, len);
     Serial.write('\n');
+#if VEIN_HAS_WIFI
+    if (console && console.connected()) {
+        console.write((const uint8_t*)text, len);
+        console.write('\n');
+    }
+#endif
 }
 
 extern "C" int32_t vb_led_pin(void) {
@@ -171,15 +198,296 @@ extern "C" int32_t vb_led_pin(void) {
 }
 
 extern "C" int vb_poll(void) {
-    while (!upload_waiting && Serial.available() > 0) {
-        if (vp_magic_feed(&upload_magic, (uint8_t)Serial.read())) upload_waiting = true;
+    while (!pending_kind && Serial.available() > 0) {
+        int kind = vp_magic_feed(&serial_magic, (uint8_t)Serial.read());
+        if (kind) {
+            pending_kind = kind;
+            pending_stream = &Serial;
+        }
     }
-    return upload_waiting ? 1 : 0;
+#if VEIN_HAS_WIFI
+    if (!pending_kind && server_started) {
+        // The newest uploader wins: a connection that died without closing (Wi-Fi dropped,
+        // laptop slept) must not keep the board from taking the next one.
+        WiFiClient next = upload_server.accept();
+        if (next) {
+            if (console) console.stop();
+            console = next;
+            net_magic.matched = 0;
+        }
+        while (!pending_kind && console && console.available() > 0) {
+            int kind = vp_magic_feed(&net_magic, (uint8_t)console.read());
+            if (kind == VP_UPLOAD) {
+                pending_kind = kind;
+                pending_stream = &console;
+            }
+        }
+    }
+#endif
+    return pending_kind ? 1 : 0;
 }
 
-// For vein-runner.ino: whether "VEIN" arrived, and clearing it once handled.
-bool vein_upload_waiting() { return upload_waiting; }
-void vein_upload_clear() {
-    upload_waiting = false;
-    upload_magic.matched = 0;
+int vein_pending_kind() { return pending_kind; }
+Stream* vein_pending_stream() { return pending_stream; }
+void vein_pending_clear() {
+    pending_kind = 0;
+    pending_stream = nullptr;
+    serial_magic.matched = 0;
+}
+
+void vein_net_started() {
+#if VEIN_HAS_WIFI
+    upload_server.begin();
+    server_started = true;
+#endif
+}
+
+// ---- microsecond devices ----
+
+extern "C" int64_t vb_pulse_in(uint32_t pin, uint32_t level, uint32_t timeout_us) {
+    if (!valid_pin(pin)) return VEIN_NONE;
+    unsigned long us = pulseIn(pin, level ? HIGH : LOW, timeout_us);
+    return us == 0 ? VEIN_NONE : (int64_t)us;
+}
+
+// The pin as an open-drain line (DHT and 1-Wire): low, or released to the pull-up. On the
+// ESP32 the pin stays in OUTPUT_OPEN_DRAIN, so critical sections only call digitalWrite.
+static void line_setup(uint8_t pin) {
+#if defined(ESP32)
+    pinMode(pin, OUTPUT_OPEN_DRAIN);
+    digitalWrite(pin, HIGH);
+#else
+    pinMode(pin, INPUT_PULLUP);
+#endif
+}
+
+static inline void line_low(uint8_t pin) {
+#if defined(ESP32)
+    digitalWrite(pin, LOW);
+#else
+    pinMode(pin, OUTPUT);
+    digitalWrite(pin, LOW);
+#endif
+}
+
+static inline void line_release(uint8_t pin) {
+#if defined(ESP32)
+    digitalWrite(pin, HIGH);
+#else
+    pinMode(pin, INPUT_PULLUP);
+#endif
+}
+
+// Microseconds until the pin reads `level`, or -1 after max_us.
+static int32_t until_level(uint8_t pin, int level, uint32_t max_us) {
+    uint32_t start = micros();
+    while (digitalRead(pin) != level) {
+        if ((uint32_t)(micros() - start) > max_us) return -1;
+    }
+    return (int32_t)(uint32_t)(micros() - start);
+}
+
+extern "C" int32_t vb_dht(uint32_t pin, uint32_t model, uint8_t* frame) {
+    if (!valid_pin(pin)) return VEIN_NONE;
+    line_setup(pin);
+    delay(1);
+    line_low(pin);
+    if (model == 11) delay(20); else delayMicroseconds(1100);
+    uint8_t bytes[5] = {0, 0, 0, 0, 0};
+    bool ok = true;
+    VEIN_CRITICAL_BEGIN();
+    line_release(pin);
+    // The sensor answers: low ~80 us, high ~80 us, then 40 bits of ~50 us low and 26-70 us high.
+    if (until_level(pin, LOW, 100) < 0 || until_level(pin, HIGH, 100) < 0 || until_level(pin, LOW, 100) < 0) ok = false;
+    for (int i = 0; ok && i < 40; i++) {
+        if (until_level(pin, HIGH, 100) < 0) { ok = false; break; }
+        int32_t high = until_level(pin, LOW, 100);
+        if (high < 0) { ok = false; break; }
+        bytes[i / 8] = (uint8_t)((bytes[i / 8] << 1) | (high > 45 ? 1 : 0));
+    }
+    VEIN_CRITICAL_END();
+    line_release(pin);
+    if (!ok) return VEIN_NONE;
+    memcpy(frame, bytes, 5);
+    return 0;
+}
+
+#if defined(ESP32)
+static bool rmt_ready[64];
+#endif
+
+extern "C" int32_t vb_ws2812(uint32_t pin, const uint8_t* grb, uint32_t len) {
+    if (!valid_pin(pin)) return VEIN_NONE;
+#if defined(ESP32)
+    if (len == 0) return 0;
+    if (pin >= 64) return VEIN_UNSUPPORTED;
+    if (!rmt_ready[pin]) {
+        if (!rmtInit(pin, RMT_TX_MODE, RMT_MEM_NUM_BLOCKS_1, 10000000)) return -5;
+        rmt_ready[pin] = true;
+    }
+    size_t n = (size_t)len * 8;
+    rmt_data_t* bits = (rmt_data_t*)malloc(n * sizeof(rmt_data_t));
+    if (!bits) return -12;
+    // 10 MHz ticks: a 0 is 0.4 us high, 0.8 us low; a 1 is 0.8 us high, 0.4 us low.
+    size_t k = 0;
+    for (uint32_t i = 0; i < len; i++) {
+        for (int b = 7; b >= 0; b--, k++) {
+            bool one = (grb[i] >> b) & 1;
+            bits[k].level0 = 1;
+            bits[k].duration0 = one ? 8 : 4;
+            bits[k].level1 = 0;
+            bits[k].duration1 = one ? 4 : 8;
+        }
+    }
+    bool ok = rmtWrite(pin, bits, n, RMT_WAIT_FOR_EVER);
+    free(bits);
+    delayMicroseconds(80);  // latch
+    return ok ? 0 : -5;
+#else
+    (void)grb;
+    (void)len;
+    return VEIN_UNSUPPORTED;
+#endif
+}
+
+// 1-Wire timings in microseconds, from the bus's standard speed.
+extern "C" int32_t vb_ow_reset(uint32_t pin) {
+    if (!valid_pin(pin)) return VEIN_NONE;
+    line_setup(pin);
+    if (until_level(pin, HIGH, 250) < 0) return 0;  // the bus is held low
+    line_low(pin);
+    delayMicroseconds(480);
+    VEIN_CRITICAL_BEGIN();
+    line_release(pin);
+    delayMicroseconds(70);
+    bool present = digitalRead(pin) == LOW;
+    VEIN_CRITICAL_END();
+    delayMicroseconds(410);
+    return present ? 1 : 0;
+}
+
+static void ow_bit(uint8_t pin, bool one) {
+    VEIN_CRITICAL_BEGIN();
+    line_low(pin);
+    delayMicroseconds(one ? 6 : 60);
+    line_release(pin);
+    delayMicroseconds(one ? 64 : 10);
+    VEIN_CRITICAL_END();
+}
+
+static bool ow_read_bit(uint8_t pin) {
+    VEIN_CRITICAL_BEGIN();
+    line_low(pin);
+    delayMicroseconds(3);
+    line_release(pin);
+    delayMicroseconds(10);
+    bool one = digitalRead(pin) == HIGH;
+    VEIN_CRITICAL_END();
+    delayMicroseconds(53);
+    return one;
+}
+
+extern "C" int32_t vb_ow_write(uint32_t pin, const uint8_t* bytes, uint32_t len, uint32_t power) {
+    if (!valid_pin(pin)) return VEIN_NONE;
+    for (uint32_t i = 0; i < len; i++) {
+        for (int b = 0; b < 8; b++) ow_bit(pin, (bytes[i] >> b) & 1);
+    }
+    if (power) {  // a strong pull-up for parasite-powered devices, until the next reset
+        pinMode(pin, OUTPUT);
+        digitalWrite(pin, HIGH);
+    }
+    return 0;
+}
+
+extern "C" int32_t vb_ow_read(uint32_t pin, uint8_t* bytes, uint32_t len) {
+    if (!valid_pin(pin)) return VEIN_NONE;
+    for (uint32_t i = 0; i < len; i++) {
+        uint8_t v = 0;
+        for (int b = 0; b < 8; b++) {
+            if (ow_read_bit(pin)) v |= (uint8_t)(1u << b);
+        }
+        bytes[i] = v;
+    }
+    return 0;
+}
+
+// ---- TCP ----
+
+#if VEIN_HAS_WIFI
+#define VEIN_TCP_MAX 4
+static WiFiClient conns[VEIN_TCP_MAX];
+static bool conn_used[VEIN_TCP_MAX];
+
+static bool conn_ok(uint32_t c) { return c < VEIN_TCP_MAX && conn_used[c]; }
+#endif
+
+extern "C" int32_t vb_tcp_connect(const char* host, uint32_t host_len, uint32_t port, uint32_t timeout_ms) {
+#if VEIN_HAS_WIFI
+    if (WiFi.status() != WL_CONNECTED) return VEIN_NO_NETWORK;
+    char name[254];
+    if (host_len >= sizeof name) return VEIN_UNKNOWN_HOST;
+    memcpy(name, host, host_len);
+    name[host_len] = 0;
+    IPAddress ip;
+    if (!WiFi.hostByName(name, ip)) return VEIN_UNKNOWN_HOST;
+    for (uint32_t i = 0; i < VEIN_TCP_MAX; i++) {
+        if (conn_used[i]) continue;
+        conns[i].setTimeout(timeout_ms);
+        if (!conns[i].connect(ip, (uint16_t)port)) return -111;  // ECONNREFUSED
+        conn_used[i] = true;
+        return (int32_t)i;
+    }
+    return -24;  // EMFILE
+#else
+    (void)host; (void)host_len; (void)port; (void)timeout_ms;
+    return VEIN_UNSUPPORTED;
+#endif
+}
+
+extern "C" int32_t vb_tcp_send(uint32_t conn, const uint8_t* bytes, uint32_t len) {
+#if VEIN_HAS_WIFI
+    if (!conn_ok(conn) || !conns[conn].connected()) return VEIN_CLOSED;
+    return conns[conn].write(bytes, len) == len ? 0 : VEIN_CLOSED;
+#else
+    (void)conn; (void)bytes; (void)len;
+    return VEIN_UNSUPPORTED;
+#endif
+}
+
+extern "C" int32_t vb_tcp_recv(uint32_t conn, uint8_t* into, uint32_t cap, uint32_t timeout_ms) {
+#if VEIN_HAS_WIFI
+    if (!conn_ok(conn)) return VEIN_CLOSED;
+    unsigned long start = millis();
+    for (;;) {
+        int ready = conns[conn].available();
+        if (ready > 0) {
+            int n = conns[conn].read(into, (size_t)ready < cap ? (size_t)ready : cap);
+            return n > 0 ? n : 0;
+        }
+        if (!conns[conn].connected()) return VEIN_CLOSED;
+        if (millis() - start >= timeout_ms) return 0;
+        delay(1);
+    }
+#else
+    (void)conn; (void)into; (void)cap; (void)timeout_ms;
+    return VEIN_UNSUPPORTED;
+#endif
+}
+
+extern "C" void vb_tcp_close(uint32_t conn) {
+#if VEIN_HAS_WIFI
+    if (!conn_ok(conn)) return;
+    conns[conn].stop();
+    conn_used[conn] = false;
+#else
+    (void)conn;
+#endif
+}
+
+extern "C" int32_t vb_net_status(void) {
+#if VEIN_HAS_WIFI
+    return WiFi.status() == WL_CONNECTED ? 1 : 0;
+#else
+    return 0;
+#endif
 }

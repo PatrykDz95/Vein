@@ -6,12 +6,12 @@
 static const char MAGIC[4] = {'V', 'E', 'I', 'N'};
 
 int vp_magic_feed(vp_magic* m, uint8_t byte) {
-    if (byte == (uint8_t)MAGIC[m->matched]) {
+    if (m->matched == 3 && (byte == 'N' || byte == 'W')) {
+        m->matched = 0;
+        return byte == 'N' ? VP_UPLOAD : VP_WIFI;
+    }
+    if (m->matched < 3 && byte == (uint8_t)MAGIC[m->matched]) {
         m->matched++;
-        if (m->matched == 4) {
-            m->matched = 0;
-            return 1;
-        }
         return 0;
     }
     m->matched = byte == (uint8_t)MAGIC[0] ? 1 : 0;
@@ -39,6 +39,28 @@ static int read_u32(const vp_io* io, uint32_t* out) {
         v |= (uint32_t)(uint8_t)b << (8 * i);
     }
     *out = v;
+    return 0;
+}
+
+static int read_field(const vp_io* io, char* out, size_t cap) {
+    int n = io->read_byte(io->ctx, 1000);
+    if (n < 0 || (size_t)n >= cap) return -1;
+    for (int i = 0; i < n; i++) {
+        int b = io->read_byte(io->ctx, 1000);
+        if (b < 0) return -1;
+        out[i] = (char)b;
+    }
+    out[n] = 0;
+    return 0;
+}
+
+int vp_receive_wifi(const vp_io* io, char* ssid, size_t ssid_cap, char* pass, size_t pass_cap, const char** err) {
+    if (read_field(io, ssid, ssid_cap) || read_field(io, pass, pass_cap) || ssid[0] == 0) {
+        *err = "bad Wi-Fi settings";
+        say(io, "ERR wifi\n");
+        return -1;
+    }
+    say(io, "OK wifi\n");
     return 0;
 }
 

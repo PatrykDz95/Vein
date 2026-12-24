@@ -1,0 +1,46 @@
+namespace mcunet
+
+test "readings go to the broker as JSON" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        vein.BoardBench.attach_i2c(0x76, 256)
+        vein.BoardBench.poke_i2c(0x76, 0xD0, 0x60)
+        // CONNACK, then an answer to each of the two pings.
+        let replies: [u8; 8] = [0x20u8, 2u8, 0u8, 0u8, 0xD0u8, 0u8, 0xD0u8, 0u8]
+        vein.BoardBench.net_reply(replies, false)
+        assert publish(2, std.time.seconds(10))? == 2
+        assert vein.BoardBench.net_hosts()[0] == "192.168.1.10:1883"
+        // MQTT packets are binary (PINGREQ is 0xC0), so look for the text byte by byte.
+        let sent = vein.BoardBench.net_sent()
+        assert has(sent.view_of(), "vein/weather") && has(sent.view_of(), "\"temperature\":")
+    }
+}
+
+test "JSON with and without humidity" {
+    let r = vein.Bme280Reading { centi_celsius: 2241, pascals: 100312, milli_percent: .Some(41200) }
+    assert json(r) == "{\"temperature\":22.41,\"pressure\":1003.12,\"humidity\":41.2}"
+    let b = vein.Bme280Reading { centi_celsius: -505, pascals: 100312, milli_percent: .None }
+    assert json(b) == "{\"temperature\":-5.05,\"pressure\":1003.12}"
+}
+
+test "without Wi-Fi the program says so" {
+    provide { vein.BoardSim, vein.BoardClock } {
+        vein.BoardBench.set_online(false)
+        assert !wait_online(std.time.seconds(5))
+        assert vein.BoardBench.now_us() >= 5_000_000
+    }
+}
+
+priv fn has(hay: [u8], needle: [u8]) -> bool {
+    if needle.len > hay.len { return false }
+    for i in 0..(hay.len - needle.len + 1) {
+        let same: bool = true
+        for j in 0..needle.len {
+            if hay[i + j] != needle[j] {
+                same = false
+                break
+            }
+        }
+        if same { return true }
+    }
+    false
+}

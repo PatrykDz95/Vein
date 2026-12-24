@@ -16,4 +16,11 @@ int sim_upload_waiting(void);
 void sim_upload_clear(void);
 // Sleeps for real, so a program on the simulated board keeps the board's pace.
 void sim_realtime(int on);
+// Devices: a pulse pulse_in measures on pin, a DHT22, a DS18B20 at centi-degrees.
+void sim_set_pulse(uint32_t pin, int64_t us);
+void sim_enable_dht(void);
+void sim_enable_ds18b20(int pin, int centi);
+// Sends every TCP connection to host:port instead of where the program asked; or no network.
+void sim_connect_to(const char* host_port);
+void sim_offline(void);
 #endif

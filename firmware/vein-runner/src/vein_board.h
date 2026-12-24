@@ -36,6 +36,27 @@ int32_t vb_led_pin(void);
 // Checks the console for an incoming upload without blocking. Non-zero stops the program.
 int vb_poll(void);
 
+// Microsecond devices (negative codes as in vein_abi.h).
+// Length of the next pulse at level, in microseconds, or -1 within timeout_us.
+int64_t vb_pulse_in(uint32_t pin, uint32_t level, uint32_t timeout_us);
+// One DHT11 (model 11) or DHT22 (22) frame into frame[0..5]: 0, or -1 when it did not answer.
+int32_t vb_dht(uint32_t pin, uint32_t model, uint8_t* frame);
+// WS2812 colours, 3 bytes (green, red, blue) per LED.
+int32_t vb_ws2812(uint32_t pin, const uint8_t* grb, uint32_t len);
+// 1-Wire: reset (1 presence, 0 none), write bytes LSB first (power: drive high afterwards), read.
+int32_t vb_ow_reset(uint32_t pin);
+int32_t vb_ow_write(uint32_t pin, const uint8_t* bytes, uint32_t len, uint32_t power);
+int32_t vb_ow_read(uint32_t pin, uint8_t* bytes, uint32_t len);
+
+// TCP over the board's network. Connect returns a handle >= 0; recv returns bytes read, 0 when
+// nothing came within timeout_ms (the runner asks for at most 10 ms at once), -4 once closed.
+int32_t vb_tcp_connect(const char* host, uint32_t host_len, uint32_t port, uint32_t timeout_ms);
+int32_t vb_tcp_send(uint32_t conn, const uint8_t* bytes, uint32_t len);
+int32_t vb_tcp_recv(uint32_t conn, uint8_t* into, uint32_t cap, uint32_t timeout_ms);
+void vb_tcp_close(uint32_t conn);
+// 1 on a network, 0 not.
+int32_t vb_net_status(void);
+
 #ifdef __cplusplus
 }
 #endif

@@ -1,11 +1,13 @@
 // vein-runner: runs Blood programs, built to WebAssembly with tools/build-mcu.sh, on an ESP32,
 // a Raspberry Pi Pico or another Arduino board with enough RAM. Flash it once; after that,
-// send new programs over USB with tools/upload, without reflashing.
+// send new programs over USB, or over Wi-Fi on an ESP32 or Pico W, without reflashing.
+// Wi-Fi: `tools/mcu wifi PORT SSID PASSWORD` once over USB; the board remembers it.
 //
 // Arduino IDE: open this folder, pick your board and port, Upload. Serial Monitor at 115200.
 // On a Pico, choose a Flash Size with room for a filesystem so uploads survive a reset.
 
 #include <Arduino.h>
+#include <stdio.h>
 
 #if defined(ESP32) || defined(ARDUINO_ARCH_RP2040)
 #include <LittleFS.h>
@@ -13,14 +15,20 @@
 #endif
 
 extern "C" {
+#include "src/vein_abi.h"
 #include "src/vein_board.h"
 #include "src/vein_host.h"
 #include "src/vein_proto.h"
 }
 #include "src/default_app.h"
+#include "src/vein_board_arduino.h"
 
-bool vein_upload_waiting();
-void vein_upload_clear();
+#if VEIN_HAS_WIFI
+#include <WiFi.h>
+#if defined(ESP32)
+#include <ESPmDNS.h>
+#endif
+#endif
 
 #if defined(ESP32)
 #if !defined(ESP_ARDUINO_VERSION_MAJOR) || ESP_ARDUINO_VERSION_MAJOR < 3
@@ -35,9 +43,10 @@ SET_LOOP_TASK_STACK_SIZE(48 * 1024);
 #define VEIN_MAX_PROGRAM (48u * 1024u)
 #endif
 
-#define VEIN_RUNNER_VERSION "0.1.0"
+#define VEIN_RUNNER_VERSION "0.2.0"
 #define VEIN_BAUD 115200
 static const char PROGRAM_PATH[] = "/vein.wasm";
+static const char WIFI_PATH[] = "/wifi.txt";
 
 static const uint8_t* program = nullptr;
 static uint32_t program_len = 0;
@@ -62,20 +71,22 @@ static unsigned long free_heap() {
 #endif
 }
 
-// --- serial upload (src/vein_proto.h) ---
+// --- uploads and settings, over serial or the network (src/vein_proto.h) ---
 
-static int serial_read(void*, uint32_t timeout_ms) {
+static int stream_read(void* ctx, uint32_t timeout_ms) {
+    Stream* s = (Stream*)ctx;
     unsigned long start = millis();
-    while (Serial.available() <= 0) {
+    while (s->available() <= 0) {
         if (millis() - start >= timeout_ms) return -1;
         delay(1);
     }
-    return Serial.read();
+    return s->read();
 }
 
-static void serial_write(void*, const uint8_t* bytes, size_t len) {
-    Serial.write(bytes, len);
-    Serial.flush();
+static void stream_write(void* ctx, const uint8_t* bytes, size_t len) {
+    Stream* s = (Stream*)ctx;
+    s->write(bytes, len);
+    s->flush();
 }
 
 static uint8_t* upload_alloc(void*, uint32_t size) {
@@ -97,9 +108,8 @@ static void save_program() {
 #endif
 }
 
-static void receive_upload() {
-    vein_upload_clear();
-    vp_io io = {nullptr, serial_read, serial_write, upload_alloc};
+static void receive_upload(Stream* from) {
+    vp_io io = {from, stream_read, stream_write, upload_alloc};
     uint8_t* bytes = nullptr;
     uint32_t len = 0;
     const char* err = nullptr;
@@ -116,6 +126,91 @@ static void receive_upload() {
     program_len = len;
     finished = false;
     save_program();
+}
+
+// --- Wi-Fi ---
+
+static void wifi_connect(const char* ssid, const char* pass) {
+#if VEIN_HAS_WIFI
+    say("wifi: connecting to ", ssid);
+    WiFi.mode(WIFI_STA);
+    WiFi.begin(ssid, pass);
+    unsigned long start = millis();
+    while (WiFi.status() != WL_CONNECTED && millis() - start < 15000) {
+        vb_poll();
+        delay(100);
+    }
+    if (WiFi.status() != WL_CONNECTED) {
+        say("wifi: could not connect; programs run without a network");
+        return;
+    }
+    char line[96];
+    String ip = WiFi.localIP().toString();
+#if defined(ESP32)
+    char name[24];
+    snprintf(name, sizeof name, "vein-%06lx", (unsigned long)(ESP.getEfuseMac() & 0xFFFFFF));
+    MDNS.begin(name);
+    snprintf(line, sizeof line, "%s (%s.local), uploads on port %d", ip.c_str(), name, VEIN_UPLOAD_PORT);
+#else
+    snprintf(line, sizeof line, "%s, uploads on port %d", ip.c_str(), VEIN_UPLOAD_PORT);
+#endif
+    say("wifi: connected, ", line);
+    vein_net_started();
+#else
+    (void)ssid;
+    (void)pass;
+    say("this board has no Wi-Fi");
+#endif
+}
+
+static void wifi_start_saved() {
+#if defined(VEIN_HAS_FS) && VEIN_HAS_WIFI
+    if (!fs_ok || !LittleFS.exists(WIFI_PATH)) return;
+    File f = LittleFS.open(WIFI_PATH, "r");
+    if (!f) return;
+    char buf[200];
+    size_t n = f.read((uint8_t*)buf, sizeof buf - 1);
+    f.close();
+    buf[n] = 0;
+    char* pass = strchr(buf, '\n');
+    if (!pass) return;
+    *pass++ = 0;
+    char* end = strchr(pass, '\n');
+    if (end) *end = 0;
+    wifi_connect(buf, pass);
+#endif
+}
+
+static void receive_wifi(Stream* from) {
+    vp_io io = {from, stream_read, stream_write, upload_alloc};
+    char ssid[64], pass[96];
+    const char* err = nullptr;
+    if (vp_receive_wifi(&io, ssid, sizeof ssid, pass, sizeof pass, &err) != 0) {
+        say("wifi settings failed: ", err);
+        return;
+    }
+#ifdef VEIN_HAS_FS
+    if (fs_ok) {
+        File f = LittleFS.open(WIFI_PATH, "w");
+        if (f) {
+            f.print(ssid);
+            f.print("\n");
+            f.print(pass);
+            f.print("\n");
+            f.close();
+        }
+    }
+#endif
+    wifi_connect(ssid, pass);
+}
+
+static void handle_pending() {
+    int kind = vein_pending_kind();
+    Stream* from = vein_pending_stream();
+    vein_pending_clear();
+    if (from == nullptr) return;
+    if (kind == VP_UPLOAD) receive_upload(from);
+    if (kind == VP_WIFI) receive_wifi(from);
 }
 
 static void load_program() {
@@ -152,7 +247,7 @@ void setup() {
     analogReadResolution(12);
 #endif
     Serial.println();
-    Serial.print("vein-runner " VEIN_RUNNER_VERSION " ready: ABI 1, programs up to ");
+    Serial.print("vein-runner " VEIN_RUNNER_VERSION " ready: ABI 2, programs up to ");
     Serial.print(VEIN_MAX_PROGRAM / 1024);
     Serial.print(" KB, free heap ");
     Serial.println(free_heap());
@@ -164,15 +259,17 @@ void setup() {
 #endif
     if (!fs_ok) say("no filesystem: uploads last until the next reset");
 #endif
-    // The uploader resets most boards when it opens the port: listen before running anything.
+    // The uploader resets most boards when it opens the port: listen before anything else.
     start = millis();
     while (millis() - start < 1500 && !vb_poll()) delay(5);
-    if (!vein_upload_waiting()) load_program();
+    if (vein_pending_kind()) handle_pending();
+    wifi_start_saved();
+    if (program == nullptr) load_program();
 }
 
 void loop() {
-    if (vein_upload_waiting()) {
-        receive_upload();
+    if (vein_pending_kind()) {
+        handle_pending();
         return;
     }
     if (finished || program == nullptr) {

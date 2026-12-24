@@ -283,10 +283,26 @@ pub fn Mqtt.poll(mut m: Mqtt, timeout: std.time.Duration) -> Option<MqttMessage>
     }
 }
 
-/// Keeps the connection alive; call it more often than the keep-alive interval.
-pub fn Mqtt.ping(m: Mqtt) needs { Net } fails { Error } {
+/// Keeps the connection alive and checks it: sends a ping and waits up to 5 s for the answer,
+/// failing `Disconnected` without one. Call it more often than the keep-alive interval. Messages
+/// that arrive meanwhile stay for `poll`.
+pub fn Mqtt.ping(mut m: Mqtt) needs { Net, std.sys.Clock } fails { Error } {
     let ping: [u8; 2] = [0xC0u8, 0x00u8]
     Net.send(m.conn, ping)?
+    let kept: Vec<u8> = []
+    let limit: u64 = std.time.seconds(5).ns.to_u64()
+    let start: u64 = std.sys.Clock.now()
+    loop {
+        let spent: u64 = std.sys.Clock.now() - start
+        if spent >= limit { fail .Disconnected }
+        let .Some(f) = mqtt_next(mut m, std.time.nanos(limit - spent))? else { fail .Disconnected }
+        if (f.kind & 0xF0) == 0xD0 { break }
+        if (f.kind & 0xF0) == 0x30 {
+            for b in mqtt_packet(f.kind, f.body.view_of()).view_of() { kept.push(b) }
+        }
+    }
+    for b in m.inbox.view_of() { kept.push(b) }
+    m.inbox = kept
 }
 
 /// Says goodbye and closes the connection (closed even when the goodbye fails).

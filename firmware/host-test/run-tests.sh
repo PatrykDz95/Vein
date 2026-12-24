@@ -1,7 +1,8 @@
 #!/bin/sh
 # Runs real Blood programs through vein-runner's portable core on a simulated board:
 # builds the board examples to WebAssembly, builds vein-sim, checks what each program does,
-# uploads one over a pseudo-terminal with tools/upload, and compile-checks the firmware.
+# uploads over a pseudo-terminal and over TCP with tools/upload, publishes to a fake MQTT
+# broker, and compile-checks the firmware.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
@@ -10,7 +11,7 @@ trap 'rm -rf "$out"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 expect() { grep -qF -- "$2" "$1" || { cat "$1" >&2; fail "expected '$2' in $(basename "$1")"; }; }
 
-for p in mcublink mculamp mcuweather; do
+for p in mcublink mculamp mcuweather mcuparking mcunet; do
     "$root/tools/build-mcu.sh" "$p.vein_main" "$out/$p.wasm" > /dev/null
 done
 "$here/build.sh" "$out/vein-sim" > /dev/null
@@ -36,6 +37,26 @@ expect "$out/nodisplay.txt" "log: weather: BME280 found, no display"
 
 "$out/vein-sim" --stop-after 1000 "$out/mcuweather.wasm" > "$out/nosensor.txt" || true
 expect "$out/nosensor.txt" "log: weather: no BME280 at 0x76 or 0x77"
+
+# An obstacle 20 cm away: seven of eight LEDs, the last lit ones red.
+"$out/vein-sim" --pulse 5=1166 --stop-after 250 "$out/mcuparking.wasm" > "$out/parking.txt"
+expect "$out/parking.txt" "log: parking: 19 cm"
+expect "$out/parking.txt" "STRIP 13: 8 LEDs 003200 003200 003200 3e2500 3e2500 3e2500 450000 000000"
+"$out/vein-sim" --stop-after 250 "$out/mcuparking.wasm" > "$out/parking-clear.txt"
+expect "$out/parking-clear.txt" "STRIP 13: 8 LEDs 000000 000000"
+
+# The MQTT weather program against a broker on this machine: three readings arrive.
+python3 "$here/fake_broker.py" 18883 3 > "$out/broker.txt" 2>&1 &
+broker=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q '^PORT ' "$out/broker.txt" && break; sleep 0.3; done
+"$out/vein-sim" --bme280 --connect-to 127.0.0.1:18883 --stop-after 40000 "$out/mcunet.wasm" > "$out/mqtt.txt" || true
+wait "$broker" || true
+expect "$out/mqtt.txt" "log: mqtt: connected to 192.168.1.10, publishing on vein/weather"
+expect "$out/broker.txt" "CONNECT vein-weather"
+expect "$out/broker.txt" 'PUBLISH vein/weather {"temperature":25.08,"pressure":1006.53,"humidity":54.9}'
+expect "$out/broker.txt" "DONE 3"
+"$out/vein-sim" --bme280 --offline --stop-after 40000 "$out/mcunet.wasm" > "$out/mqtt-offline.txt" || true
+expect "$out/mqtt-offline.txt" "log: mqtt: no Wi-Fi; set it once with: tools/mcu wifi PORT SSID PASSWORD"
 
 # A simulated board on a pseudo-terminal, as vein-runner on USB: prints "PTY <path>".
 serve() {
@@ -70,19 +91,41 @@ wait "$watcher" 2> /dev/null || true
 kill "$sim" 2> /dev/null || true
 [ "$(grep -c received "$out/pty.txt")" -eq 2 ] || { cat "$out/watch.txt" >&2; fail "watch should upload once at start and once after the save"; }
 
+# Wi-Fi settings over USB, then a program: the board keeps waiting while no one has the port.
+serve --uploads 1 --stop-after 1000
+VEIN_WATCH_SECONDS=2 "$root/tools/mcu" wifi "$pty" "Dom 5G" "tajne-haslo" > "$out/wifi.txt" 2>&1 || { cat "$out/wifi.txt" >&2; fail "wifi"; }
+VEIN_WATCH_SECONDS=2 "$root/tools/mcu" run "$root/examples/mcublink" "$pty" > "$out/after-wifi.txt" 2>&1 || true
+wait "$sim" || true
+expect "$out/wifi.txt" "upload: Wi-Fi settings saved on the board; it is connecting"
+expect "$out/wifi.txt" "board: vein: wifi: connected"
+expect "$out/pty.txt" "wifi: Dom 5G (11-character password)"
+expect "$out/after-wifi.txt" "bytes sent, the board runs the new program"
+
+# Over the network, as vein-runner on Wi-Fi takes uploads on port 4242.
+"$out/vein-sim" --tcp 14242 --uploads 1 --stop-after 1000 > "$out/tcp.txt" 2>&1 &
+sim=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q '^TCP ' "$out/tcp.txt" && break; sleep 0.3; done
+VEIN_WATCH_SECONDS=2 "$root/tools/mcu" run "$root/examples/mcublink" tcp:127.0.0.1:14242 > "$out/tcp-upload.txt" 2>&1 || true
+wait "$sim" || true
+expect "$out/tcp-upload.txt" "bytes sent, the board runs the new program"
+expect "$out/tcp-upload.txt" "board: Hello from Blood!"
+expect "$out/tcp.txt" "received 65"
+
 # The firmware's C and C++ against the Arduino API as the ESP32 and Pico cores declare it.
 src="$root/firmware/vein-runner/src"
 stubs="$here/arduino-stubs"
-for board in -DESP32 -DARDUINO_ARCH_RP2040 -DARDUINO_GENERIC; do
-    c++ -std=gnu++17 -Wall -Wextra -Werror -Wno-unused-parameter -fsyntax-only -DARDUINO=10819 "$board" \
+for board in -DESP32 -DARDUINO_ARCH_RP2040 "-DARDUINO_ARCH_RP2040 -DARDUINO_RASPBERRY_PI_PICO_W" -DARDUINO_GENERIC; do
+    # shellcheck disable=SC2086 # $board may hold two defines
+    c++ -std=gnu++17 -Wall -Wextra -Werror -Wno-unused-parameter -fsyntax-only -DARDUINO=10819 $board \
         -I"$stubs" -I"$src" "$src/vein_board_arduino.cpp"
+    # shellcheck disable=SC2086
     (cd "$root/firmware/vein-runner" && c++ -std=gnu++17 -Wall -Wextra -Werror -Wno-unused-parameter -fsyntax-only \
-        -DARDUINO=10819 "$board" -I"$stubs" -x c++ vein-runner.ino)
+        -DARDUINO=10819 $board -I"$stubs" -x c++ vein-runner.ino)
 done
 if command -v arm-none-eabi-gcc > /dev/null; then
     for f in "$src"/vein_host.c "$src"/vein_proto.c "$src"/wasm3/*.c; do
         arm-none-eabi-gcc -mcpu=cortex-m0plus -mthumb -Os -std=gnu11 -DARDUINO=10819 -Dd_m3HasPosixHost=0 \
-            -I"$src" -I"$src/wasm3" -c "$f" -o "$out/arm.o"
+            -I"$src" -c "$f" -o "$out/arm.o"
     done
     echo "cross-compiled the core for Cortex-M0+"
 fi

@@ -97,3 +97,28 @@ test "HostNet talks TCP through the operating system" {
         }
     }
 }
+
+test "a ping waits for the broker's answer and keeps messages that come first" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        let connack: [u8; 4] = [0x20u8, 2u8, 0u8, 0u8]
+        vein.BoardBench.net_reply(connack, false)
+        let m = Mqtt.connect("broker", 1883, "t", 60)?
+        let msg = mqtt_publish_packet("a/b", "hi", false)
+        vein.BoardBench.net_reply(msg.view_of(), false)
+        let pong: [u8; 2] = [0xD0u8, 0u8]
+        vein.BoardBench.net_reply(pong, false)
+        m.ping()?
+        let got = m.poll(std.time.millis(200))?
+        assert got is .Some(g) && g.topic == "a/b"
+    }
+}
+
+test "a ping without an answer means the broker is gone" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        let connack: [u8; 4] = [0x20u8, 2u8, 0u8, 0u8]
+        vein.BoardBench.net_reply(connack, false)
+        let m = Mqtt.connect("broker", 1883, "t", 60)?
+        let r = try m.ping()
+        assert r is .Err(.Disconnected)
+    }
+}

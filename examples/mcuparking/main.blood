@@ -1,0 +1,78 @@
+namespace mcuparking
+
+// A parking sensor: an HC-SR04 measures the distance, a WS2812 strip shows it. The closer the
+// obstacle, the more LEDs light, from green through yellow to red.
+
+pub const TRIG: u32 = 4
+pub const ECHO: u32 = 5
+pub const STRIP: u32 = 13
+pub const LEDS: u64 = 8
+/// From here on, LEDs start to light.
+pub const FAR_MM: u32 = 1000
+/// At this distance or closer, all of them do.
+pub const NEAR_MM: u32 = 100
+
+/// How many of `leds` light at `mm`.
+pub fn lit(mm: u32, leds: u64) -> u64 {
+    if mm >= FAR_MM { return 0 }
+    if mm <= NEAR_MM { return leds }
+    let span: u64 = (FAR_MM - NEAR_MM).to_u64()
+    ((FAR_MM - mm).to_u64() * leds + span / 2) / span
+}
+
+/// LED `i` of `leds`: green for the first third, yellow, then red.
+pub fn colour(i: u64, leds: u64) -> [u8; 3] {
+    if i * 3 < leds { return [0u8, 160u8, 0u8] }
+    if i * 3 < leds * 2 { return [200u8, 120u8, 0u8] }
+    [220u8, 0u8, 0u8]
+}
+
+/// One measurement shown on the strip. Returns the distance, if anything echoed.
+pub fn step(mut strip: vein.Strip) -> Option<u32> needs { vein.Gpio, vein.Pulse, vein.LedStrip, std.sys.Clock } fails { vein.Error } {
+    let d: Option<u32> = vein.hcsr04_mm(TRIG, ECHO)?
+    let n: u64 = match d {
+        .Some(mm) => lit(mm, strip.len()),
+        .None => 0,
+    }
+    strip.clear()
+    for i in 0..n {
+        let c = colour(i, strip.len())
+        strip.set(i, c[0], c[1], c[2])
+    }
+    strip.show()?
+    d
+}
+
+pub fn run() needs { vein.Gpio, vein.Pulse, vein.LedStrip, std.sys.Clock, vein.BoardHal } fails { vein.Error } {
+    let strip = vein.Strip.new(STRIP, LEDS)
+    strip.brightness = 80
+    vein.board_log("parking: HC-SR04 on GPIO $TRIG/$ECHO, $LEDS LEDs on GPIO $STRIP")
+    let last: u32 = 0
+    let running: bool = true
+    loop {
+        if !running { break }
+        if step(mut strip)? is .Some(mm) {
+            if mm + 50 < last || mm > last + 50 {
+                vein.board_log("parking: ${mm / 10} cm")
+                last = mm
+            }
+        }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+}
+
+/// The firmware calls this after loading the program.
+@export("vein_main")
+pub fn vein_main() -> i32 {
+    provide { std.Unsafe, vein.BoardSys, vein.BoardImports, vein.BoardClock, vein.Board } {
+        try {
+            run()?
+            0i32
+        } catch {
+            e => {
+                vein.board_log("parking: $e")
+                1i32
+            },
+        }
+    }
+}
