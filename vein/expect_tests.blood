@@ -1,0 +1,95 @@
+namespace vein
+
+// Drivers against the command sequences in their datasheets, on expectation mocks.
+
+test "BH1750 follows its datasheet: power on, continuous high resolution, then two bytes" {
+    provide { vein.I2cExpect } {
+        // Datasheet "Measurement sequence example": 0x01 power on, 0x10 continuous H-resolution;
+        // a reading of 1000_0011_1001_0000 (33680) is 33680 / 1.2 = 28067 lx.
+        vein.I2cExpectBench.expect(vein.I2cOp.write(0x23, [0x01u8]))
+        vein.I2cExpectBench.expect(vein.I2cOp.write(0x23, [0x10u8]))
+        vein.I2cExpectBench.expect(vein.I2cOp.read(0x23, [0x83u8, 0x90u8]))
+        vein.bh1750_open(0x23)?
+        assert vein.bh1750_lux(0x23)? == 28066
+        assert vein.I2cExpectBench.done() == ""
+    }
+}
+
+test "MCP3008 sends start, single-ended channel, and reads ten bits" {
+    provide { vein.SpiExpect } {
+        // Datasheet figure 6-1: start bit, then SGL/DIFF=1 and D2..D0 in the next byte's high
+        // nibble; the result's top two bits end the second byte.
+        vein.SpiExpectBench.expect(vein.SpiOp.transfer([0x01u8, 0xB0u8, 0x00u8], [0x00u8, 0x02u8, 0x9Au8]))
+        assert vein.mcp3008_read(3)? == 666
+        assert vein.SpiExpectBench.done() == ""
+    }
+}
+
+test "a transaction that differs from the expected one fails and says how" {
+    provide { vein.I2cExpect } {
+        vein.I2cExpectBench.expect(vein.I2cOp.write(0x23, [0x07u8]))
+        let r = try vein.bh1750_open(0x23)
+        assert r is .Err(.Protocol { byte: 0 })
+        assert vein.I2cExpectBench.done() == "transaction 1: expected write [07] to 0x23, got write [01] to 0x23"
+    }
+}
+
+test "a read of the wrong length, or from the wrong address, is a mismatch" {
+    provide { vein.I2cExpect } {
+        vein.I2cExpectBench.expect(vein.I2cOp.read(0x23, [0x00u8, 0x00u8, 0x00u8]))
+        let r = try vein.bh1750_lux(0x23)
+        assert r is .Err(.Protocol { byte: 0 })
+        assert vein.I2cExpectBench.done() == "transaction 1: expected read 3 bytes from 0x23, got read 2 bytes from 0x23"
+    }
+    provide { vein.I2cExpect } {
+        vein.I2cExpectBench.expect(vein.I2cOp.write_read(0x76, [0xD0u8], [0x60u8]))
+        let r = try vein.read_reg(0x77, 0xD0)
+        assert r is .Err(.Protocol { byte: 0 })
+        assert vein.I2cExpectBench.done() == "transaction 1: expected write [d0] and read 1 bytes from 0x76, got write [d0] and read 1 bytes from 0x77"
+    }
+}
+
+test "expected transactions that never happen, and extra ones, are reported" {
+    provide { vein.I2cExpect } {
+        vein.I2cExpectBench.expect(vein.I2cOp.write(0x23, [0x01u8]))
+        vein.I2cExpectBench.expect(vein.I2cOp.write(0x23, [0x10u8]))
+        let on: [u8; 1] = [0x01u8]
+        vein.I2c.write(0x23, on)?
+        assert vein.I2cExpectBench.done() == "1 expected transaction(s) never happened, from transaction 2 on"
+    }
+    provide { vein.I2cExpect } {
+        let r = try vein.bh1750_open(0x23)
+        assert r is .Err(.Protocol { byte: 0 })
+        assert vein.I2cExpectBench.done() == "transaction 1: none expected, got write [01] to 0x23"
+    }
+}
+
+test "an expected transaction can answer with an error, as a missing device does" {
+    provide { vein.I2cExpect } {
+        vein.I2cExpectBench.expect(vein.I2cOp.write(0x23, [0x01u8]).failing(.NoAck { addr: 0x23 }))
+        let r = try vein.bh1750_open(0x23)
+        assert r is .Err(.NoAck { addr: 0x23 })
+        assert vein.I2cExpectBench.done() == ""
+    }
+}
+
+test "a register read through write_read, and SPI mismatches" {
+    provide { vein.I2cExpect } {
+        vein.I2cExpectBench.expect(vein.I2cOp.write_read(0x76, [0xD0u8], [0x60u8]))
+        assert vein.read_reg(0x76, 0xD0)? == 0x60
+        assert vein.I2cExpectBench.done() == ""
+    }
+    provide { vein.SpiExpect } {
+        vein.SpiExpectBench.expect(vein.SpiOp.transfer([0x01u8, 0x80u8, 0x00u8], [0u8, 0u8, 0u8]))
+        let r = try vein.mcp3008_read(1)
+        assert r is .Err(.Protocol { byte: 0 })
+        assert vein.SpiExpectBench.done() == "transfer 1: expected transfer [01 80 00] (reading 3 bytes), got transfer [01 90 00] (reading 3 bytes)"
+    }
+}
+
+test "bytes print as hex" {
+    let b: [u8; 3] = [0x01u8, 0xA2u8, 0xFFu8]
+    assert vein.hex_bytes(b) == "[01 a2 ff]"
+    let none: [u8; 0] = []
+    assert vein.hex_bytes(none) == "[]"
+}

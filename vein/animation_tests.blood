@@ -1,0 +1,151 @@
+namespace vein
+
+priv const ALL_EASINGS: [vein.Easing; 10] = [.Linear, .InQuad, .OutQuad, .InOutQuad, .InCubic, .OutCubic, .InOutCubic, .InSine, .OutSine, .InOutSine]
+
+test "every easing starts at 0, ends at 1000, never goes back, and clamps" {
+    for e in ALL_EASINGS {
+        assert vein.ease(e, 0) == 0
+        assert vein.ease(e, 1000) == 1000
+        assert vein.ease(e, 5000) == 1000
+        let last: u32 = 0
+        for step in 0..101u32 {
+            let v: u32 = vein.ease(e, step * 10)
+            assert v >= last
+            assert v <= 1000
+            last = v
+        }
+    }
+}
+
+test "easing midpoints match the curves" {
+    assert vein.ease(.Linear, 500) == 500
+    assert vein.ease(.InQuad, 500) == 250
+    assert vein.ease(.OutQuad, 500) == 750
+    assert vein.ease(.InOutQuad, 500) == 500
+    assert vein.ease(.InOutQuad, 250) == 125
+    assert vein.ease(.InCubic, 500) == 125
+    assert vein.ease(.OutCubic, 500) == 875
+    assert vein.ease(.InOutCubic, 500) == 500
+    assert vein.ease(.InOutCubic, 250) == 63
+    // 1 - cos(45 degrees) = 0.2929, sin(45 degrees) = 0.7071
+    assert vein.ease(.InSine, 500) == 293
+    assert vein.ease(.OutSine, 500) == 707
+    assert vein.ease(.InOutSine, 500) == 500
+    // (1 - cos(45 degrees)) / 2 = 0.1464
+    assert vein.ease(.InOutSine, 250) == 147
+}
+
+test "keyframes ease from one to the next and hold at the ends" {
+    let keys: [vein.Keyframe; 3] = [
+        vein.Keyframe { at_ms: 100, value: 0, easing: .Linear },
+        vein.Keyframe { at_ms: 1100, value: 1800, easing: .Linear },
+        vein.Keyframe { at_ms: 2100, value: 900, easing: .InQuad },
+    ]
+    assert vein.keyframe_value(keys, 0) == 0
+    assert vein.keyframe_value(keys, 100) == 0
+    assert vein.keyframe_value(keys, 350) == 450
+    assert vein.keyframe_value(keys, 1100) == 1800
+    // halfway down, in-quad: a quarter of the way, 1800 - 900 / 4
+    assert vein.keyframe_value(keys, 1600) == 1575
+    assert vein.keyframe_value(keys, 2100) == 900
+    assert vein.keyframe_value(keys, 9999) == 900
+}
+
+test "cue points place keyframes as fractions of a segment" {
+    assert vein.cue(2000, 0) == 0
+    assert vein.cue(2000, 250) == 500
+    assert vein.cue(2000, 1000) == 2000
+    assert vein.cue(2000, 1500) == 2000
+}
+
+test "an animation sorts its keyframes and reports every track at a time" {
+    let a = vein.Animation.new()
+    let late_first: [vein.Keyframe; 2] = [
+        vein.Keyframe { at_ms: 1000, value: 1800, easing: .Linear },
+        vein.Keyframe { at_ms: 0, value: 0, easing: .Linear },
+    ]
+    let fade: [vein.Keyframe; 2] = [
+        vein.Keyframe { at_ms: 0, value: 1000, easing: .Linear },
+        vein.Keyframe { at_ms: 500, value: 0, easing: .OutQuad },
+    ]
+    a.track(.Servo(vein.Servo { channel: 0 }), late_first)
+    a.track(.Brightness(3), fade)
+    assert a.duration_ms() == 1000
+    let mid = a.at(250)
+    assert mid.len() == 2
+    assert mid[0] == 450
+    // out-quad, halfway: 75 % of the way from 1000 to 0
+    assert mid[1] == 250
+    let end = a.at(1000)
+    assert end[0] == 1800 && end[1] == 0
+}
+
+test "servo pulses in tenths of a degree" {
+    let s = vein.Servo { channel: 0 }
+    assert vein.servo_pulse_tenths_ns(s, 0) == 500_000
+    assert vein.servo_pulse_tenths_ns(s, 900) == 1_500_000
+    assert vein.servo_pulse_tenths_ns(s, 1800) == 2_500_000
+    assert vein.servo_pulse_tenths_ns(s, 455) == 1_005_555
+    assert vein.servo_pulse_tenths_ns(s, -50) == 500_000
+    assert vein.servo_pulse_tenths_ns(s, 9000) == 2_500_000
+}
+
+test "playing writes a frame every 20 ms at 50 Hz, ending exactly on the last keyframe" {
+    provide { std.sys.Clock.Test, vein.PwmLog } {
+        let a = vein.Animation.new()
+        let sweep: [vein.Keyframe; 2] = [
+            vein.Keyframe { at_ms: 0, value: 0, easing: .Linear },
+            vein.Keyframe { at_ms: 100, value: 1800, easing: .Linear },
+        ]
+        let glow: [vein.Keyframe; 2] = [
+            vein.Keyframe { at_ms: 0, value: 0, easing: .Linear },
+            vein.Keyframe { at_ms: 90, value: 900, easing: .Linear },
+        ]
+        a.track(.Servo(vein.Servo { channel: 1 }), sweep)
+        a.track(.Brightness(2), glow)
+        a.play(50)?
+        let w = vein.PwmLogProbe.writes()
+        // frames at 0, 20, 40, 60, 80 and 100 ms, two channels each
+        assert w.len() == 12
+        assert w[0] == vein.PwmWrite { at_ns: 0, channel: 1, duty_ns: 500_000 }
+        assert w[1] == vein.PwmWrite { at_ns: 0, channel: 2, duty_ns: 0 }
+        // 40 ms: the servo is 40 % of the way (72 degrees), the LED at 40 % brightness
+        assert w[4] == vein.PwmWrite { at_ns: 40_000_000, channel: 1, duty_ns: 1_300_000 }
+        assert w[5] == vein.PwmWrite { at_ns: 40_000_000, channel: 2, duty_ns: 400_000 }
+        // the last frame: both at their final keyframes
+        assert w[10] == vein.PwmWrite { at_ns: 100_000_000, channel: 1, duty_ns: 2_500_000 }
+        assert w[11] == vein.PwmWrite { at_ns: 100_000_000, channel: 2, duty_ns: 900_000 }
+    }
+}
+
+test "the last frame lands on the end even when it falls between frames" {
+    provide { std.sys.Clock.Test, vein.PwmLog } {
+        let a = vein.Animation.new()
+        let keys: [vein.Keyframe; 2] = [
+            vein.Keyframe { at_ms: 0, value: 0, easing: .Linear },
+            vein.Keyframe { at_ms: 50, value: 1000, easing: .Linear },
+        ]
+        a.track(.Brightness(0), keys)
+        a.play(50)?
+        let w = vein.PwmLogProbe.writes()
+        // 0, 20, 40, then 50 ms
+        assert w.len() == 4
+        assert w[3].at_ns == 50_000_000
+        assert w[3].duty_ns == 1_000_000
+    }
+}
+
+test "an animation plays on the simulated board too" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        let a = vein.Animation.new()
+        let keys: [vein.Keyframe; 2] = [
+            vein.Keyframe { at_ms: 0, value: 0, easing: .Linear },
+            vein.Keyframe { at_ms: 200, value: 900, easing: .InOutSine },
+        ]
+        a.track(.Servo(vein.Servo { channel: 18 }), keys)
+        a.play(50)?
+        assert vein.BoardBench.now_us() >= 200_000
+        assert vein.BoardBench.pwm_of(18).freq_hz == 50
+        assert vein.BoardBench.pwm_of(18).duty > 0
+    }
+}
