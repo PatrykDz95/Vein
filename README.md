@@ -68,7 +68,7 @@ the services Vein uses (`.Clock`, `.Fs`, `.Env`) and allows its C calls (`ioctl`
 Package {
     name: "app"
     entry: "app.main"
-    deps: [Dep { name: "vein", source: .Git { url: "https://github.com/PatrykDz95/vein", branch: "main", path: "vein" }, caps: [.Clock, .Fs, .Env], allow_ffi: true }]
+    deps: [Dep { name: "vein", source: .Git { url: "https://github.com/PatrykDz95/vein", tag: "v0.1.0", path: "vein" }, caps: [.Clock, .Fs, .Env], allow_ffi: true }]
 }
 ```
 

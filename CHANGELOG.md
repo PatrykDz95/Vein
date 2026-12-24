@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0 (2026-12-24)
 
 - `vein.Gpio` service: `set`, `get`, `wait_edge`
 - `vein.Sim`: in-memory pins with a timestamped write log and queued edges
