@@ -104,9 +104,15 @@ blood run weather.main -- esp32 /dev/ttyUSB0
 
 ## ESP32 and Arduino
 
+Blood does not compile for microcontrollers, so the board runs the stock ConfigurableFirmata
+firmware and your Blood program runs on the computer it is plugged into, driving the board's pins
+over USB.
+
 Flash ConfigurableFirmata: in the Arduino IDE, install the ConfigurableFirmata library and upload
-its `ConfigurableFirmata` example. `vein.Serial` defaults to 115200 baud in the examples; use the
-same speed as the sketch (StandardFirmata uses 57600). Edges are detected on the host from the
+its `ConfigurableFirmata` example. The examples talk at 57600 baud, the sketch's speed; if yours
+calls `Firmata.begin` with another, pass it after the port: `-- esp32 /dev/ttyUSB0 115200`.
+ConfigurableFirmata leaves its servo module out on ESP32, so `servo_angle` needs another board.
+Step by step, with wiring: [docs/first-run.md](docs/first-run.md). Edges are detected on the host from the
 board's reports, so expect a few milliseconds of latency. I2C uses the board's default pins (GPIO 21
 SDA, GPIO 22 SCL on an ESP32). Firmata does not report a missing device on writes, only on reads.
 

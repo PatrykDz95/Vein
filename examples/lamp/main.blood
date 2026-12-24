@@ -12,17 +12,22 @@ pub fn cycle() -> bool needs { vein.Gpio, std.sys.Clock } fails { vein.Error } {
     vein.lamp_step(PIR, LED, std.time.seconds(30))?
 }
 
-/// Repeats `cycle` until something fails.
-priv fn run_forever() needs { vein.Gpio, std.sys.Clock } fails { vein.Error } {
+priv fn say(line: str) needs { std.sys.Stdio } fails { vein.Error } {
+    std.sys.Stdio.write_out("$line\n") catch { e => fail .Io { code: vein.io_code(e) } }
+}
+
+/// Repeats `cycle` until something fails, saying what it does.
+priv fn run_forever() needs { vein.Gpio, std.sys.Clock, std.sys.Stdio } fails { vein.Error } {
+    say("lamp: waiting for motion on line $PIR, light on line $LED")?
     let running: bool = true
     loop {
         if !running { break }
-        let _ = cycle()?
+        if cycle()? { say("lamp: motion, the light was on for 30 s")? }
     }
 }
 
 /// Runs the motion lamp. `lamp` or `lamp pi` uses the Raspberry Pi's own pins;
-/// `lamp esp32 /dev/ttyUSB0` drives an ESP32 running ConfigurableFirmata over USB.
+/// `lamp esp32 /dev/ttyUSB0 [baud]` drives an ESP32 running ConfigurableFirmata over USB.
 pub fn main() -> u8 needs { std.sys.Stdio } {
     try {
         provide { std.sys.Host } {
@@ -30,7 +35,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             let target: str = args.get_cloned(0) ?? "pi"
             if target == "esp32" {
                 let port: str = args.get_cloned(1) ?? "/dev/ttyUSB0"
-                provide { vein.SerialSys, vein.Serial(port, 115200), vein.Firmata } { run_forever()? }
+                provide { vein.SerialSys, vein.Serial(port, vein.baud_or_default(args.get_cloned(2))), vein.Firmata } { run_forever()? }
             } else {
                 provide { vein.GpioSys, vein.Linux } { run_forever()? }
             }

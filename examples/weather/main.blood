@@ -14,7 +14,7 @@ pub fn watch(addr: u8, every: std.time.Duration, count: u64) -> u64 needs { vein
 }
 
 /// Reads a BME280 every two seconds. `weather` or `weather pi` uses the Raspberry Pi's
-/// /dev/i2c-1 (SDA on pin 3, SCL on pin 5); `weather esp32 /dev/ttyUSB0` uses an ESP32 running
+/// /dev/i2c-1 (SDA on pin 3, SCL on pin 5); `weather esp32 /dev/ttyUSB0 [baud]` uses an ESP32 running
 /// ConfigurableFirmata (SDA on GPIO 21, SCL on GPIO 22). Add `0x77` for the alternate address.
 pub fn main() -> u8 needs { std.sys.Stdio } {
     try {
@@ -24,7 +24,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             let addr: u8 = if args.contains("0x77") { vein.BME280_ADDR_ALT } else { vein.BME280_ADDR }
             if target == "esp32" {
                 let port: str = args.get_cloned(1) ?? "/dev/ttyUSB0"
-                provide { vein.SerialSys, vein.Serial(port, 115200), vein.Firmata } { let _ = watch(addr, std.time.seconds(2), 0)? }
+                provide { vein.SerialSys, vein.Serial(port, vein.baud_or_default(args.get_cloned(2))), vein.Firmata } { let _ = watch(addr, std.time.seconds(2), 0)? }
             } else {
                 provide { vein.I2cSys, vein.LinuxI2c("/dev/i2c-1") } { let _ = watch(addr, std.time.seconds(2), 0)? }
             }

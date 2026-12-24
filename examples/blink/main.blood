@@ -1,18 +1,36 @@
 namespace blink
 
-/// Blinks an LED on GPIO 18 (physical pin 12) ten times on a Raspberry Pi.
+/// Blinks the LED on `line` ten times, a quarter second on and off.
+pub fn blink(line: u32) needs { vein.Gpio, std.sys.Clock } fails { vein.Error } {
+    for _ in 0..10u64 {
+        vein.Gpio.set(line, true)?
+        std.sys.Clock.sleep(std.time.millis(250))
+        vein.Gpio.set(line, false)?
+        std.sys.Clock.sleep(std.time.millis(250))
+    }
+}
+
+/// Blinks an LED on GPIO 18 ten times. `blink` or `blink pi` uses the Raspberry Pi's pins
+/// (GPIO 18 is physical pin 12); `blink esp32 /dev/ttyUSB0 [baud]` uses an ESP32 running
+/// ConfigurableFirmata over USB.
 pub fn main() -> u8 needs { std.sys.Stdio } {
     try {
-        provide { std.sys.Host, vein.GpioSys, vein.Linux } {
-            for _ in 0..10u64 {
-                vein.Gpio.set(18, true)?
-                std.sys.Clock.sleep(std.time.millis(250))
-                vein.Gpio.set(18, false)?
-                std.sys.Clock.sleep(std.time.millis(250))
+        provide { std.sys.Host } {
+            let args = std.os.args()
+            let target: str = args.get_cloned(0) ?? "pi"
+            if target == "esp32" {
+                let port: str = args.get_cloned(1) ?? "/dev/ttyUSB0"
+                provide { vein.SerialSys, vein.Serial(port, vein.baud_or_default(args.get_cloned(2))), vein.Firmata } { blink(18)? }
+            } else {
+                provide { vein.GpioSys, vein.Linux } { blink(18)? }
             }
         }
         0u8
     } catch {
+        vein.Error.Disconnected => {
+            std.sys.Stdio.eprintln("blink: the board does not answer; is ConfigurableFirmata flashed, the port right, and the baud the sketch's (default 57600)?")
+            1u8
+        },
         vein.Error.NoChip => {
             std.sys.Stdio.eprintln("blink: no Raspberry Pi GPIO chip found; set VEIN_GPIOCHIP=/dev/gpiochipN")
             1u8

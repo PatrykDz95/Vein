@@ -136,3 +136,9 @@ test "Firmata 7-bit pairs round trip" {
     let words = vein.unpack7(vein.pack7(bytes).view_of())
     assert words.len() == 4 && words[2] == 0x80 && words[3] == 0xFF
 }
+
+test "baud from the command line, 57600 by default" {
+    assert vein.baud_or_default(.None) == 57600
+    assert vein.baud_or_default(.Some("115200")) == 115200
+    assert vein.baud_or_default(.Some("fast")) == 57600
+}

@@ -52,6 +52,20 @@ pub fn raw_8n1(mut t: Termios2, baud: u32) {
     t.ospeed = baud
 }
 
+/// The speed ConfigurableFirmata's example sketch and StandardFirmata use.
+pub const FIRMATA_BAUD: u32 = 57600
+
+/// `text` as a baud rate; `FIRMATA_BAUD` when it is missing or not a number.
+pub fn baud_or_default(text: Option<str>) -> u32 {
+    match text {
+        .Some(t) => {
+            let n: u64 = std.num.parse_u64(t) ?? FIRMATA_BAUD.to_u64()
+            if n == 0 || n > 4_000_000 { FIRMATA_BAUD } else { n.to_u32() }
+        },
+        .None => FIRMATA_BAUD,
+    }
+}
+
 priv fn ms_of(d: std.time.Duration) -> i32 {
     let ms: i64 = d.ns / 1_000_000
     if ms > 2_000_000_000 { 2_000_000_000 } else if ms < 0 { 0 } else { ms.to_i32() }

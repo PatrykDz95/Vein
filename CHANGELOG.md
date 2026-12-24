@@ -5,7 +5,9 @@
 - I2C over Firmata: `vein.Firmata` now provides `vein.I2c`; `FakeBoard` simulates I2C devices
 - BME280 and BMP280 driver (`vein.Bme280`), with Bosch's integer compensation
 - New error `WrongChip`; `vein.io_code` turns a file error into its errno
-- Example: `weather`
+- Examples: `weather`; `blink` also runs on an ESP32; `lamp` says what it does
+- ESP32 examples default to 57600 baud, the ConfigurableFirmata sketch's speed (`vein.baud_or_default`)
+- docs/first-run.md: wiring and commands for the first run on an ESP32 or a Pi 5
 
 ## 0.1.0 (2026-12-24)
 

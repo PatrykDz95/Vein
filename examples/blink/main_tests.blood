@@ -1,0 +1,10 @@
+namespace blink
+
+test "blink toggles the LED twenty times in five seconds" {
+    provide { vein.Sim, std.sys.Clock.Test } {
+        blink(18)?
+        let h = vein.SimControl.history()
+        assert h.len() == 20 && h[0].high && !h[19].high
+        assert h[19].at_ns - h[0].at_ns == std.time.millis(4750).ns.to_u64()
+    }
+}
