@@ -244,11 +244,11 @@ not the seconds they describe. Break something on purpose (make `.Click => lit`)
 to see a test fail.
 
 You can also run the whole program, compiled as it would be for the board, on vein-sim, the
-runner's own code with a simulated board. `--at MS:PIN=LEVEL` scripts the button; the first one
-holds the line high, as the pull-up does on a real board:
+runner's own code with a simulated board. `--at MS:PIN=LEVEL` scripts the button: pressed (low) at
+1 s, let go 100 ms later. Until then the pull-up holds the line high, as on a real board:
 
 ```sh
-tools/mcu sim examples/mytoggle -- --at 0:4=1 --at 1000:4=0 --at 1100:4=1 --stop-after 3000
+tools/mcu sim examples/mytoggle -- --at 1000:4=0 --at 1100:4=1 --stop-after 3000
 ```
 
 ```

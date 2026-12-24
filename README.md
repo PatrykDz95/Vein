@@ -67,6 +67,9 @@ small and middle-sized programs: wasm3 cannot make tail calls on Xtensa, so prog
 more C stack there. Boards, memory figures, the program template and the design choices behind it:
 [docs/microcontrollers.md](docs/microcontrollers.md).
 
+New to it? [docs/tutorial.md](docs/tutorial.md) goes from a bare board to your own tested program
+(a button that switches an LED) in about ten minutes.
+
 ## What's in it
 
 | Service | Raspberry Pi | Microcontroller, standalone | Board over USB (Firmata) | Tests |

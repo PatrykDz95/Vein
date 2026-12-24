@@ -11,7 +11,7 @@ trap 'rm -rf "$out"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 expect() { grep -qF -- "$2" "$1" || { cat "$1" >&2; fail "expected '$2' in $(basename "$1")"; }; }
 
-for p in mcublink mculamp mcuweather mcuparking mcunet; do
+for p in mcublink mculamp mcuweather mcuparking mcunet mcutoggle; do
     "$root/tools/build-mcu.sh" "$p.vein_main" "$out/$p.wasm" > /dev/null
 done
 # wasm3 compiles what a program calls, so its size shows up several times over in RAM. The MQTT
@@ -24,6 +24,11 @@ size=$(wc -c < "$out/mcunet.wasm")
 "$out/vein-sim" --stop-after 4000 "$out/mcublink.wasm" > "$out/blink.txt"
 expect "$out/blink.txt" "log: Hello from Blood! Blinking the LED on pin 2."
 expect "$out/blink.txt" "[    2.000s] GPIO 2 -> 1"
+
+# The tutorial's program: the pull-up holds the button high until the scripted click.
+"$out/vein-sim" --at 1000:4=0 --at 1100:4=1 --at 2000:4=0 --at 2100:4=1 --stop-after 3000 "$out/mcutoggle.wasm" > "$out/toggle.txt"
+expect "$out/toggle.txt" "[    1.500s] GPIO 2 -> 1"
+expect "$out/toggle.txt" "[    2.500s] GPIO 2 -> 0"
 
 "$out/vein-sim" --at 1500:17=1 --at 1600:17=0 --at 45000:17=1 --stop-after 80000 "$out/mculamp.wasm" > "$out/lamp.txt"
 expect "$out/lamp.txt" "[    1.500s] GPIO 18 -> 1"

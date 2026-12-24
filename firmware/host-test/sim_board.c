@@ -28,6 +28,7 @@ typedef struct {
 
 static uint64_t now_us;
 static int level_of[PINS];
+static int driven[PINS];  // set by a script event or a write: then a pull no longer decides the level
 static event_t events[MAX_EVENTS];
 static int n_events;
 static uint64_t stop_at_us = UINT64_MAX;
@@ -58,6 +59,7 @@ static void apply_due(void) {
     for (int i = 0; i < n_events; i++) {
         if (events[i].at_us <= now_us && events[i].pin < PINS) {
             level_of[events[i].pin] = events[i].level;
+            driven[events[i].pin] = 1;
             events[i] = events[--n_events];
             i--;
         }
@@ -132,13 +134,16 @@ void sim_enable_bme280(void) {
 void sim_enable_ssd1306(void) { ssd1306_on = 1; }
 
 int32_t vb_pin_mode(uint32_t pin, uint32_t mode) {
-    (void)mode;
-    return pin < PINS ? 0 : -1;
+    if (pin >= PINS) return -1;
+    // An input nothing drives reads as its pull leaves it: high with a pull-up, low otherwise.
+    if (!driven[pin] && (mode == 2 || mode == 3)) level_of[pin] = mode == 2;
+    return 0;
 }
 
 int32_t vb_digital_write(uint32_t pin, uint32_t high) {
     if (pin >= PINS) return -1;
     level_of[pin] = high != 0;
+    driven[pin] = 1;
     stamp();
     printf("GPIO %u -> %u\n", pin, high != 0);
     return 0;

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- docs/tutorial.md: from a bare board to your own tested program in ten minutes;
+  `examples/mcutoggle`, a button that switches an LED, with its tests
+- vein-sim models pull-ups: an input nothing drives reads high with a pull-up, low with a pull-down
 - WS2812 strips on the Pico, Pico W and Pico 2 W, through a PIO state machine (the pico-examples
   program), on whichever PIO has room; the latch after a frame is now 300 us on every board, as
   newer WS2812B need
