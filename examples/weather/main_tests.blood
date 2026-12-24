@@ -5,7 +5,19 @@ test "watch prints the requested number of readings" {
         provide { vein.I2cSim, std.sys.Clock.Test } {
             vein.I2cBench.attach(0x76, 256)
             vein.I2cBench.poke(0x76, 0xD0, 0x60)
-            assert watch(0x76, std.time.seconds(2), 3)? == 3
+            assert watch(0x76, std.time.seconds(2), 3, false)? == 3
+        }
+    }
+}
+
+test "with oled, every reading also goes to the display" {
+    provide { std.sys.Host } {
+        provide { vein.I2cSim, std.sys.Clock.Test } {
+            vein.I2cBench.attach(0x76, 256)
+            vein.I2cBench.poke(0x76, 0xD0, 0x60)
+            vein.I2cBench.attach(0x3C, 1)
+            assert watch(0x76, std.time.seconds(2), 2, true)? == 2
+            assert vein.I2cBench.writes_to(0x3C).len() > 100
         }
     }
 }

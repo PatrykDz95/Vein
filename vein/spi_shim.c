@@ -40,3 +40,15 @@ int blood_vein_spi_transfer(int fd, const u8 *tx, size_t tx_len, u8 *rx, size_t 
     t.bits_per_word = bits;
     return ioctl(fd, VEIN_SPI_IOC_MESSAGE_1, &t);
 }
+
+// _IOW('k', 1, __u8), _IOW('k', 3, __u8), _IOW('k', 4, __u32) from spidev.h.
+#define VEIN_SPI_IOC_WR_MODE 0x40016b01UL
+#define VEIN_SPI_IOC_WR_BITS_PER_WORD 0x40016b03UL
+#define VEIN_SPI_IOC_WR_MAX_SPEED_HZ 0x40046b04UL
+
+// Sets the clock mode (0-3), word size and top speed; these take pointers, hence the shim.
+int blood_vein_spi_setup(int fd, u8 mode, u8 bits, u32 speed_hz) {
+    if (ioctl(fd, VEIN_SPI_IOC_WR_MODE, &mode) < 0) return -1;
+    if (ioctl(fd, VEIN_SPI_IOC_WR_BITS_PER_WORD, &bits) < 0) return -1;
+    return ioctl(fd, VEIN_SPI_IOC_WR_MAX_SPEED_HZ, &speed_hz);
+}

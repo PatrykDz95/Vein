@@ -1,0 +1,58 @@
+namespace vein
+
+/// What the panel would show: the data bytes of every 0x40 write after the last full window.
+priv fn panel_ram(writes: Vec<Vec<u8>>) -> Vec<u8> {
+    let ram: Vec<u8> = []
+    for w in writes.view_of() {
+        if w.len() > 1 && w[0] == 0x00 && w[1] == 0x21 { ram.clear() }
+        if w.len() > 0 && w[0] == 0x40 {
+            for i in 1..w.len() { ram.push(w[i]) }
+        }
+    }
+    ram
+}
+
+test "open sends the power-up sequence, ending with display on" {
+    provide { vein.I2cSim } {
+        vein.I2cBench.attach(0x3C, 1)
+        let _ = vein.Ssd1306.open(0x3C)?
+        let w = vein.I2cBench.writes_to(0x3C)
+        assert w[0][0] == 0x00 && w[0][1] == 0xAE && w[0][w[0].len() - 1] == 0xAF
+        assert panel_ram(w).len() == 1024
+    }
+}
+
+test "a pixel lands at the right bit of the right page" {
+    provide { vein.I2cSim } {
+        vein.I2cBench.attach(0x3C, 1)
+        let d = vein.Ssd1306.open(0x3C)?
+        d.pixel(5, 10, true)
+        d.flush()?
+        let ram = panel_ram(vein.I2cBench.writes_to(0x3C))
+        assert ram[128 + 5] == 0x04
+        assert d.lit(5, 10) && !d.lit(5, 11)
+    }
+}
+
+test "text draws Vein's own glyphs" {
+    provide { vein.I2cSim } {
+        vein.I2cBench.attach(0x3C, 1)
+        let d = vein.Ssd1306.open(0x3C)?
+        d.text(0, 0, "1", 1)
+        // the "1" has a full-height stem in its middle column
+        for row in 0..7u64 { assert d.lit(2, row) }
+        assert !d.lit(0, 0)
+        d.clear()
+        d.text(0, 0, "°", 1)
+        assert d.lit(1, 0) && d.lit(0, 1) && !d.lit(0, 0)
+    }
+}
+
+test "a reading fits on the panel and reaches it through Firmata" {
+    provide { vein.FakeBoard, std.sys.Clock.Test, vein.Firmata } {
+        vein.BoardProbe.attach_i2c(0x3C, 1)
+        let d = vein.Ssd1306.open(0x3C)?
+        d.show_reading(vein.Bme280Reading { centi_celsius: 2508, pascals: 100653, milli_percent: .Some(54997) })?
+        assert d.lit(2 * 3, 0)
+    }
+}

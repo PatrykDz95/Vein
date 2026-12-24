@@ -1,6 +1,6 @@
 # Vein
 
-Hardware for [Blood](https://github.com/anomalyco/blood): GPIO, PWM, I2C and serial on a Raspberry Pi,
+Hardware for [Blood](https://github.com/anomalyco/blood): GPIO, PWM, I2C, SPI and serial on a Raspberry Pi,
 on an ESP32 or Arduino through Firmata, and on an in-memory simulator in tests. **The same code
 runs on all three.** In Blood, hardware is a service, so `provide` picks the backend and your
 logic never knows which one it got.
@@ -45,6 +45,7 @@ only moves when the code sleeps.
 | `vein.Gpio`: `set`, `get`, `wait_edge` | `vein.Linux` (GPIO character device, uAPI v2) | `vein.Firmata` | `vein.Sim` + `vein.SimControl` |
 | `vein.Pwm`: `start`, `stop`, plus `servo_angle`, `brightness` | `vein.PwmSysfs("/sys/class/pwm/pwmchipN")` | `vein.Firmata` (a 20 ms period becomes servo mode) | `vein.PwmSim` + `vein.PwmProbe` |
 | `vein.I2c`: `write`, `read`, `write_read`, plus `read_reg`, `write_reg`, `read_regs`, `scan` | `vein.LinuxI2c("/dev/i2c-1")` | `vein.Firmata` | `vein.I2cSim` + `vein.I2cBench` (register-map devices) |
+| `vein.Spi`: `transfer` (full duplex) | `vein.LinuxSpi("/dev/spidev0.0", hz, mode)` | not yet | `vein.SpiSim` + `vein.SpiBench` |
 | `vein.Wire`: the byte stream to a board | `vein.Serial(path, baud)` (termios2, any baud) | | `vein.FakeBoard` + `vein.BoardProbe` |
 
 An I2C register read is one transaction with a repeated start, as sensors expect:
@@ -59,9 +60,12 @@ provide { std.sys.Host, vein.I2cSys, vein.LinuxI2c("/dev/i2c-1") } {
 
 - **BME280 / BMP280** (temperature, pressure, humidity): `vein.Bme280.open(0x76)?.read()?`. The
   compensation is Bosch's integer code, checked against its reference output.
+- **SSD1306** 128x64 OLED over I2C: pixels, text with Vein's own 5x7 font (digits and the symbols
+  a readout needs), `show_reading` for a BME280 reading.
+- **MCP3008** 8-channel 10-bit ADC over SPI: `vein.mcp3008_read(channel)?`.
 
-Also: full-duplex SPI through a small header-free C shim (`vein.SpiSys`), and a Firmata
-protocol parser and encoder (`vein.Parser`, `vein.encode`).
+Also: a Firmata protocol parser and encoder (`vein.Parser`, `vein.encode`). SPI and I2C transfers
+go through two small header-free C shims, because their kernel structs hold buffer addresses.
 
 ## Use it
 
@@ -82,12 +86,13 @@ Then `blood pkg lock`.
 ## Examples
 
 ```sh
-blood test                    # 52 tests, no hardware needed
+blood test                    # 64 tests, no hardware needed
 blood run blink.main          # Pi: blink an LED on GPIO 18
 blood run lamp.main           # Pi: motion sensor on GPIO 17 lights GPIO 18 for 30 s
 blood run lamp.main -- esp32 /dev/ttyUSB0   # the same lamp on an ESP32
 blood run weather.main        # Pi: print a BME280 reading every 2 s
 blood run weather.main -- esp32 /dev/ttyUSB0
+blood run weather.main -- pi oled             # and show it on an SSD1306
 ```
 
 ## Raspberry Pi
@@ -99,6 +104,7 @@ blood run weather.main -- esp32 /dev/ttyUSB0
   never by number, because the number changed between Pi 5 kernels. `VEIN_GPIOCHIP=/dev/gpiochipN`
   overrides it.
 - Your user needs to be in the `gpio` group. Hardware PWM needs `dtoverlay=pwm-2chan`.
+- SPI needs `dtparam=spi=on` and the `spi` group; CE0 is `/dev/spidev0.0`.
 - I2C needs `dtparam=i2c_arm=on` and the `i2c` group; the header's SDA/SCL (GPIO 2 and 3) are
   `/dev/i2c-1`.
 
@@ -121,7 +127,8 @@ SDA, GPIO 22 SCL on an ESP32). Firmata does not report a missing device on write
 - [ ] First run on a real Raspberry Pi 5
 - [x] I2C service: Linux `i2c-dev`, Firmata and simulator
 - [x] BME280 driver
-- [ ] SSD1306 display driver
+- [x] SPI service (Linux, simulator), SSD1306 and MCP3008 drivers
+- [ ] SPI over Firmata
 - [ ] SPI service on top of the shim
 - [ ] Firmata over Wi-Fi (TCP)
 - [ ] Fault injection in the simulator: busy lines, missing I2C ACKs, dropped connections

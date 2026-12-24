@@ -1,0 +1,46 @@
+namespace vein
+
+test "MCP3008 sends start, single-ended channel, and decodes 10 bits" {
+    provide { vein.SpiSim } {
+        let reply: [u8; 3] = [0x00u8, 0x02u8, 0x9Au8]
+        vein.SpiBench.respond(reply)
+        assert vein.mcp3008_read(5)? == 666
+        let sent = vein.SpiBench.sent()
+        assert sent.len() == 3 && sent[0] == 0x01 && sent[1] == 0xD0 && sent[2] == 0x00
+    }
+}
+
+test "MCP3008 refuses channel 8" {
+    provide { vein.SpiSim } {
+        let line = try { let _ = vein.mcp3008_read(8)?; 0u32 } catch { vein.Error.BadLine { line } => line, _ => ? }
+        assert line == 8
+        assert vein.SpiBench.transfers() == 0
+    }
+}
+
+test "SPI transfers must be the same length both ways" {
+    provide { vein.SpiSim } {
+        let tx: [u8; 2] = [1u8, 2u8]
+        let rx: [u8; 1] = [0u8]
+        let code = try { vein.Spi.transfer(tx, mut rx)?; 0i32 } catch { vein.Error.Io { code } => code, _ => ? }
+        assert code == 22
+    }
+}
+
+test "LinuxSpi reports a missing device as an OS error" {
+    let code = try {
+        provide { std.sys.Host, vein.SpiSys, vein.LinuxSpi("/dev/vein-no-such-spi", 1_000_000, 0) } { let _ = vein.mcp3008_read(0)? }
+        0i32
+    } catch { vein.Error.Io { code } => code, _ => ? }
+    assert code == std.os.ENOENT
+}
+
+test "SPI setup reaches the kernel: /dev/null answers ENOTTY" {
+    provide { std.sys.Host, vein.SpiSys } {
+        let fd = std.sys.Fs.open("/dev/null", std.sys.OpenHow.Read)?
+        let raw = fd.borrow().raw_fd()
+        let code = try { let _ = vein.SpiSys.setup(raw, 0, 8, 1_000_000)?; 0i32 } catch { std.os.Errno { code } => code }
+        std.sys.Fs.close_quiet(move fd)
+        assert code == std.os.ENOTTY
+    }
+}

@@ -65,6 +65,8 @@ pub service I2cBench {
     fn peek(addr: u8, reg: u8) -> u8;
     /// How many transactions reached a device.
     fn transactions() -> u64;
+    /// The bytes of every write that reached the device at `addr`, one entry per transaction.
+    fn writes_to(addr: u8) -> Vec<Vec<u8>>;
 }
 
 priv struct SimDevice {
@@ -76,6 +78,18 @@ priv struct SimDevice {
 priv struct I2cSimState {
     devices: Vec<SimDevice>,
     count: u64,
+    log: Vec<I2cLogged>,
+}
+
+priv struct I2cLogged {
+    addr: u8,
+    bytes: Vec<u8>,
+}
+
+priv fn bytes_of(b: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for x in b { out.push(x) }
+    out
 }
 
 priv fn find_device(devices: Vec<SimDevice>, addr: u8) -> Option<u64> {
@@ -118,12 +132,13 @@ priv fn copy_into(mut into: [u8], bytes: Vec<u8>) {
 /// Devices in memory. Start with `I2cBench.attach`; a missing address fails `NoAck`, like a
 /// real bus with nothing on it.
 pub layer I2cSim(): I2c, I2cBench {
-    let st: std.sync.Shared<std.sync.Mutex<I2cSimState>> = std.sync.Shared.new_mutex<I2cSimState>(I2cSimState { devices: [], count: 0 });
+    let st: std.sync.Shared<std.sync.Mutex<I2cSimState>> = std.sync.Shared.new_mutex<I2cSimState>(I2cSimState { devices: [], count: 0, log: [] });
     fn write(addr: u8, bytes: [u8]) fails { Error } {
         check_addr(addr)?
         let ok: bool = std.sync.Shared.with_mutex<I2cSimState, bool>(st, |mut s: I2cSimState| -> bool {
             let .Some(i) = find_device(s.devices, addr) else { return false }
             device_write(mut s.devices[i], bytes)
+            s.log.push(I2cLogged { addr, bytes: bytes_of(bytes) })
             s.count += 1
             true
         })
@@ -146,6 +161,7 @@ pub layer I2cSim(): I2c, I2cBench {
         let got: Option<Vec<u8>> = std.sync.Shared.with_mutex<I2cSimState, Option<Vec<u8>>>(st, |mut s: I2cSimState| -> Option<Vec<u8>> {
             let .Some(i) = find_device(s.devices, addr) else { return .None }
             device_write(mut s.devices[i], tx)
+            s.log.push(I2cLogged { addr, bytes: bytes_of(tx) })
             s.count += 1
             .Some(device_read(mut s.devices[i], n))
         })
@@ -173,6 +189,15 @@ pub layer I2cSim(): I2c, I2cBench {
     }
     fn transactions() -> u64 {
         std.sync.Shared.with_mutex<I2cSimState, u64>(st, |mut s: I2cSimState| -> u64 { s.count })
+    }
+    fn writes_to(addr: u8) -> Vec<Vec<u8>> {
+        std.sync.Shared.with_mutex<I2cSimState, Vec<Vec<u8>>>(st, |mut s: I2cSimState| -> Vec<Vec<u8>> {
+            let out: Vec<Vec<u8>> = []
+            for i in 0..s.log.len() {
+                if s.log[i].addr == addr { out.push(s.log[i].bytes.clone()) }
+            }
+            out
+        })
     }
 }
 

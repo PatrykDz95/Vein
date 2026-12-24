@@ -1,0 +1,154 @@
+namespace vein
+
+// SSD1306 128x64 monochrome OLED over any `I2c`: draw into a buffer, then `flush` it. The font
+// is Vein's own 5x7 set of digits and the symbols a sensor readout needs.
+
+/// The usual address; some modules use 0x3D.
+pub const SSD1306_ADDR: u8 = 0x3C
+pub const SSD1306_WIDTH: u64 = 128
+pub const SSD1306_HEIGHT: u64 = 64
+priv const SSD1306_BYTES: u64 = 1024
+/// Bytes per data write: small enough for Firmata's message buffer.
+priv const SSD1306_CHUNK: u64 = 16
+
+/// A display and its frame buffer: one bit per pixel, 8 rows per byte, pages of 128 bytes.
+pub struct Ssd1306 {
+    addr: u8,
+    buf: Vec<u8>,
+}
+
+/// Power-up sequence for a 128x64 panel with the internal charge pump.
+priv fn init_commands() -> Vec<u8> {
+    [
+        0x00u8,
+        0xAE, 0xD5, 0x80, 0xA8, 0x3F, 0xD3, 0x00, 0x40, 0x8D, 0x14, 0x20, 0x00,
+        0xA1, 0xC8, 0xDA, 0x12, 0x81, 0xCF, 0xD9, 0xF1, 0xDB, 0x40, 0xA4, 0xA6, 0x2E, 0xAF,
+    ]
+}
+
+/// A blank buffer for the display at `addr`, without talking to it yet.
+pub fn Ssd1306.new(addr: u8) -> Ssd1306 {
+    Ssd1306 { addr, buf: Vec.filled<u8>(SSD1306_BYTES, 0u8) }
+}
+
+/// Powers the panel up and sends it the buffer.
+pub fn Ssd1306.begin(d: Ssd1306) needs { I2c } fails { Error } {
+    I2c.write(d.addr, init_commands().view_of())?
+    d.flush()?
+}
+
+/// `new` and `begin` in one: the display at `addr`, on and blank.
+pub fn Ssd1306.open(addr: u8) -> Ssd1306 needs { I2c } fails { Error } {
+    let d: Ssd1306 = Ssd1306.new(addr)
+    d.begin()?
+    d
+}
+
+/// Sends the whole buffer to the panel.
+pub fn Ssd1306.flush(d: Ssd1306) needs { I2c } fails { Error } {
+    let window: [u8; 7] = [0x00u8, 0x21u8, 0u8, 127u8, 0x22u8, 0u8, 7u8]
+    I2c.write(d.addr, window)?
+    let at: u64 = 0
+    while at < SSD1306_BYTES {
+        let chunk: Vec<u8> = [0x40u8]
+        for i in at..std.num.min(at + SSD1306_CHUNK, SSD1306_BYTES) { chunk.push(d.buf[i]) }
+        I2c.write(d.addr, chunk.view_of())?
+        at += SSD1306_CHUNK
+    }
+}
+
+/// Blanks the buffer.
+pub fn Ssd1306.clear(mut d: Ssd1306) {
+    for i in 0..SSD1306_BYTES { d.buf[i] = 0 }
+}
+
+/// Sets or clears one pixel; outside the panel does nothing.
+pub fn Ssd1306.pixel(mut d: Ssd1306, x: u64, y: u64, on: bool) {
+    if x >= SSD1306_WIDTH || y >= SSD1306_HEIGHT { return }
+    let i: u64 = x + (y / 8) * SSD1306_WIDTH
+    let bit: u8 = 1u8 << (y % 8).to_u8()
+    d.buf[i] = if on { d.buf[i] | bit } else { d.buf[i] & ~bit }
+}
+
+/// Whether a pixel is on in the buffer.
+pub fn Ssd1306.lit(d: Ssd1306, x: u64, y: u64) -> bool {
+    if x >= SSD1306_WIDTH || y >= SSD1306_HEIGHT { return false }
+    (d.buf[x + (y / 8) * SSD1306_WIDTH] & (1u8 << (y % 8).to_u8())) != 0
+}
+
+/// Draws `text` with its top-left corner at (x, y), each glyph 6 by 8 pixels times `scale`.
+/// Knows 0-9, space, `. - : %`, `°` and `C h P a`; anything else leaves a gap.
+pub fn Ssd1306.text(mut d: Ssd1306, x: u64, y: u64, text: str, scale: u64) {
+    draw_bytes(mut d, x, y, text, scale)
+}
+
+priv fn draw_bytes(mut d: Ssd1306, x: u64, y: u64, bytes: [u8], scale: u64) {
+    let cx: u64 = x
+    for b in bytes {
+        if b == 0xC2 { continue }
+        if glyph_index(b) is .Some(g) {
+            for col in 0..5u64 {
+                let bits: u8 = FONT[g * 5 + col]
+                for row in 0..7u64 {
+                    if (bits & (1u8 << row.to_u8())) != 0 {
+                        for dx in 0..scale {
+                            for dy in 0..scale { d.pixel(cx + col * scale + dx, y + row * scale + dy, true) }
+                        }
+                    }
+                }
+            }
+        }
+        cx += 6 * scale
+    }
+}
+
+/// Where a byte's glyph starts in `FONT`. `°` is the UTF-8 pair C2 B0; `text` skips the C2.
+priv fn glyph_index(b: u8) -> Option<u64> {
+    if b >= 0x30 && b <= 0x39 { return .Some((b - 0x30).to_u64()) }
+    match b {
+        0x20 => .Some(10),
+        0x2E => .Some(11),
+        0x2D => .Some(12),
+        0x3A => .Some(13),
+        0x25 => .Some(14),
+        0xB0 => .Some(15),
+        0x43 => .Some(16),
+        0x68 => .Some(17),
+        0x50 => .Some(18),
+        0x61 => .Some(19),
+        _ => .None,
+    }
+}
+
+/// Five column bytes per glyph, bit 0 at the top, in `glyph_index` order.
+priv const FONT: [u8; 100] = [
+    0x3E, 0x51, 0x49, 0x45, 0x3E,
+    0x00, 0x42, 0x7F, 0x40, 0x00,
+    0x62, 0x51, 0x49, 0x49, 0x46,
+    0x21, 0x41, 0x45, 0x4B, 0x31,
+    0x18, 0x14, 0x12, 0x7F, 0x10,
+    0x27, 0x45, 0x45, 0x45, 0x39,
+    0x3C, 0x4A, 0x49, 0x49, 0x30,
+    0x01, 0x71, 0x09, 0x05, 0x03,
+    0x36, 0x49, 0x49, 0x49, 0x36,
+    0x06, 0x49, 0x49, 0x29, 0x1E,
+    0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x60, 0x60, 0x00, 0x00,
+    0x08, 0x08, 0x08, 0x08, 0x08,
+    0x00, 0x36, 0x36, 0x00, 0x00,
+    0x23, 0x13, 0x08, 0x64, 0x62,
+    0x06, 0x09, 0x09, 0x06, 0x00,
+    0x3E, 0x41, 0x41, 0x41, 0x22,
+    0x7F, 0x08, 0x04, 0x04, 0x78,
+    0x7F, 0x09, 0x09, 0x09, 0x06,
+    0x20, 0x54, 0x54, 0x54, 0x78,
+]
+
+/// Shows a BME280 reading on three lines: temperature large, humidity and pressure small.
+pub fn Ssd1306.show_reading(mut d: Ssd1306, r: Bme280Reading) needs { I2c } fails { Error } {
+    d.clear()
+    d.text(0, 0, "${fixed(r.centi_celsius, 100, 1)}°C", 3)
+    if r.milli_percent is .Some(h) { d.text(0, 32, "${fixed(h, 1000, 1)}%", 2) }
+    d.text(0, 54, "${fixed(r.pascals, 100, 1)}hPa", 1)
+    d.flush()?
+}

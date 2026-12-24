@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `vein.Spi` service with `vein.LinuxSpi` (mode, speed) and `vein.SpiSim`
+- SSD1306 OLED driver with Vein's own 5x7 font; MCP3008 ADC driver
+- `I2cBench.writes_to` shows every write a simulated device received
+- `weather` can show its readings on an SSD1306 (`oled`)
 - I2C over Firmata: `vein.Firmata` now provides `vein.I2c`; `FakeBoard` simulates I2C devices
 - BME280 and BMP280 driver (`vein.Bme280`), with Bosch's integer compensation
 - New error `WrongChip`; `vein.io_code` turns a file error into its errno

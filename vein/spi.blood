@@ -1,6 +1,112 @@
 namespace vein
 
-/// Full-duplex SPI through a small C shim (see `spi_shim.c`).
+// SPI: ADCs, displays and radios on a clock, two data lines and a chip select. `LinuxSpi` talks
+// to /dev/spidevB.C on a Raspberry Pi, `SpiSim` answers from a queue in tests.
+
+/// One device on a bus; the chip select is part of which device you opened.
+pub service Spi {
+    /// Clocks `tx` out while clocking as many bytes into `rx` (full duplex). The two must be the
+    /// same length.
+    fn transfer(tx: [u8], mut rx: [u8]) fails { Error };
+}
+
+/// The kernel calls behind `LinuxSpi`. Provide it next to `LinuxSpi` in `main`.
 pub extern service SpiSys {
     fn transfer(fd: i32, tx: [u8], mut rx: [u8], speed_hz: u32, bits: u8) -> i32 fails { std.os.Errno } = "blood_vein_spi_transfer";
+    fn setup(fd: i32, mode: u8, bits: u8, speed_hz: u32) -> i32 fails { std.os.Errno } = "blood_vein_spi_setup";
+    fn close(fd: i32) -> i32 fails { std.os.Errno } = "close";
+}
+
+priv const EINVAL: i32 = 22
+
+priv fn open_spi(path: str, mode: u8, speed_hz: u32) -> i32 needs { std.sys.Fs, SpiSys } fails { Error } {
+    if mode > 3 { fail .Io { code: EINVAL } }
+    let f = std.sys.Fs.open(path, std.sys.OpenHow.ReadWrite) catch { e => fail .Io { code: io_code(e) } }
+    let fd: i32 = std.os.into_raw(move f)
+    let set = try SpiSys.setup(fd, mode, 8, speed_hz)
+    if set is .Err(e) {
+        spi_close(fd)
+        fail .Io { code: e.code }
+    }
+    fd
+}
+
+priv fn spi_close(fd: i32) needs { SpiSys } {
+    let _ = SpiSys.close(fd) ?? 0
+}
+
+/// The SPI device at `path` on Linux, such as "/dev/spidev0.0" (chip select CE0, pin 24 on a
+/// Raspberry Pi; MOSI pin 19, MISO pin 21, SCLK pin 23). `mode` is the clock mode 0-3 from the
+/// chip's datasheet. Enable SPI with `dtparam=spi=on`; your user needs the `spi` group.
+pub layer LinuxSpi(path: str, speed_hz: u32, mode: u8): Spi needs { std.sys.Fs, SpiSys } fails { Error } {
+    let fd: i32 = open_spi(path, mode, speed_hz)?;
+    defer spi_close(fd);
+    fn transfer(tx: [u8], mut rx: [u8]) fails { Error } {
+        if tx.len() != rx.len() { fail .Io { code: EINVAL } }
+        if tx.len() == 0 { return }
+        try { let _ = SpiSys.transfer(fd, tx, mut rx, speed_hz, 8)? } catch { std.os.Errno { code } => fail .Io { code } }
+    }
+}
+
+/// Test-only control over `SpiSim`: script what the device answers and see what it was sent.
+pub service SpiBench {
+    /// Queues bytes the device clocks back, in order, across later transfers.
+    fn respond(bytes: [u8]);
+    /// Every byte sent so far, oldest first.
+    fn sent() -> Vec<u8>;
+    /// How many transfers there were.
+    fn transfers() -> u64;
+}
+
+priv struct SpiSimState {
+    replies: Vec<u8>,
+    next: u64,
+    sent: Vec<u8>,
+    count: u64,
+}
+
+/// A device in memory: answers from the `SpiBench.respond` queue, zeros once it runs dry.
+pub layer SpiSim(): Spi, SpiBench {
+    let st: std.sync.Shared<std.sync.Mutex<SpiSimState>> = std.sync.Shared.new_mutex<SpiSimState>(SpiSimState { replies: [], next: 0, sent: [], count: 0 });
+    fn transfer(tx: [u8], mut rx: [u8]) fails { Error } {
+        if tx.len() != rx.len() { fail .Io { code: EINVAL } }
+        let got: Vec<u8> = std.sync.Shared.with_mutex<SpiSimState, Vec<u8>>(st, |mut s: SpiSimState| -> Vec<u8> {
+            let out: Vec<u8> = []
+            for b in tx {
+                s.sent.push(b)
+                if s.next < s.replies.len() {
+                    out.push(s.replies[s.next])
+                    s.next += 1
+                } else {
+                    out.push(0u8)
+                }
+            }
+            s.count += 1
+            out
+        })
+        copy_into(mut rx, got)
+    }
+    fn respond(bytes: [u8]) {
+        std.sync.Shared.with_mutex<SpiSimState, ()>(st, |mut s: SpiSimState| {
+            for b in bytes { s.replies.push(b) }
+        })
+    }
+    fn sent() -> Vec<u8> {
+        std.sync.Shared.with_mutex<SpiSimState, Vec<u8>>(st, |mut s: SpiSimState| -> Vec<u8> { s.sent.clone() })
+    }
+    fn transfers() -> u64 {
+        std.sync.Shared.with_mutex<SpiSimState, u64>(st, |mut s: SpiSimState| -> u64 { s.count })
+    }
+}
+
+// ---- MCP3008 ----
+
+/// Reads `channel` (0-7) of an MCP3008 10-bit ADC, single-ended: 0 at ground, 1023 at VREF.
+/// Use clock mode 0 and up to 1.35 MHz at 3.3 V.
+pub fn mcp3008_read(channel: u8) -> u16 needs { Spi } fails { Error } {
+    if channel > 7 { fail .BadLine { line: channel.to_u32() } }
+    let tx: [u8; 3] = [0x01u8, (0x08u8 | channel) << 4, 0x00u8]
+    let rx: [u8; 3] = [0u8; 3]
+    Spi.transfer(tx, mut rx)?
+    ((rx[1] & 0x03).to_u16() << 8) | rx[2].to_u16()
 }
