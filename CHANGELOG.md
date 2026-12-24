@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Reading filters (`vein/filters.blood`): `MovingAverage`, `Median`, `Ema`, `Delta`, `Throttle` and
+  `calibrate_linear`, on whole numbers
+- `vein.Button` (`vein/button.blood`): debounce, click, double click, long press and release, as
+  the OneButton library does; tested on the simulated board
 - vein-runner compiles with the real ESP32 and Pico Arduino cores: wasm3 no longer forces tail
   calls on Xtensa and Cortex-M0+, whose GCC refuses them
 - CI builds vein-runner with arduino-cli for ESP32, ESP32-S3, ESP32-C3, ESP32-C6, Pico, Pico W and

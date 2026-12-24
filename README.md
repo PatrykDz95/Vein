@@ -108,6 +108,14 @@ On a microcontroller, with the firmware doing the microsecond-timed part:
 - **WS2812 / NeoPixel** strips: `vein.Strip.new(pin, 30)`, `set`, `fill`, `brightness`, `show`
   (ESP32, through its RMT peripheral).
 
+For readings and inputs, on any backend:
+
+- **Filters** like ESPHome's, in whole numbers: `vein.MovingAverage`, `vein.Median` (drops spikes,
+  such as an HC-SR04's stray echo), `vein.Ema`, `vein.Delta` (only real changes), `vein.Throttle`,
+  and `vein.calibrate_linear` against readings from a trusted instrument.
+- **Push buttons** like the OneButton library's: `vein.Button.new(pin)` debounces and tells a click
+  from a double click and a long press (`b.next(timeout)?` or `b.poll()?`).
+
 And for the network, over `vein.Net`: an **MQTT 3.1.1** client (`vein.Mqtt.connect`, `publish`,
 `subscribe`, `poll`; QoS 0) and **HTTP/1.0** `vein.http_get` and `vein.http_post`. Plain TCP only:
 no TLS yet, so keep them on your own network (a local broker such as Mosquitto or Home Assistant's).
