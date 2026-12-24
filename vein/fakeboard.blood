@@ -16,6 +16,30 @@ pub service BoardProbe {
     fn poke_i2c(addr: u8, reg: u8, value: u8);
     /// Reads one of that device's registers; 0 for a missing device.
     fn peek_i2c(addr: u8, reg: u8) -> u8;
+    /// Makes `pin` analog input `channel` (0-15) reading `value`; reported to the host if it asked.
+    fn set_analog(pin: u8, channel: u8, value: u16);
+    /// The analog resolution the board claims in its capability response (10 at first).
+    fn set_analog_bits(bits: u8);
+    /// The bytes the SPI device answers with, one per byte sent, in order; 0 once they run out.
+    fn spi_respond(bytes: [u8]);
+    /// Every byte the host sent over SPI, in order.
+    fn spi_sent() -> Vec<u8>;
+    /// The clock the host configured for chip select `cs`; 0 if it never did.
+    fn spi_speed(cs: u8) -> u32;
+    /// The SPI mode (0-3) the host configured for chip select `cs`, or `0xFF` if it never did.
+    fn spi_mode(cs: u8) -> u8;
+    /// How many SPI_TRANSFER messages the board got.
+    fn spi_transfers() -> u64;
+}
+
+/// One SPI device the host configured, by device id.
+@derive(Copy)
+priv struct FakeSpiDevice {
+    id: u8,
+    cs: u8,
+    hz: u32,
+    mode: u8,
+    packed: bool,
 }
 
 priv struct FakeState {
@@ -27,6 +51,17 @@ priv struct FakeState {
     outbox: Vec<u8>,
     i2c_on: bool,
     i2c: Vec<SimDevice>,
+    /// Pin -> analog channel, 127 for none.
+    analog_map: Vec<u8>,
+    analog_in: Vec<u16>,
+    analog_report: Vec<bool>,
+    analog_bits: u8,
+    spi_on: bool,
+    spi_devices: Vec<FakeSpiDevice>,
+    spi_answers: Vec<u8>,
+    spi_next: u64,
+    spi_sent: Vec<u8>,
+    spi_transfers: u64,
 }
 
 priv fn fake_init() -> std.sync.Shared<std.sync.Mutex<FakeState>> {
@@ -40,7 +75,91 @@ priv fn fake_init() -> std.sync.Shared<std.sync.Mutex<FakeState>> {
         outbox: encode(.Version { major: 2, minor: 6 }),
         i2c_on: false,
         i2c: [],
+        analog_map: Vec.filled<u8>(FIRMATA_PINS, 127u8),
+        analog_in: Vec.filled<u16>(16, 0),
+        analog_report: Vec.filled<bool>(16, false),
+        analog_bits: 10,
+        spi_on: false,
+        spi_devices: [],
+        spi_answers: [],
+        spi_next: 0,
+        spi_sent: [],
+        spi_transfers: 0,
     })
+}
+
+/// Pins the board describes: 20 like an Uno, or up to its highest analog pin.
+priv fn fake_pins(s: FakeState) -> u64 {
+    let n: u64 = 20
+    for i in 0..FIRMATA_PINS {
+        if s.analog_map[i] != 127 && i + 1 > n { n = i + 1 }
+    }
+    n
+}
+
+/// ANALOG_MAPPING_RESPONSE: each pin's analog channel, 127 for none.
+priv fn fake_analog_mapping(mut s: FakeState) {
+    let data: Vec<u8> = []
+    for i in 0..fake_pins(s) { data.push(s.analog_map[i]) }
+    queue(mut s, .Sysex { command: FIRMATA_ANALOG_MAPPING_RESPONSE, data })
+}
+
+/// CAPABILITY_RESPONSE: every pin does input, output and pull-up; analog pins also do analog
+/// at the board's resolution.
+priv fn fake_capabilities(mut s: FakeState) {
+    let data: Vec<u8> = []
+    for i in 0..fake_pins(s) {
+        for b in [MODE_INPUT, 1u8, MODE_OUTPUT, 1u8, MODE_PULLUP, 1u8] { data.push(b) }
+        if s.analog_map[i] != 127 {
+            data.push(MODE_ANALOG)
+            data.push(s.analog_bits)
+        }
+        data.push(127u8)
+    }
+    queue(mut s, .Sysex { command: FIRMATA_CAPABILITY_RESPONSE, data })
+}
+
+priv fn find_spi(s: FakeState, id: u8) -> Option<u64> {
+    for i in 0..s.spi_devices.len() {
+        if s.spi_devices[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// What ConfigurableFirmata's SPI feature does with an SPI_DATA message. A transfer to a device
+/// that was never configured gets no reply, as the real firmware.
+priv fn fake_spi(mut s: FakeState, data: [u8]) {
+    let sub: u8 = data[0]
+    if sub == SPI_BEGIN { s.spi_on = true }
+    if sub == SPI_END { s.spi_on = false }
+    if sub == SPI_DEVICE_CONFIG && data.len() >= 11 {
+        let hz: u32 = data[3].to_u32() | (data[4].to_u32() << 7) | (data[5].to_u32() << 14)
+            | (data[6].to_u32() << 21) | ((data[7] & 0x0F).to_u32() << 28)
+        let d = FakeSpiDevice { id: data[1] >> 3, cs: data[10], hz, mode: (data[2] >> 1) & 3, packed: (data[2] & 0x08) != 0 }
+        if find_spi(s, d.id) is .Some(i) { s.spi_devices[i] = d } else { s.spi_devices.push(d) }
+    }
+    if sub == SPI_TRANSFER && s.spi_on && data.len() >= 5 {
+        let .Some(i) = find_spi(s, data[1] >> 3) else { return }
+        s.spi_transfers += 1
+        let n: u64 = data[4].to_u64()
+        let rest: Vec<u8> = []
+        for k in 5..data.len() { rest.push(data[k]) }
+        let got: Vec<u8> = []
+        if s.spi_devices[i].packed {
+            got = unpack7bit(rest.view_of(), n)
+        } else {
+            for w in unpack7(rest.view_of()) { got.push(w.to_u8()) }
+        }
+        let answer: Vec<u8> = []
+        for b in got.view_of() {
+            s.spi_sent.push(b)
+            answer.push(if s.spi_next < s.spi_answers.len() { s.spi_answers[s.spi_next] } else { 0u8 })
+            s.spi_next += 1
+        }
+        let reply: Vec<u8> = [SPI_REPLY, data[1], data[2], answer.len().to_u8()]
+        for b in pack7(answer.view_of()) { reply.push(b) }
+        queue(mut s, .Sysex { command: FIRMATA_SPI_DATA, data: reply })
+    }
 }
 
 priv fn port_bits(s: FakeState, port: u64) -> u16 {
@@ -97,6 +216,13 @@ priv fn fake_handle(mut s: FakeState, msg: Msg) {
             s.reporting[p] = on
             if on { queue(mut s, .Digital { port, bits: port_bits(s, p) }) }
         },
+        .ReportAnalog { pin, on } => {
+            let c: u64 = pin.to_u64()
+            if c < 16 {
+                s.analog_report[c] = on
+                if on { queue(mut s, .Analog { pin, value: s.analog_in[c] }) }
+            }
+        },
         .Sysex { command, data } => {
             if command == FIRMATA_REPORT_FIRMWARE { queue(mut s, .Version { major: 2, minor: 6 }) }
             if command == FIRMATA_I2C_CONFIG { s.i2c_on = true }
@@ -104,14 +230,17 @@ priv fn fake_handle(mut s: FakeState, msg: Msg) {
             if command == FIRMATA_EXTENDED_ANALOG && data.len() >= 3 {
                 s.analog[data[0].to_u64()] = (data[1] & 0x7F).to_u16() | ((data[2] & 0x7F).to_u16() << 7)
             }
+            if command == FIRMATA_ANALOG_MAPPING_QUERY { fake_analog_mapping(mut s) }
+            if command == FIRMATA_CAPABILITY_QUERY { fake_capabilities(mut s) }
+            if command == FIRMATA_SPI_DATA && !data.is_empty() { fake_spi(mut s, data.view_of()) }
         },
         _ => (),
     }
 }
 
 /// A Firmata board in memory, for testing the `Firmata` backend without hardware. It speaks
-/// the board side of the protocol: pin modes, digital writes and reports, analog writes and
-/// the version handshake. An empty `receive` sleeps on `std.sys.Clock`, so timeouts work with
+/// the board side of the protocol: pin modes, digital writes and reports, analog writes, analog
+/// inputs and their mapping and capability queries, I2C, SPI and the version handshake. An empty `receive` sleeps on `std.sys.Clock`, so timeouts work with
 /// `std.sys.Clock.Test`.
 pub layer FakeBoard(): Wire, BoardProbe needs { std.sys.Clock } {
     let st: std.sync.Shared<std.sync.Mutex<FakeState>> = fake_init();
@@ -169,5 +298,47 @@ pub layer FakeBoard(): Wire, BoardProbe needs { std.sys.Clock } {
             let size: u64 = s.i2c[i].regs.len()
             if size == 0 { 0u8 } else { s.i2c[i].regs[reg.to_u64() % size] }
         })
+    }
+    fn set_analog(pin: u8, channel: u8, value: u16) {
+        std.sync.Shared.with_mutex<FakeState, ()>(st, |mut s: FakeState| {
+            let c: u64 = channel.to_u64()
+            if c >= 16 { return }
+            s.analog_map[pin.to_u64()] = channel
+            s.analog_in[c] = value
+            if s.analog_report[c] { queue(mut s, .Analog { pin: channel, value }) }
+        })
+    }
+    fn set_analog_bits(bits: u8) {
+        std.sync.Shared.with_mutex<FakeState, ()>(st, |mut s: FakeState| { s.analog_bits = bits })
+    }
+    fn spi_respond(bytes: [u8]) {
+        std.sync.Shared.with_mutex<FakeState, ()>(st, |mut s: FakeState| {
+            let answers: Vec<u8> = []
+            for b in bytes { answers.push(b) }
+            s.spi_answers = answers
+            s.spi_next = 0
+        })
+    }
+    fn spi_sent() -> Vec<u8> {
+        std.sync.Shared.with_mutex<FakeState, Vec<u8>>(st, |mut s: FakeState| -> Vec<u8> { s.spi_sent.clone() })
+    }
+    fn spi_speed(cs: u8) -> u32 {
+        std.sync.Shared.with_mutex<FakeState, u32>(st, |mut s: FakeState| -> u32 {
+            for d in s.spi_devices.view_of() {
+                if d.cs == cs { return d.hz }
+            }
+            0u32
+        })
+    }
+    fn spi_mode(cs: u8) -> u8 {
+        std.sync.Shared.with_mutex<FakeState, u8>(st, |mut s: FakeState| -> u8 {
+            for d in s.spi_devices.view_of() {
+                if d.cs == cs { return d.mode }
+            }
+            0xFFu8
+        })
+    }
+    fn spi_transfers() -> u64 {
+        std.sync.Shared.with_mutex<FakeState, u64>(st, |mut s: FakeState| -> u64 { s.spi_transfers })
     }
 }
