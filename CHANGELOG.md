@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `vein.Stepper` for step/dir drivers (A4988, DRV8825, TMC2208): AccelStepper's ramp (Austin's
+  recurrence) in whole numbers, `run`, `run_to_position`, `stop` along the ramp, enable pin,
+  homing with `set_position`; `vein.Encoder` for quadrature knobs with Buxton's full- and
+  half-step tables, or every edge (`EncoderStep`)
 - Without tail calls (ESP32, ESP32-S3, RP2040) wasm3 now bounces between operations through a
   dispatch loop once they are 256 bytes deep, so the C stack grows with calls and loops alone:
   the MQTT example needs 19 KB instead of 133 KB, the weather station 22 KB instead of 103 KB, and

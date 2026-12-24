@@ -132,6 +132,19 @@ pub fn pca9685_set(addr: u8, ch: u32, on: u32) needs { I2c } fails { Error }  //
 pub struct MotionReading  // One MPU6050 reading at the default ranges (±2 g, ±250 °/s): acceleration in thousandths of g, rotation in thousandths of a degree per second, temperature in hundredths of °C.
 ```
 
+## encoder
+
+```blood
+pub struct Encoder  // A rotary encoder on two GPIO pins.
+pub fn Encoder.new(a: u32, b: u32) -> Encoder  // An encoder with A on `a` and B on `b`, one count a click (`EncoderStep.Full`).
+pub fn Encoder.poll(mut e: Encoder) -> i32 needs { Gpio } fails { Error }  // Reads A and B once and returns the counts since the last poll: +1, -1 or 0.
+pub fn Encoder.position(e: Encoder) -> i64  // Counts so far: up clockwise, down anticlockwise.
+pub fn Encoder.set_position(mut e: Encoder, position: i64)  // Calls where the knob is now `position`.
+pub fn Encoder.track(mut e: Encoder, d: std.time.Duration) -> i32 needs { Gpio, std.sys.Clock } fails { Error }  // Polls every half millisecond for `d` and returns the counts in that time.
+pub fn Encoder.with_step(e: Encoder, step: EncoderStep) -> Encoder  // The same encoder counting `step` at a time.
+pub enum EncoderStep  // How many counts an encoder gives for each full cycle of its outputs (four changes of A and B).
+```
+
 ## expect
 
 ```blood
@@ -525,6 +538,31 @@ pub fn Ssd1306.open(addr: u8) -> Ssd1306 needs { I2c } fails { Error }  // `new`
 pub fn Ssd1306.pixel(mut d: Ssd1306, x: u64, y: u64, on: bool)  // Sets or clears one pixel; outside the panel does nothing.
 pub fn Ssd1306.show_reading(mut d: Ssd1306, r: Bme280Reading) needs { I2c } fails { Error }  // Shows a BME280 reading on three lines: temperature large, humidity and pressure small.
 pub fn Ssd1306.text(mut d: Ssd1306, x: u64, y: u64, text: str, scale: u64)  // Draws `text` with its top-left corner at (x, y), each glyph 6 by 8 pixels times `scale`.
+```
+
+## stepper
+
+```blood
+pub struct Stepper  // A stepper motor on a step/dir driver chip.
+pub fn Stepper.disable(mut s: Stepper) needs { Gpio } fails { Error }  // Turns the driver off (EN high): the motor turns freely and draws no current.
+pub fn Stepper.distance_to_go(s: Stepper) -> i64  // Steps still to go to the target, negative when it lies backwards.
+pub fn Stepper.enable(mut s: Stepper) needs { Gpio } fails { Error }  // Turns the driver on (EN low), for holding torque before a move.
+pub fn Stepper.is_running(s: Stepper) -> bool  // Whether the motor is moving, or has somewhere to go.
+pub fn Stepper.move_by(mut s: Stepper, steps: i64)  // Sets a new target `steps` from where the motor is now.
+pub fn Stepper.move_to(mut s: Stepper, position: i64)  // Sets a new target, `position` steps from the origin.
+pub fn Stepper.new(step_pin: u32, dir_pin: u32) -> Stepper  // A motor with STEP on `step_pin` and DIR on `dir_pin`, at 1000 steps a second top speed and 1000 steps a second, per second, of acceleration, with 2 us step pulses.
+pub fn Stepper.position(s: Stepper) -> i64  // Where the motor is, in steps from where it started (or from the last `set_position`).
+pub fn Stepper.run(mut s: Stepper) -> bool needs { Gpio, std.sys.Clock } fails { Error }  // Takes a step if one is due, and returns whether the motor is still moving or has somewhere to go.
+pub fn Stepper.run_to_position(mut s: Stepper) needs { Gpio, std.sys.Clock } fails { Error }  // Moves to the target and returns once there, sleeping between steps.
+pub fn Stepper.set_acceleration(mut s: Stepper, steps_per_s2: u32)  // Sets the acceleration, and the deceleration, in steps a second, per second (at least 1).
+pub fn Stepper.set_max_speed(mut s: Stepper, steps_per_s: u32)  // Sets the top speed in steps a second (at least 1).
+pub fn Stepper.set_position(mut s: Stepper, position: i64)  // Stops at once, without slowing down, and calls where the motor is now `position`: for homing against a limit switch.
+pub fn Stepper.set_pulse_width(mut s: Stepper, d: std.time.Duration)  // Sets how long the step pulse stays high, and how long DIR is held before a step after it changes.
+pub fn Stepper.speed(s: Stepper) -> i32  // The speed now in steps a second: negative when going backwards, 0 when stopped.
+pub fn Stepper.stop(mut s: Stepper)  // Slows down to a stop as quickly as the acceleration allows, wherever that is, and makes it the target.
+pub fn Stepper.target(s: Stepper) -> i64  // Where the motor is going.
+pub fn Stepper.with_dir_inverted(move s: Stepper) -> Stepper  // The same motor turning the other way for the same steps, for a motor wired the other way round: DIR is low for forward steps.
+pub fn Stepper.with_enable(move s: Stepper, pin: u32) -> Stepper  // The same motor with the driver's EN pin on `pin` (active low): it is turned on before the first step, and `disable` turns it off.
 ```
 
 ## timing
