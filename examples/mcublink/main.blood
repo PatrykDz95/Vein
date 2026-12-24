@@ -1,0 +1,39 @@
+namespace mcublink
+
+/// Blinks `led` three times, quickly, then waits: a heartbeat that says the program runs.
+pub fn heartbeat(led: u32) needs { vein.Gpio, std.sys.Clock } fails { vein.Error } {
+    for _ in 0..3u64 {
+        vein.Gpio.set(led, true)?
+        std.sys.Clock.sleep(std.time.millis(100))
+        vein.Gpio.set(led, false)?
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    std.sys.Clock.sleep(std.time.millis(1400))
+}
+
+/// Greets on the console, then beats the built-in LED forever (or GPIO 2 on a board without one).
+pub fn run() needs { vein.Gpio, std.sys.Clock, vein.BoardHal } fails { vein.Error } {
+    let led: u32 = vein.board_led() ?? 2
+    vein.board_log("Hello from Blood! Blinking the LED on pin $led. Upload your own program with tools/upload.")
+    let running: bool = true
+    loop {
+        if !running { break }
+        heartbeat(led)?
+    }
+}
+
+/// The firmware calls this after loading the program.
+@export("vein_main")
+pub fn vein_main() -> i32 {
+    provide { std.Unsafe, vein.BoardSys, vein.BoardImports, vein.BoardClock, vein.Board } {
+        try {
+            run()?
+            0i32
+        } catch {
+            e => {
+                vein.board_log("blink: $e")
+                1i32
+            },
+        }
+    }
+}

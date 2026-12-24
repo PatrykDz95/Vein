@@ -1,0 +1,67 @@
+#!/bin/sh
+# Runs real Blood programs through vein-runner's portable core on a simulated board:
+# builds the board examples to WebAssembly, builds vein-sim, checks what each program does,
+# uploads one over a pseudo-terminal with tools/upload, and compile-checks the firmware.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../.." && pwd)
+out=$(mktemp -d)
+trap 'rm -rf "$out"' EXIT
+fail() { echo "FAIL: $*" >&2; exit 1; }
+expect() { grep -qF -- "$2" "$1" || { cat "$1" >&2; fail "expected '$2' in $(basename "$1")"; }; }
+
+for p in mcublink mculamp mcuweather; do
+    "$root/tools/build-mcu.sh" "$p.vein_main" "$out/$p.wasm" > /dev/null
+done
+"$here/build.sh" "$out/vein-sim" > /dev/null
+
+"$out/vein-sim" --stop-after 4000 "$out/mcublink.wasm" > "$out/blink.txt"
+expect "$out/blink.txt" "log: Hello from Blood! Blinking the LED on pin 2."
+expect "$out/blink.txt" "[    2.000s] GPIO 2 -> 1"
+
+"$out/vein-sim" --at 1500:17=1 --at 1600:17=0 --at 45000:17=1 --stop-after 80000 "$out/mculamp.wasm" > "$out/lamp.txt"
+expect "$out/lamp.txt" "[    1.500s] GPIO 18 -> 1"
+expect "$out/lamp.txt" "[   31.500s] GPIO 18 -> 0"
+expect "$out/lamp.txt" "[   75.000s] GPIO 18 -> 0"
+
+"$out/vein-sim" --bme280 --ssd1306 --stop-after 5000 "$out/mcuweather.wasm" > "$out/weather.txt"
+expect "$out/weather.txt" "log: weather: BME280 and display found"
+expect "$out/weather.txt" "log: 25.08 °C, 1006.53 hPa, 54.9 %"
+expect "$out/weather.txt" "display: 4096 bytes sent"
+stack=$(sed -n 's/^C stack used: \([0-9]*\) bytes$/\1/p' "$out/weather.txt")
+[ "$stack" -lt 32768 ] || fail "the weather program needs $stack bytes of C stack; the ESP32 runner gives 48 KiB"
+
+"$out/vein-sim" --bme280 --stop-after 1000 "$out/mcuweather.wasm" > "$out/nodisplay.txt"
+expect "$out/nodisplay.txt" "log: weather: BME280 found, no display"
+
+"$out/vein-sim" --stop-after 1000 "$out/mcuweather.wasm" > "$out/nosensor.txt" || true
+expect "$out/nosensor.txt" "log: weather: no BME280 at 0x76 or 0x77"
+
+# Upload over a pseudo-terminal, as over USB.
+"$out/vein-sim" --pty --bme280 --stop-after 3000 > "$out/pty.txt" 2>&1 &
+sim=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q '^PTY ' "$out/pty.txt" && break; sleep 0.3; done
+pty=$(sed -n 's/^PTY //p' "$out/pty.txt")
+[ -n "$pty" ] || fail "vein-sim did not open a pseudo-terminal"
+(cd "$root" && blood run upload.main -- "$pty" "$out/mcuweather.wasm" --watch 1) > "$out/upload.txt" 2>&1 || { cat "$out/upload.txt" >&2; fail "upload"; }
+wait "$sim" || true
+expect "$out/upload.txt" "bytes sent, the board runs the new program"
+expect "$out/pty.txt" "log: 25.08 °C, 1006.53 hPa, 54.9 %"
+
+# The firmware's C and C++ against the Arduino API as the ESP32 and Pico cores declare it.
+src="$root/firmware/vein-runner/src"
+stubs="$here/arduino-stubs"
+for board in -DESP32 -DARDUINO_ARCH_RP2040 -DARDUINO_GENERIC; do
+    c++ -std=gnu++17 -Wall -Wextra -Werror -Wno-unused-parameter -fsyntax-only -DARDUINO=10819 "$board" \
+        -I"$stubs" -I"$src" "$src/vein_board_arduino.cpp"
+    (cd "$root/firmware/vein-runner" && c++ -std=gnu++17 -Wall -Wextra -Werror -Wno-unused-parameter -fsyntax-only \
+        -DARDUINO=10819 "$board" -I"$stubs" -x c++ vein-runner.ino)
+done
+if command -v arm-none-eabi-gcc > /dev/null; then
+    for f in "$src"/vein_host.c "$src"/vein_proto.c "$src"/wasm3/*.c; do
+        arm-none-eabi-gcc -mcpu=cortex-m0plus -mthumb -Os -std=gnu11 -DARDUINO=10819 -Dd_m3HasPosixHost=0 \
+            -I"$src" -I"$src/wasm3" -c "$f" -o "$out/arm.o"
+    done
+    echo "cross-compiled the core for Cortex-M0+"
+fi
+echo "board tests passed"

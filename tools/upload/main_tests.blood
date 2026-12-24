@@ -1,0 +1,12 @@
+namespace upload
+
+test "CRC-32 matches the standard check value" {
+    assert crc32(b"123456789") == 0xCBF4_3926
+}
+
+test "the header carries the size and CRC little-endian" {
+    let h = header(b"123456789")
+    assert h.len() == 13 && h[0] == 0x56 && h[4] == 1
+    assert h[5] == 9 && h[6] == 0
+    assert h[9] == 0x26 && h[10] == 0x39 && h[11] == 0xF4 && h[12] == 0xCB
+}

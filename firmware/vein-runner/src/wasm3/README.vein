@@ -1,0 +1,3 @@
+wasm3 (https://github.com/wasm3/wasm3), MIT license, copied from commit 28ecb9a
+(2026-09-29): source/*.c and source/*.h, unchanged. Arduino compiles everything under a
+sketch's src/ folder, so the runner carries the interpreter with it.

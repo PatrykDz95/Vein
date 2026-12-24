@@ -1,0 +1,22 @@
+namespace mcuweather
+
+test "readings go to the console and the display" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        vein.BoardBench.attach_i2c(0x76, 256)
+        vein.BoardBench.poke_i2c(0x76, 0xD0, 0x60)
+        vein.BoardBench.attach_i2c(0x3C, 1)
+        assert watch(2)? == 2
+        let l = vein.BoardBench.logs()
+        assert l.len() == 3 && l[0] == "weather: BME280 and display found"
+        assert vein.BoardBench.now_us() >= 4_000_000
+    }
+}
+
+test "without a display the readings still go to the console" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        vein.BoardBench.attach_i2c(0x77, 256)
+        vein.BoardBench.poke_i2c(0x77, 0xD0, 0x60)
+        assert watch(1)? == 1
+        assert vein.BoardBench.logs()[0] == "weather: BME280 found, no display"
+    }
+}

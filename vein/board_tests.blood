@@ -1,0 +1,92 @@
+namespace vein
+
+test "the lamp on a microcontroller: same logic, exact timing on the board's clock" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        vein.BoardBench.schedule(17, true, 1_000_000)
+        let e = vein.Gpio.wait_edge(17, vein.Edge.Rising, std.time.seconds(60))?
+        assert e.is_some()
+        assert vein.lamp_step(17, 18, std.time.seconds(30))?
+        let w = vein.BoardBench.writes()
+        assert w.len() == 2 && w[0].pin == 18 && w[0].high && !w[1].high
+        assert w[0].at_us == 1_000_000 && w[1].at_us == 31_000_000
+        assert vein.BoardBench.mode(17) == 0 && vein.BoardBench.mode(18) == 1
+    }
+}
+
+test "wait_edge times out on the board's clock" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        assert vein.Gpio.wait_edge(17, vein.Edge.Rising, std.time.millis(250))?.is_none()
+        assert vein.BoardBench.now_us() == 250_000
+    }
+}
+
+test "a falling edge is not a rising one" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        vein.BoardBench.schedule(4, true, 0)
+        vein.BoardBench.schedule(4, false, 5_000)
+        vein.BoardBench.schedule(4, true, 9_000)
+        let e = vein.Gpio.wait_edge(4, vein.Edge.Rising, std.time.seconds(1))?
+        assert e.is_some() && vein.BoardBench.now_us() == 9_000
+    }
+}
+
+test "BME280 and SSD1306 on the board's I2C bus" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        vein.BoardBench.attach_i2c(0x76, 256)
+        let regs = sample_regs()
+        for i in 0..256u64 { vein.BoardBench.poke_i2c(0x76, i.to_u8(), regs[i]) }
+        let r = vein.Bme280.open(0x76)?.read()?
+        assert r.centi_celsius == 2508 && r.pascals == 100653
+        vein.BoardBench.attach_i2c(0x3C, 1)
+        let d = vein.Ssd1306.open(0x3C)?
+        d.show_reading(r)?
+        let missing = try { let _ = vein.read_reg(0x40, 0)?; 0u8 } catch { vein.Error.NoAck { addr } => addr, _ => ? }
+        assert missing == 0x40
+    }
+}
+
+test "a servo on a board pin gets 50 Hz and the right duty" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        vein.servo_angle(vein.Servo { channel: 13, min_us: 500, max_us: 2500 }, 90)?
+        let p = vein.BoardBench.pwm_of(13)
+        assert p.freq_hz == 50
+        // 1.5 ms of 20 ms
+        assert p.duty == 1500 * 65535 / 20000
+        vein.Pwm.stop(13)?
+        assert vein.BoardBench.pwm_of(13).freq_hz == 0
+    }
+}
+
+test "ADC samples and resolution" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        vein.BoardBench.set_analog(34, 2048)
+        assert vein.Adc.sample(34)? == 2048
+        assert vein.Adc.bits() == 12
+    }
+}
+
+test "MCP3008 through the board's SPI" {
+    provide { vein.BoardSim, vein.BoardClock, vein.BoardSpi(5, 1_000_000, 0) } {
+        let reply: [u8; 3] = [0x00u8, 0x03u8, 0xFFu8]
+        vein.BoardBench.spi_respond(reply)
+        assert vein.mcp3008_read(0)? == 1023
+        let sent = vein.BoardBench.spi_sent()
+        assert sent[0] == 0x01 && sent[1] == 0x80
+    }
+}
+
+test "board_log reaches the console" {
+    provide { vein.BoardSim } {
+        vein.board_log("hello from Blood")
+        let l = vein.BoardBench.logs()
+        assert l.len() == 1 && l[0] == "hello from Blood"
+        assert vein.board_led() == .Some(2)
+    }
+}
+
+test "pins past the board's range fail BadLine" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        let line = try { vein.Gpio.set(500, true)?; 0u32 } catch { vein.Error.BadLine { line } => line, _ => ? }
+        assert line == 500
+    }
+}

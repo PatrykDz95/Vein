@@ -4,11 +4,12 @@ on:
   push:
   pull_request:
 
+env:
+  BLOOD_TOOLCHAIN_AUTO: "1"
+
 jobs:
   test:
     runs-on: ubuntu-24.04
-    env:
-      BLOOD_TOOLCHAIN_AUTO: "1"
     steps:
       - uses: actions/checkout@v4
       - name: Install Blood 0.0.22
@@ -20,3 +21,17 @@ jobs:
       - run: blood check
       - run: blood test
       - run: blood lint
+
+  board:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood 0.0.22, wasm-ld and an ARM cross-compiler
+        run: |
+          curl -fsSLO https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh
+          sh install.sh --version 0.0.22
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          sudo apt-get update -q
+          sudo apt-get install -y -q lld gcc-arm-none-eabi libnewlib-arm-none-eabi
+      - name: Board programs on wasm3, upload over a pseudo-terminal, firmware compile checks
+        run: firmware/host-test/run-tests.sh

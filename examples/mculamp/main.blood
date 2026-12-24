@@ -1,0 +1,38 @@
+namespace mculamp
+
+/// The motion sensor's pin.
+pub const PIR: u32 = 17
+/// The light's pin.
+pub const LED: u32 = 18
+
+/// One cycle: wait up to a minute for motion, then light up for 30 seconds.
+pub fn cycle() -> bool needs { vein.Gpio, std.sys.Clock } fails { vein.Error } {
+    let .Some(_) = vein.Gpio.wait_edge(PIR, vein.Edge.Rising, std.time.seconds(60))? else { return false }
+    vein.lamp_step(PIR, LED, std.time.seconds(30))?
+}
+
+/// Runs the lamp until something fails, saying what it does on the serial console.
+pub fn run() needs { vein.Gpio, std.sys.Clock, vein.BoardHal } fails { vein.Error } {
+    vein.board_log("lamp: waiting for motion on GPIO 17, light on GPIO 18")
+    let running: bool = true
+    loop {
+        if !running { break }
+        if cycle()? { vein.board_log("lamp: motion, the light was on for 30 s") }
+    }
+}
+
+/// The firmware calls this after loading the program.
+@export("vein_main")
+pub fn vein_main() -> i32 {
+    provide { std.Unsafe, vein.BoardSys, vein.BoardImports, vein.BoardClock, vein.Board } {
+        try {
+            run()?
+            0i32
+        } catch {
+            e => {
+                vein.board_log("lamp: $e")
+                1i32
+            },
+        }
+    }
+}

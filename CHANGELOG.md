@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Blood programs on the microcontroller itself: `firmware/vein-runner`, an Arduino firmware with
+  wasm3 inside, runs Blood programs built to WebAssembly on an ESP32 or a Raspberry Pi Pico
+- `vein.Board`, `vein.BoardSpi`, `vein.BoardClock`: Gpio, Pwm, I2c, Spi, Adc and `std.sys.Clock`
+  over the firmware's imports (`vein.BoardSys`, `vein.BoardImports`); `vein.BoardSim` for tests
+- `vein.Adc` service; `vein.board_log`, `vein.board_led`
+- `tools/build-mcu.sh`: builds a program for the board (no SIMD, 32 KiB stack, size-optimised)
+- `tools/upload`: sends a program to the board over USB, checked with CRC-32, without reflashing
+- `firmware/host-test`: vein-sim runs the board programs on wasm3 and a simulated board in CI
+- Examples: `mcublink` (the runner's built-in program), `mculamp`, `mcuweather`
+- docs/microcontrollers.md
+
 ## 0.1.0 (2026-12-24)
 
 - `vein.Spi` service with `vein.LinuxSpi` (mode, speed) and `vein.SpiSim`

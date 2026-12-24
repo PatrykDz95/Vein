@@ -1,0 +1,10 @@
+namespace mculamp
+
+test "the lamp lights for 30 s after motion, on the simulated board" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        vein.BoardBench.schedule(PIR, true, 2_000_000)
+        assert cycle()?
+        let w = vein.BoardBench.writes()
+        assert w[0].at_us == 2_000_000 && w[1].at_us == 32_000_000
+    }
+}

@@ -1,0 +1,215 @@
+namespace vein
+
+// Microcontrollers: a Blood program compiled to WebAssembly runs on the board inside the
+// vein-runner firmware (wasm3), and reaches the pins through the functions the firmware
+// imports into it. `Board` turns those into Vein's services, so the same code that drives a
+// Raspberry Pi drives an ESP32 or a Raspberry Pi Pico. `BoardSim` stands in for the firmware in
+// tests.
+
+/// What the firmware does for the program: the hardware calls, in Blood's types. Shareable,
+/// because `BoardClock` builds Blood's own clock on it.
+pub shareable service BoardHal {
+    /// Arduino pin modes: 0 input, 1 output, 2 input with pull-up, 3 input with pull-down.
+    fn pin_mode(pin: u32, mode: u32) -> i32;
+    fn digital_write(pin: u32, high: u32) -> i32;
+    /// 0 or 1; negative for a pin the board does not have.
+    fn digital_read(pin: u32) -> i32;
+    /// Waits up to `timeout_ms` for an edge (0 rising, 1 falling, 2 either): 1 rising, 0 falling,
+    /// -1 when the time ran out.
+    fn wait_edge(pin: u32, edge: u32, timeout_ms: u32) -> i32;
+    /// PWM at `freq_hz` with `duty` out of 65535; a `freq_hz` of 0 stops it.
+    fn pwm(pin: u32, freq_hz: u32, duty: u32) -> i32;
+    /// One I2C transaction on the board's default bus: write `tx`, then read `rx` after a
+    /// repeated start. 0 on success, Arduino's `endTransmission` codes otherwise (2: no ACK).
+    fn i2c(addr: u32, tx: [u8], mut rx: [u8]) -> i32;
+    /// One full-duplex SPI transfer with chip select `cs` held low around it.
+    fn spi(cs: u32, speed_hz: u32, mode: u32, tx: [u8], mut rx: [u8]) -> i32;
+    /// A raw ADC reading; negative for a pin without an ADC.
+    fn analog_read(pin: u32) -> i32;
+    /// The ADC's resolution in bits.
+    fn analog_bits() -> u32;
+    /// Microseconds since the board started.
+    fn micros() -> u64;
+    fn sleep_us(us: u64);
+    /// A line for the serial console.
+    fn log(text: [u8]);
+    /// The pin of the board's built-in LED, or -1 when it has none.
+    fn led_pin() -> i32;
+}
+
+/// The same calls as WebAssembly imports from the firmware (module `env`, names `vein_board_*`).
+/// Only a WebAssembly build provides it; `firmware/vein-runner/src/vein_abi.h` lists them for C.
+pub shareable extern service BoardSys {
+    fn pin_mode(pin: u32, mode: u32) -> i32 = "vein_board_pin_mode";
+    fn digital_write(pin: u32, high: u32) -> i32 = "vein_board_digital_write";
+    fn digital_read(pin: u32) -> i32 = "vein_board_digital_read";
+    fn wait_edge(pin: u32, edge: u32, timeout_ms: u32) -> i32 = "vein_board_wait_edge";
+    fn pwm(pin: u32, freq_hz: u32, duty: u32) -> i32 = "vein_board_pwm";
+    fn i2c(addr: u32, tx: [u8], mut rx: [u8]) -> i32 = "vein_board_i2c";
+    fn spi(cs: u32, speed_hz: u32, mode: u32, tx: [u8], mut rx: [u8]) -> i32 = "vein_board_spi";
+    fn analog_read(pin: u32) -> i32 = "vein_board_analog_read";
+    fn analog_bits() -> u32 = "vein_board_analog_bits";
+    fn micros() -> u64 = "vein_board_micros";
+    fn sleep_us(us: u64) = "vein_board_sleep_us";
+    fn log(text: [u8]) = "vein_board_log";
+    fn led_pin() -> i32 = "vein_board_led_pin";
+}
+
+/// `BoardHal` from the firmware's imports: what a program on the board provides.
+pub layer BoardImports(): BoardHal needs { BoardSys } {
+    fn pin_mode(pin: u32, mode: u32) -> i32 { BoardSys.pin_mode(pin, mode) }
+    fn digital_write(pin: u32, high: u32) -> i32 { BoardSys.digital_write(pin, high) }
+    fn digital_read(pin: u32) -> i32 { BoardSys.digital_read(pin) }
+    fn wait_edge(pin: u32, edge: u32, timeout_ms: u32) -> i32 { BoardSys.wait_edge(pin, edge, timeout_ms) }
+    fn pwm(pin: u32, freq_hz: u32, duty: u32) -> i32 { BoardSys.pwm(pin, freq_hz, duty) }
+    fn i2c(addr: u32, tx: [u8], mut rx: [u8]) -> i32 { BoardSys.i2c(addr, tx, mut rx) }
+    fn spi(cs: u32, speed_hz: u32, mode: u32, tx: [u8], mut rx: [u8]) -> i32 { BoardSys.spi(cs, speed_hz, mode, tx, mut rx) }
+    fn analog_read(pin: u32) -> i32 { BoardSys.analog_read(pin) }
+    fn analog_bits() -> u32 { BoardSys.analog_bits() }
+    fn micros() -> u64 { BoardSys.micros() }
+    fn sleep_us(us: u64) { BoardSys.sleep_us(us) }
+    fn log(text: [u8]) { BoardSys.log(text) }
+    fn led_pin() -> i32 { BoardSys.led_pin() }
+}
+
+/// Blood's clock on the board's microsecond timer, so `std.sys.Clock.sleep` and every Vein
+/// helper that waits work on a microcontroller. There is no wall clock: `wall` is 0.
+pub layer BoardClock(): std.sys.Clock needs { BoardHal } {
+    fn now() -> u64 { BoardHal.micros() * 1000 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 0 } }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(d: std.time.Duration) {
+        if d.ns > 0 { BoardHal.sleep_us(((d.ns + 999) / 1000).to_u64()) }
+    }
+}
+
+/// Writes a line to the board's serial console.
+pub fn board_log(text: str) needs { BoardHal } {
+    BoardHal.log(text)
+}
+
+/// The board's built-in LED, if it has one.
+pub fn board_led() -> Option<u32> needs { BoardHal } {
+    let p: i32 = BoardHal.led_pin()
+    if p < 0 { .None } else { .Some(p.to_u32()) }
+}
+
+/// Analog inputs: microcontrollers have ADCs; `sample` gives the raw value, `bits` its range.
+pub service Adc {
+    fn sample(pin: u32) -> u16 fails { Error };
+    fn bits() -> u32;
+}
+
+/// How many pins `Board` keeps track of.
+pub const BOARD_PINS: u64 = 128
+priv const MODE_NONE: u32 = 0xFF
+priv const BOARD_INPUT: u32 = 0
+priv const BOARD_OUTPUT: u32 = 1
+
+priv struct McuState {
+    modes: Vec<u32>,
+}
+
+priv fn board_pin(pin: u32) fails { Error } {
+    if pin.to_u64() >= BOARD_PINS { fail .BadLine { line: pin } }
+}
+
+priv fn board_mode(st: std.sync.Shared<std.sync.Mutex<McuState>>, pin: u32, mode: u32) needs { BoardHal } fails { Error } {
+    let changed: bool = std.sync.Shared.with_mutex<McuState, bool>(st, |mut s: McuState| -> bool {
+        let i: u64 = pin.to_u64()
+        if s.modes[i] == mode { return false }
+        s.modes[i] = mode
+        true
+    })
+    if changed && BoardHal.pin_mode(pin, mode) < 0 { fail .BadLine { line: pin } }
+}
+
+priv fn edge_code(edge: Edge) -> u32 {
+    match edge {
+        .Rising => 0,
+        .Falling => 1,
+        .Both => 2,
+    }
+}
+
+priv fn timeout_ms(d: std.time.Duration) -> u32 {
+    if d.ns <= 0 { return 0 }
+    let ms: i64 = (d.ns + 999_999) / 1_000_000
+    if ms > 4_000_000_000 { 4_000_000_000u32 } else { ms.to_u32() }
+}
+
+priv fn i2c_status(addr: u8, status: i32) fails { Error } {
+    if status == 0 { return }
+    if status == 2 { fail .NoAck { addr } }
+    fail .Io { code: status }
+}
+
+/// Pins, PWM, I2C and ADC of the board the program runs on, over `BoardHal`. Pin numbers are
+/// the board's GPIO numbers. Edges are polled by the firmware about once a millisecond, so a
+/// pulse shorter than that can be missed.
+pub layer Board(): Gpio, Pwm, I2c, Adc needs { BoardHal } {
+    let st: std.sync.Shared<std.sync.Mutex<McuState>> = std.sync.Shared.new_mutex<McuState>(McuState { modes: Vec.filled<u32>(BOARD_PINS, MODE_NONE) });
+    fn set(line: u32, high: bool) fails { Error } {
+        board_pin(line)?
+        board_mode(st, line, BOARD_OUTPUT)?
+        if BoardHal.digital_write(line, if high { 1u32 } else { 0u32 }) < 0 { fail .BadLine { line } }
+    }
+    fn get(line: u32) -> bool fails { Error } {
+        board_pin(line)?
+        let mode: u32 = std.sync.Shared.with_mutex<McuState, u32>(st, |mut s: McuState| -> u32 { s.modes[line.to_u64()] })
+        if mode == MODE_NONE || mode == BOARD_OUTPUT { board_mode(st, line, BOARD_INPUT)? }
+        let v: i32 = BoardHal.digital_read(line)
+        if v < 0 { fail .BadLine { line } }
+        v != 0
+    }
+    fn wait_edge(line: u32, edge: Edge, timeout: std.time.Duration) -> Option<EdgeEvent> fails { Error } {
+        board_pin(line)?
+        let mode: u32 = std.sync.Shared.with_mutex<McuState, u32>(st, |mut s: McuState| -> u32 { s.modes[line.to_u64()] })
+        if mode == MODE_NONE || mode == BOARD_OUTPUT { board_mode(st, line, BOARD_INPUT)? }
+        let got: i32 = BoardHal.wait_edge(line, edge_code(edge), timeout_ms(timeout))
+        if got < 0 { return .None }
+        .Some(EdgeEvent { line, rising: got == 1, at_ns: BoardHal.micros() * 1000 })
+    }
+    fn start(channel: u32, period_ns: u64, duty_ns: u64) fails { Error } {
+        board_pin(channel)?
+        if period_ns == 0 || duty_ns > period_ns { fail .BadLine { line: channel } }
+        let freq: u64 = std.num.max(1_000_000_000 / period_ns, 1)
+        let duty: u64 = duty_ns * 65535 / period_ns
+        if BoardHal.pwm(channel, freq.to_u32(), duty.to_u32()) < 0 { fail .BadLine { line: channel } }
+    }
+    fn stop(channel: u32) fails { Error } {
+        board_pin(channel)?
+        if BoardHal.pwm(channel, 0, 0) < 0 { fail .BadLine { line: channel } }
+    }
+    fn write(addr: u8, bytes: [u8]) fails { Error } {
+        check_addr(addr)?
+        let none: [u8; 0] = []
+        i2c_status(addr, BoardHal.i2c(addr.to_u32(), bytes, mut none))?
+    }
+    fn read(addr: u8, mut into: [u8]) fails { Error } {
+        check_addr(addr)?
+        let none: [u8; 0] = []
+        i2c_status(addr, BoardHal.i2c(addr.to_u32(), none, mut into))?
+    }
+    fn write_read(addr: u8, tx: [u8], mut rx: [u8]) fails { Error } {
+        check_addr(addr)?
+        i2c_status(addr, BoardHal.i2c(addr.to_u32(), tx, mut rx))?
+    }
+    fn sample(pin: u32) -> u16 fails { Error } {
+        board_pin(pin)?
+        let v: i32 = BoardHal.analog_read(pin)
+        if v < 0 { fail .BadLine { line: pin } }
+        std.num.min(v, 65535).to_u16()
+    }
+    fn bits() -> u32 { BoardHal.analog_bits() }
+}
+
+/// SPI on the board, one device: chip select `cs`, clock `speed_hz`, clock mode 0-3.
+pub layer BoardSpi(cs: u32, speed_hz: u32, mode: u32): Spi needs { BoardHal } {
+    fn transfer(tx: [u8], mut rx: [u8]) fails { Error } {
+        if tx.len() != rx.len() { fail .Io { code: 22 } }
+        if mode > 3 { fail .Io { code: 22 } }
+        let status: i32 = BoardHal.spi(cs, speed_hz, mode, tx, mut rx)
+        if status != 0 { fail .Io { code: status } }
+    }
+}

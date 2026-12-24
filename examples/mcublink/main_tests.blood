@@ -1,0 +1,10 @@
+namespace mcublink
+
+test "a heartbeat is three blinks in two seconds" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        heartbeat(2)?
+        let w = vein.BoardBench.writes()
+        assert w.len() == 6 && w[5].at_us == 500_000
+        assert vein.BoardBench.now_us() == 2_000_000
+    }
+}

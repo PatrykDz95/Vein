@@ -1,0 +1,185 @@
+namespace upload
+
+// Sends a program to a board running vein-runner, over USB serial, and shows what the board
+// prints afterwards. The protocol is in firmware/vein-runner/src/vein_proto.h.
+//
+//   blood run upload.main -- /dev/ttyUSB0 weather.wasm [--watch SECONDS] [--baud 115200]
+
+/// Bytes per chunk; the board acknowledges each with ".".
+pub const CHUNK: u64 = 256
+
+/// CRC-32 (IEEE), as the board checks it.
+pub fn crc32(bytes: [u8]) -> u32 {
+    let crc: u32 = 0xFFFF_FFFF
+    for b in bytes {
+        crc = crc ^ b.to_u32()
+        for _ in 0..8u64 {
+            let mask: u32 = if (crc & 1) == 1 { 0xEDB8_8320 } else { 0 }
+            crc = (crc >> 1) ^ mask
+        }
+    }
+    crc ^ 0xFFFF_FFFF
+}
+
+/// The 13-byte header: "VEIN", protocol version 1, size and CRC as little-endian u32s.
+pub fn header(program: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = [0x56u8, 0x45u8, 0x49u8, 0x4Eu8, 1u8]
+    push_u32(mut out, program.len().to_u32())
+    push_u32(mut out, crc32(program))
+    out
+}
+
+priv fn push_u32(mut out: Vec<u8>, v: u32) {
+    for i in 0..4u32 { out.push(((v >> (8 * i)) & 0xFF).to_u8()) }
+}
+
+/// Reads from the board until a line starting with one of `wanted` arrives or `limit` passes;
+/// other lines are shown as the board's output. Returns the matching line.
+pub fn wait_line(mut pending: Vec<u8>, wanted: Vec<str>, limit: std.time.Duration) -> Option<str> needs { vein.Wire, std.sys.Clock, std.sys.Stdio } fails { vein.Error } {
+    let start: u64 = std.sys.Clock.now()
+    loop {
+        while take_line(mut pending) is .Some(line) {
+            for w in wanted.view_of() {
+                if line.starts_with(w) { return .Some(line) }
+            }
+            if line.len > 0 { show("board: $line") }
+        }
+        if std.sys.Clock.now() - start >= limit.ns.to_u64() { return .None }
+        receive_into(mut pending, std.time.millis(50))?
+    }
+}
+
+/// Appends what the board sends within `timeout` to `pending`.
+priv fn receive_into(mut pending: Vec<u8>, timeout: std.time.Duration) needs { vein.Wire } fails { vein.Error } {
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let _ = vein.Wire.receive(mut buf, timeout)?
+    extend(mut pending, buf)
+}
+
+priv fn extend(mut v: Vec<u8>, bytes: [u8]) {
+    for b in bytes { v.push(b) }
+}
+
+/// Removes and returns the first complete line in `pending`, without its newline.
+priv fn take_line(mut pending: Vec<u8>) -> Option<str> {
+    let at: Option<u64> = .None
+    for i in 0..pending.len() {
+        if at.is_none() && pending[i] == 0x0A { at = .Some(i) }
+    }
+    let .Some(n) = at else { return .None }
+    let end: u64 = if n > 0 && pending[n - 1] == 0x0D { n - 1 } else { n }
+    let line: str = std.bytes.to_str(pending.slice(0, end).view_of()) ?? "<binary>"
+    pending = pending.slice(n + 1, pending.len())
+    .Some(line)
+}
+
+/// Waits for the board's "." after a chunk; other bytes are kept for later lines.
+priv fn wait_ack(mut pending: Vec<u8>) -> bool needs { vein.Wire, std.sys.Clock } fails { vein.Error } {
+    let start: u64 = std.sys.Clock.now()
+    loop {
+        for i in 0..pending.len() {
+            if pending[i] == 0x2E {
+                pending = pending.slice(i + 1, pending.len())
+                return true
+            }
+        }
+        if std.sys.Clock.now() - start >= std.time.seconds(3).ns.to_u64() { return false }
+        receive_into(mut pending, std.time.millis(20))?
+    }
+}
+
+priv fn show(line: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(line)
+}
+
+/// Sends `program`; true once the board says OK. Tries the header a few times, because opening
+/// the port resets many boards and they listen only once they have booted.
+pub fn send(program: [u8]) -> bool needs { vein.Wire, std.sys.Clock, std.sys.Stdio } fails { vein.Error } {
+    let pending: Vec<u8> = []
+    let ready: Option<str> = .None
+    for _ in 0..5u64 {
+        vein.Wire.send(header(program).view_of())?
+        ready = wait_line(mut pending, ["READY", "ERR"], std.time.millis(2500))?
+        if ready.is_some() { break }
+    }
+    let .Some(answer) = ready else {
+        show("upload: the board does not answer; is vein-runner flashed, and the port right?")
+        return false
+    }
+    if answer.starts_with("ERR") {
+        show("upload: the board refused: $answer")
+        return false
+    }
+    let at: u64 = 0
+    while at < program.len() {
+        let end: u64 = std.num.min(at + CHUNK, program.len())
+        let chunk: Vec<u8> = []
+        for i in at..end { chunk.push(program[i]) }
+        vein.Wire.send(chunk.view_of())?
+        if !wait_ack(mut pending)? {
+            show("upload: the board stopped answering at byte $at")
+            return false
+        }
+        at = end
+    }
+    let .Some(done) = wait_line(mut pending, ["OK", "ERR"], std.time.seconds(5))? else {
+        show("upload: no confirmation from the board")
+        return false
+    }
+    if done.starts_with("ERR") {
+        show("upload: the board refused: $done")
+        return false
+    }
+    show("upload: ${program.len()} bytes sent, the board runs the new program")
+    true
+}
+
+/// Shows the board's output for `seconds`; a board that goes away ends it quietly.
+pub fn watch(seconds: i64) needs { vein.Wire, std.sys.Clock, std.sys.Stdio } fails { vein.Error } {
+    let pending: Vec<u8> = []
+    let none: Vec<str> = []
+    try {
+        let _ = wait_line(mut pending, none, std.time.seconds(seconds))?
+    } catch {
+        vein.Error.Disconnected => show("upload: the board closed the port"),
+        _ => ?,
+    }
+}
+
+priv fn option(args: Vec<str>, name: str, default: u64) -> u64 {
+    for i in 0..args.len() {
+        if args[i] == name && i + 1 < args.len() { return std.num.parse_u64(args[i + 1]) ?? default }
+    }
+    default
+}
+
+priv fn read_program(path: str) -> Vec<u8> needs { std.sys.Fs } fails { vein.Error } {
+    std.sys.Fs.read(path) catch { e => fail .Io { code: vein.io_code(e) } }
+}
+
+/// `upload PORT PROGRAM.wasm [--watch SECONDS] [--baud BAUD]`
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    try {
+        provide { std.sys.Host } {
+            let args = std.os.args()
+            if args.len() < 2 {
+                show("usage: blood run upload.main -- PORT PROGRAM.wasm [--watch SECONDS] [--baud 115200]")
+                return 2
+            }
+            let port: str = args[0].clone()
+            let program: Vec<u8> = read_program(args[1].clone())?
+            let baud: u32 = option(args, "--baud", 115200).to_u32()
+            let seconds: i64 = option(args, "--watch", 10).to_i64()
+            provide { vein.SerialSys, vein.Serial(port, baud) } {
+                if !send(program.view_of())? { return 1 }
+                watch(seconds)?
+            }
+        }
+        0u8
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("upload: $e")
+            1u8
+        },
+    }
+}

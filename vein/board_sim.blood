@@ -1,0 +1,276 @@
+namespace vein
+
+// `BoardSim`: the firmware's side in memory, for testing board programs without a board.
+
+/// Test-only control over `BoardSim`.
+pub service BoardBench {
+    /// Sets input `pin` to `high` once the board's clock reaches `at_us`.
+    fn schedule(pin: u32, high: bool, at_us: u64);
+    /// Every digital write the program made, oldest first.
+    fn writes() -> Vec<BoardWrite>;
+    /// The level the program last wrote to `pin`.
+    fn level(pin: u32) -> bool;
+    /// The mode the program last set on `pin` (0xFF if none).
+    fn mode(pin: u32) -> u32;
+    /// The last PWM settings on `pin`.
+    fn pwm_of(pin: u32) -> BoardPwm;
+    /// Sets what the ADC reads on `pin`.
+    fn set_analog(pin: u32, value: u16);
+    /// Plugs a register-map I2C device into the bus (see `I2cSim`).
+    fn attach_i2c(addr: u8, size: u64);
+    fn poke_i2c(addr: u8, reg: u8, value: u8);
+    fn peek_i2c(addr: u8, reg: u8) -> u8;
+    /// Queues bytes the SPI device clocks back.
+    fn spi_respond(bytes: [u8]);
+    /// Every SPI byte sent so far.
+    fn spi_sent() -> Vec<u8>;
+    /// Lines the program logged.
+    fn logs() -> Vec<str>;
+    /// The board's clock.
+    fn now_us() -> u64;
+}
+
+/// One digital write on the simulated board.
+@derive(Copy, Show)
+pub struct BoardWrite {
+    at_us: u64,
+    pin: u32,
+    high: bool,
+}
+
+/// PWM on one pin: frequency and duty out of 65535; 0 Hz when stopped.
+@derive(Copy, Show, std.Eq)
+pub struct BoardPwm {
+    freq_hz: u32,
+    duty: u32,
+}
+
+@derive(Copy)
+priv struct Scheduled {
+    at_us: u64,
+    pin: u32,
+    high: bool,
+}
+
+priv struct BoardSimState {
+    now_us: u64,
+    levels: Vec<bool>,
+    modes: Vec<u32>,
+    log: Vec<BoardWrite>,
+    pending: Vec<Scheduled>,
+    pwm: Vec<BoardPwm>,
+    analog: Vec<u16>,
+    i2c: Vec<SimDevice>,
+    spi_replies: Vec<u8>,
+    spi_next: u64,
+    spi_sent: Vec<u8>,
+    lines: Vec<str>,
+}
+
+priv fn board_sim_init() -> std.sync.Shared<std.sync.Mutex<BoardSimState>> {
+    std.sync.Shared.new_mutex<BoardSimState>(BoardSimState {
+        now_us: 0,
+        levels: Vec.filled<bool>(BOARD_PINS, false),
+        modes: Vec.filled<u32>(BOARD_PINS, 0xFF),
+        log: [],
+        pending: [],
+        pwm: Vec.filled<BoardPwm>(BOARD_PINS, BoardPwm { freq_hz: 0, duty: 0 }),
+        analog: Vec.filled<u16>(BOARD_PINS, 0),
+        i2c: [],
+        spi_replies: [],
+        spi_next: 0,
+        spi_sent: [],
+        lines: [],
+    })
+}
+
+/// Applies every scheduled input change due by now.
+priv fn apply_due(mut s: BoardSimState) {
+    let kept: Vec<Scheduled> = []
+    for e in s.pending.view_of() {
+        if e.at_us <= s.now_us { s.levels[e.pin.to_u64()] = e.high } else { kept.push(e) }
+    }
+    s.pending = kept
+}
+
+/// The earliest scheduled change after now, if any.
+priv fn next_due(s: BoardSimState) -> Option<u64> {
+    let best: Option<u64> = .None
+    for e in s.pending.view_of() {
+        best = match best {
+            .Some(b) => .Some(std.num.min(b, e.at_us)),
+            .None => .Some(e.at_us),
+        }
+    }
+    best
+}
+
+priv fn sim_wait_edge(mut s: BoardSimState, pin: u32, edge: u32, timeout_ms: u32) -> i32 {
+    let i: u64 = pin.to_u64()
+    let deadline: u64 = s.now_us + timeout_ms.to_u64() * 1000
+    let was: bool = s.levels[i]
+    loop {
+        let .Some(t) = next_due(s) else {
+            s.now_us = deadline
+            return -1
+        }
+        if t > deadline {
+            s.now_us = deadline
+            return -1
+        }
+        s.now_us = std.num.max(t, s.now_us)
+        apply_due(mut s)
+        let now: bool = s.levels[i]
+        if now != was {
+            if (now && edge != 1) || (!now && edge != 0) { return if now { 1 } else { 0 } }
+            was = now
+        }
+    }
+}
+
+priv fn sim_i2c(mut s: BoardSimState, addr: u32, tx: [u8], n: u64) -> Option<Vec<u8>> {
+    let .Some(d) = find_device(s.i2c, addr.to_u8()) else { return .None }
+    if tx.len() > 0 { device_write(mut s.i2c[d], tx) }
+    .Some(device_read(mut s.i2c[d], n))
+}
+
+/// The firmware in memory: pins with scheduled inputs, a microsecond clock that moves only when
+/// the program sleeps or waits, register-map I2C devices, a scripted SPI device and an ADC.
+pub layer BoardSim(): BoardHal, BoardBench {
+    let st: std.sync.Shared<std.sync.Mutex<BoardSimState>> = board_sim_init();
+    fn pin_mode(pin: u32, mode: u32) -> i32 {
+        if pin.to_u64() >= BOARD_PINS { return -1 }
+        std.sync.Shared.with_mutex<BoardSimState, i32>(st, |mut s: BoardSimState| -> i32 {
+            s.modes[pin.to_u64()] = mode
+            0
+        })
+    }
+    fn digital_write(pin: u32, high: u32) -> i32 {
+        if pin.to_u64() >= BOARD_PINS { return -1 }
+        std.sync.Shared.with_mutex<BoardSimState, i32>(st, |mut s: BoardSimState| -> i32 {
+            s.levels[pin.to_u64()] = high != 0
+            s.log.push(BoardWrite { at_us: s.now_us, pin, high: high != 0 })
+            0
+        })
+    }
+    fn digital_read(pin: u32) -> i32 {
+        if pin.to_u64() >= BOARD_PINS { return -1 }
+        std.sync.Shared.with_mutex<BoardSimState, i32>(st, |mut s: BoardSimState| -> i32 {
+            apply_due(mut s)
+            if s.levels[pin.to_u64()] { 1 } else { 0 }
+        })
+    }
+    fn wait_edge(pin: u32, edge: u32, timeout_ms: u32) -> i32 {
+        if pin.to_u64() >= BOARD_PINS { return -1 }
+        std.sync.Shared.with_mutex<BoardSimState, i32>(st, |mut s: BoardSimState| -> i32 { sim_wait_edge(mut s, pin, edge, timeout_ms) })
+    }
+    fn pwm(pin: u32, freq_hz: u32, duty: u32) -> i32 {
+        if pin.to_u64() >= BOARD_PINS { return -1 }
+        std.sync.Shared.with_mutex<BoardSimState, i32>(st, |mut s: BoardSimState| -> i32 {
+            s.pwm[pin.to_u64()] = BoardPwm { freq_hz, duty }
+            0
+        })
+    }
+    fn i2c(addr: u32, tx: [u8], mut rx: [u8]) -> i32 {
+        let n: u64 = rx.len()
+        let got: Option<Vec<u8>> = std.sync.Shared.with_mutex<BoardSimState, Option<Vec<u8>>>(st, |mut s: BoardSimState| -> Option<Vec<u8>> { sim_i2c(mut s, addr, tx, n) })
+        let .Some(bytes) = got else { return 2 }
+        copy_into(mut rx, bytes)
+        0
+    }
+    fn spi(cs: u32, speed_hz: u32, mode: u32, tx: [u8], mut rx: [u8]) -> i32 {
+        let got: Vec<u8> = std.sync.Shared.with_mutex<BoardSimState, Vec<u8>>(st, |mut s: BoardSimState| -> Vec<u8> {
+            let out: Vec<u8> = []
+            for b in tx {
+                s.spi_sent.push(b)
+                if s.spi_next < s.spi_replies.len() {
+                    out.push(s.spi_replies[s.spi_next])
+                    s.spi_next += 1
+                } else {
+                    out.push(0u8)
+                }
+            }
+            out
+        })
+        copy_into(mut rx, got)
+        0
+    }
+    fn analog_read(pin: u32) -> i32 {
+        if pin.to_u64() >= BOARD_PINS { return -1 }
+        std.sync.Shared.with_mutex<BoardSimState, i32>(st, |mut s: BoardSimState| -> i32 { s.analog[pin.to_u64()].to_i32() })
+    }
+    fn analog_bits() -> u32 { 12 }
+    fn micros() -> u64 {
+        std.sync.Shared.with_mutex<BoardSimState, u64>(st, |mut s: BoardSimState| -> u64 { s.now_us })
+    }
+    fn sleep_us(us: u64) {
+        std.sync.Shared.with_mutex<BoardSimState, ()>(st, |mut s: BoardSimState| {
+            s.now_us += us
+            apply_due(mut s)
+        })
+    }
+    fn log(text: [u8]) {
+        let line: str = std.bytes.to_str(text) ?? "<not UTF-8>"
+        std.sync.Shared.with_mutex<BoardSimState, ()>(st, |mut s: BoardSimState| { s.lines.push(line) })
+    }
+    fn led_pin() -> i32 { 2 }
+    fn schedule(pin: u32, high: bool, at_us: u64) {
+        if pin.to_u64() >= BOARD_PINS { return }
+        std.sync.Shared.with_mutex<BoardSimState, ()>(st, |mut s: BoardSimState| {
+            s.pending.push(Scheduled { at_us, pin, high })
+            apply_due(mut s)
+        })
+    }
+    fn writes() -> Vec<BoardWrite> {
+        std.sync.Shared.with_mutex<BoardSimState, Vec<BoardWrite>>(st, |mut s: BoardSimState| -> Vec<BoardWrite> { s.log.clone() })
+    }
+    fn level(pin: u32) -> bool {
+        if pin.to_u64() >= BOARD_PINS { return false }
+        std.sync.Shared.with_mutex<BoardSimState, bool>(st, |mut s: BoardSimState| -> bool { s.levels[pin.to_u64()] })
+    }
+    fn mode(pin: u32) -> u32 {
+        if pin.to_u64() >= BOARD_PINS { return 0xFF }
+        std.sync.Shared.with_mutex<BoardSimState, u32>(st, |mut s: BoardSimState| -> u32 { s.modes[pin.to_u64()] })
+    }
+    fn pwm_of(pin: u32) -> BoardPwm {
+        if pin.to_u64() >= BOARD_PINS { return BoardPwm { freq_hz: 0, duty: 0 } }
+        std.sync.Shared.with_mutex<BoardSimState, BoardPwm>(st, |mut s: BoardSimState| -> BoardPwm { s.pwm[pin.to_u64()] })
+    }
+    fn set_analog(pin: u32, value: u16) {
+        if pin.to_u64() >= BOARD_PINS { return }
+        std.sync.Shared.with_mutex<BoardSimState, ()>(st, |mut s: BoardSimState| { s.analog[pin.to_u64()] = value })
+    }
+    fn attach_i2c(addr: u8, size: u64) {
+        std.sync.Shared.with_mutex<BoardSimState, ()>(st, |mut s: BoardSimState| {
+            s.i2c.push(SimDevice { addr, regs: Vec.filled<u8>(size, 0u8), pointer: 0 })
+        })
+    }
+    fn poke_i2c(addr: u8, reg: u8, value: u8) {
+        std.sync.Shared.with_mutex<BoardSimState, ()>(st, |mut s: BoardSimState| {
+            let .Some(i) = find_device(s.i2c, addr) else { return }
+            let size: u64 = s.i2c[i].regs.len()
+            if size > 0 { s.i2c[i].regs[reg.to_u64() % size] = value }
+        })
+    }
+    fn peek_i2c(addr: u8, reg: u8) -> u8 {
+        std.sync.Shared.with_mutex<BoardSimState, u8>(st, |mut s: BoardSimState| -> u8 {
+            let .Some(i) = find_device(s.i2c, addr) else { return 0u8 }
+            let size: u64 = s.i2c[i].regs.len()
+            if size == 0 { 0u8 } else { s.i2c[i].regs[reg.to_u64() % size] }
+        })
+    }
+    fn spi_respond(bytes: [u8]) {
+        std.sync.Shared.with_mutex<BoardSimState, ()>(st, |mut s: BoardSimState| {
+            for b in bytes { s.spi_replies.push(b) }
+        })
+    }
+    fn spi_sent() -> Vec<u8> {
+        std.sync.Shared.with_mutex<BoardSimState, Vec<u8>>(st, |mut s: BoardSimState| -> Vec<u8> { s.spi_sent.clone() })
+    }
+    fn logs() -> Vec<str> {
+        std.sync.Shared.with_mutex<BoardSimState, Vec<str>>(st, |mut s: BoardSimState| -> Vec<str> { s.lines.clone() })
+    }
+    fn now_us() -> u64 {
+        std.sync.Shared.with_mutex<BoardSimState, u64>(st, |mut s: BoardSimState| -> u64 { s.now_us })
+    }
+}

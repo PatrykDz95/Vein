@@ -1,0 +1,38 @@
+// Runs a Blood program (WebAssembly) on the board with wasm3.
+#ifndef VEIN_HOST_H
+#define VEIN_HOST_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum {
+    VEIN_RUN_RETURNED = 0,  // vein_main returned; code holds its value
+    VEIN_RUN_STOPPED = 1,   // stopped because an upload is waiting (vb_poll)
+    VEIN_RUN_TRAP = 2,      // the program trapped; message says why
+    VEIN_RUN_BAD_MODULE = 3 // not a program for this firmware; message says why
+} vein_run_status;
+
+typedef struct {
+    vein_run_status status;
+    int32_t code;
+    uint32_t memory_bytes;  // the program's linear memory when it ended
+    char message[96];
+} vein_run_result;
+
+// wasm3's operand stack for the program, in bytes.
+#ifndef VEIN_WASM3_STACK
+#define VEIN_WASM3_STACK (8 * 1024)
+#endif
+
+// Runs vein_main of the module in wasm[0..len). The bytes must stay valid during the call.
+void vein_host_run(const uint8_t* wasm, size_t len, vein_run_result* out);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

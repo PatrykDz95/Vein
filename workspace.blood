@@ -1,4 +1,4 @@
 Workspace {
-    members: ["vein", "examples/*"]
+    members: ["vein", "examples/*", "tools/upload"]
     toolchain: "0.0.22"
 }

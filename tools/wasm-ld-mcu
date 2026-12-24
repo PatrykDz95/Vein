@@ -1,0 +1,5 @@
+#!/bin/sh
+# wasm-ld for microcontrollers, used by build-mcu.sh through BLOOD_WASM_LD:
+# a small stack instead of Blood's 1 MiB default (the last -z stack-size wins), and the
+# firmware's vein_board_* functions left as imports.
+exec "${VEIN_WASM_LD:-wasm-ld}" "$@" -z "stack-size=${VEIN_STACK_SIZE:-32768}" --allow-undefined

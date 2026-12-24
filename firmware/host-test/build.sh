@@ -1,0 +1,13 @@
+#!/bin/sh
+# Builds vein-sim: vein-runner's portable core (wasm3 + vein_host + vein_proto) on a
+# simulated board, compiled with the same limits wasm3 uses on microcontrollers.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+src="$here/../vein-runner/src"
+out="${1:-$here/vein-sim}"
+${CC:-cc} -O2 -std=gnu11 -w \
+    -Dd_m3HasPosixHost=0 -Dd_m3MaxFunctionStackHeight=256 -Dd_m3CodePageAlignSize=1024 \
+    -I"$src" -I"$src/wasm3" -I"$here" \
+    "$here/main.c" "$here/sim_board.c" "$src/vein_host.c" "$src/vein_proto.c" "$src"/wasm3/*.c \
+    -lm -lpthread -o "$out"
+echo "built $out"

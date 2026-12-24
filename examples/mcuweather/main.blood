@@ -1,0 +1,40 @@
+namespace mcuweather
+
+/// Reads the BME280 at 0x76 every two seconds; logs each reading and shows it on an SSD1306
+/// at 0x3C when one answers. `count` 0 means forever. Returns how many readings it took.
+pub fn watch(count: u64) -> u64 needs { vein.I2c, std.sys.Clock, vein.BoardHal } fails { vein.Error } {
+    let addr: u8 = if (try { let _ = vein.read_reg(vein.BME280_ADDR, 0xD0)?; true } catch { vein.Error.NoAck { addr: _ } => false, _ => ? }) { vein.BME280_ADDR } else { vein.BME280_ADDR_ALT }
+    let dev = vein.Bme280.open(addr)?
+    let screen = vein.Ssd1306.new(vein.SSD1306_ADDR)
+    let has_screen: bool = try { screen.begin()?; true } catch { vein.Error.NoAck { addr: _ } => false, _ => ? }
+    vein.board_log(if has_screen { "weather: BME280 and display found" } else { "weather: BME280 found, no display" })
+    let taken: u64 = 0
+    while count == 0 || taken < count {
+        let r = dev.read()?
+        vein.board_log(r.text())
+        if has_screen { screen.show_reading(r)? }
+        taken += 1
+        std.sys.Clock.sleep(std.time.seconds(2))
+    }
+    taken
+}
+
+/// The firmware calls this after loading the program.
+@export("vein_main")
+pub fn vein_main() -> i32 {
+    provide { std.Unsafe, vein.BoardSys, vein.BoardImports, vein.BoardClock, vein.Board } {
+        try {
+            let _ = watch(0)?
+            0i32
+        } catch {
+            vein.Error.NoAck { addr: _ } => {
+                vein.board_log("weather: no BME280 at 0x76 or 0x77; check SDA and SCL (GPIO 21 and 22 on an ESP32)")
+                1i32
+            },
+            e => {
+                vein.board_log("weather: $e")
+                1i32
+            },
+        }
+    }
+}

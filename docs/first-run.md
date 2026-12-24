@@ -1,5 +1,8 @@
 # First run on real hardware
 
+This guide drives an ESP32 over USB with Firmata, the quickest first test. To run Blood on the
+ESP32 itself, without a computer, see [microcontrollers.md](microcontrollers.md).
+
 Two ways to try Vein on real parts. **Start with the ESP32**: it works from any Linux computer,
 and the board costs a few euros. The Raspberry Pi 5 way comes second.
 

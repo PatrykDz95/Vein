@@ -1,13 +1,14 @@
 # Vein
 
-Hardware for [Blood](https://github.com/anomalyco/blood): GPIO, PWM, I2C, SPI and serial on a Raspberry Pi,
-on an ESP32 or Arduino through Firmata, and on an in-memory simulator in tests. **The same code
-runs on all three.** In Blood, hardware is a service, so `provide` picks the backend and your
-logic never knows which one it got.
+Hardware for [Blood](https://github.com/anomalyco/blood): GPIO, PWM, I2C, SPI and ADC on a
+Raspberry Pi, **standalone on an ESP32 or a Raspberry Pi Pico**, on a board driven over USB, and on
+an in-memory simulator in tests. **The same code runs on all of them.** In Blood, hardware is a
+service, so `provide` picks the backend and your logic never knows which one it got.
 
-> **Status: pre-alpha.** Everything below passes its tests against the simulator, a fake Firmata
-> board and the kernel's ABI, but has not yet run on real hardware. The first run on a Pi is next.
-> Blood itself is pre-alpha and changes every few days; this repo pins Blood 0.0.22.
+> **Status: pre-alpha.** Everything below passes its tests against simulators, a fake Firmata
+> board, wasm3 on a simulated microcontroller and the kernel's ABI, but has not yet run on real
+> hardware. That is next. Blood itself is pre-alpha and changes every few days; this repo pins
+> Blood 0.0.22.
 
 ## The idea in one test
 
@@ -22,8 +23,9 @@ pub fn lamp_step(pir: u32, led: u32, hold: std.time.Duration) -> bool
     true
 }
 
-// Raspberry Pi:   provide { std.sys.Host, vein.GpioSys, vein.Linux } { ... }
-// ESP32 over USB: provide { std.sys.Host, vein.SerialSys, vein.Serial("/dev/ttyUSB0", 115200), vein.Firmata } { ... }
+// Raspberry Pi:          provide { std.sys.Host, vein.GpioSys, vein.Linux } { ... }
+// On the ESP32 itself:   provide { std.Unsafe, vein.BoardSys, vein.BoardImports, vein.BoardClock, vein.Board } { ... }
+// ESP32 over USB:        provide { std.sys.Host, vein.SerialSys, vein.Serial("/dev/ttyUSB0", 57600), vein.Firmata } { ... }
 
 test "the light stays on exactly 30 s of virtual time" {
     provide { vein.Sim, std.sys.Clock.Test } {
@@ -38,15 +40,38 @@ test "the light stays on exactly 30 s of virtual time" {
 That test checks a 30-second timing and finishes in milliseconds, because `std.sys.Clock.Test`
 only moves when the code sleeps.
 
+## Blood on a microcontroller
+
+Blood does not compile for microcontrollers, but it compiles to WebAssembly. **vein-runner** is a
+small Arduino firmware that runs it with [wasm3](https://github.com/wasm3/wasm3): flash it once,
+then send new Blood programs over USB in a couple of seconds, without reflashing.
+
+```sh
+tools/build-mcu.sh mcuweather.vein_main weather.wasm          # a 32 KB program
+blood run upload.main -- /dev/ttyUSB0 weather.wasm            # sent, saved, running
+```
+
+On the simulated board in CI, with the BMP280 datasheet's example sensor values:
+
+```
+[    0.000s] log: weather: BME280 and display found
+[    0.010s] log: 25.08 °C, 1006.53 hPa, 54.9 %
+```
+
+The ESP32 is the main target; a Pico 2 should work too, a first-generation Pico fits small
+programs. Boards, memory figures, the program template and the design choices behind it:
+[docs/microcontrollers.md](docs/microcontrollers.md).
+
 ## What's in it
 
-| Service | Raspberry Pi | ESP32 / Arduino (Firmata) | Tests |
-| --- | --- | --- | --- |
-| `vein.Gpio`: `set`, `get`, `wait_edge` | `vein.Linux` (GPIO character device, uAPI v2) | `vein.Firmata` | `vein.Sim` + `vein.SimControl` |
-| `vein.Pwm`: `start`, `stop`, plus `servo_angle`, `brightness` | `vein.PwmSysfs("/sys/class/pwm/pwmchipN")` | `vein.Firmata` (a 20 ms period becomes servo mode) | `vein.PwmSim` + `vein.PwmProbe` |
-| `vein.I2c`: `write`, `read`, `write_read`, plus `read_reg`, `write_reg`, `read_regs`, `scan` | `vein.LinuxI2c("/dev/i2c-1")` | `vein.Firmata` | `vein.I2cSim` + `vein.I2cBench` (register-map devices) |
-| `vein.Spi`: `transfer` (full duplex) | `vein.LinuxSpi("/dev/spidev0.0", hz, mode)` | not yet | `vein.SpiSim` + `vein.SpiBench` |
-| `vein.Wire`: the byte stream to a board | `vein.Serial(path, baud)` (termios2, any baud) | | `vein.FakeBoard` + `vein.BoardProbe` |
+| Service | Raspberry Pi | Microcontroller, standalone | Board over USB (Firmata) | Tests |
+| --- | --- | --- | --- | --- |
+| `vein.Gpio`: `set`, `get`, `wait_edge` | `vein.Linux` (GPIO character device, uAPI v2) | `vein.Board` | `vein.Firmata` | `vein.Sim`, `vein.BoardSim` |
+| `vein.Pwm`: `start`, `stop`, plus `servo_angle`, `brightness` | `vein.PwmSysfs("/sys/class/pwm/pwmchipN")` | `vein.Board` | `vein.Firmata` | `vein.PwmSim`, `vein.BoardSim` |
+| `vein.I2c`: `write`, `read`, `write_read`, plus `read_reg`, `write_reg`, `read_regs`, `scan` | `vein.LinuxI2c("/dev/i2c-1")` | `vein.Board` | `vein.Firmata` | `vein.I2cSim`, `vein.BoardSim` |
+| `vein.Spi`: `transfer` (full duplex) | `vein.LinuxSpi("/dev/spidev0.0", hz, mode)` | `vein.BoardSpi(cs, hz, mode)` | not yet | `vein.SpiSim`, `vein.BoardSim` |
+| `vein.Adc`: `sample`, `bits` | (use an MCP3008) | `vein.Board` | not yet | `vein.BoardSim` |
+| `vein.Wire`: the byte stream to a board | `vein.Serial(path, baud)` (termios2, any baud) | | | `vein.FakeBoard` |
 
 An I2C register read is one transaction with a repeated start, as sensors expect:
 
@@ -65,13 +90,13 @@ provide { std.sys.Host, vein.I2cSys, vein.LinuxI2c("/dev/i2c-1") } {
 - **MCP3008** 8-channel 10-bit ADC over SPI: `vein.mcp3008_read(channel)?`.
 
 Also: a Firmata protocol parser and encoder (`vein.Parser`, `vein.encode`). SPI and I2C transfers
-go through two small header-free C shims, because their kernel structs hold buffer addresses.
+on Linux go through two small header-free C shims, because their kernel structs hold buffer
+addresses.
 
 ## Use it
 
 Add it to your app's `package.blood`. Blood makes every permission explicit, so the `Dep` lists
-the services Vein uses (`.Clock`, `.Fs`, `.Env`) and allows its C calls (`ioctl`, `read`,
-`write`, `poll`, `close`, and the SPI shim):
+the services Vein uses (`.Clock`, `.Fs`, `.Env`) and allows its C calls:
 
 ```blood
 Package {
@@ -86,13 +111,17 @@ Then `blood pkg lock`.
 ## Examples
 
 ```sh
-blood test                    # 64 tests, no hardware needed
+blood test                    # 79 tests, no hardware needed
+firmware/host-test/run-tests.sh   # the board programs on wasm3 and a simulated board
+
 blood run blink.main          # Pi: blink an LED on GPIO 18
 blood run lamp.main           # Pi: motion sensor on GPIO 17 lights GPIO 18 for 30 s
-blood run lamp.main -- esp32 /dev/ttyUSB0   # the same lamp on an ESP32
 blood run weather.main        # Pi: print a BME280 reading every 2 s
-blood run weather.main -- esp32 /dev/ttyUSB0
 blood run weather.main -- pi oled             # and show it on an SSD1306
+blood run lamp.main -- esp32 /dev/ttyUSB0     # the lamp on an ESP32 driven over USB
+
+tools/build-mcu.sh mculamp.vein_main lamp.wasm   # the lamp on the ESP32 itself
+blood run upload.main -- /dev/ttyUSB0 lamp.wasm
 ```
 
 ## Raspberry Pi
@@ -108,31 +137,32 @@ blood run weather.main -- pi oled             # and show it on an SSD1306
 - I2C needs `dtparam=i2c_arm=on` and the `i2c` group; the header's SDA/SCL (GPIO 2 and 3) are
   `/dev/i2c-1`.
 
-## ESP32 and Arduino
+## A board over USB (Firmata)
 
-Blood does not compile for microcontrollers, so the board runs the stock ConfigurableFirmata
-firmware and your Blood program runs on the computer it is plugged into, driving the board's pins
-over USB.
+The other way to use an ESP32 or an Arduino: the board runs the stock ConfigurableFirmata firmware
+and your Blood program runs on the computer it is plugged into, driving the board's pins over USB.
+Useful when the computer has to be there anyway.
 
 Flash ConfigurableFirmata: in the Arduino IDE, install the ConfigurableFirmata library and upload
 its `ConfigurableFirmata` example. The examples talk at 57600 baud, the sketch's speed; if yours
 calls `Firmata.begin` with another, pass it after the port: `-- esp32 /dev/ttyUSB0 115200`.
 ConfigurableFirmata leaves its servo module out on ESP32, so `servo_angle` needs another board.
-Step by step, with wiring: [docs/first-run.md](docs/first-run.md). Edges are detected on the host from the
-board's reports, so expect a few milliseconds of latency. I2C uses the board's default pins (GPIO 21
-SDA, GPIO 22 SCL on an ESP32). Firmata does not report a missing device on writes, only on reads.
+Step by step, with wiring: [docs/first-run.md](docs/first-run.md). Edges are detected on the host
+from the board's reports, so expect a few milliseconds of latency. I2C uses the board's default
+pins (GPIO 21 SDA, GPIO 22 SCL on an ESP32). Firmata does not report a missing device on writes,
+only on reads.
 
 ## Roadmap
 
-- [ ] First run on a real Raspberry Pi 5
-- [x] I2C service: Linux `i2c-dev`, Firmata and simulator
-- [x] BME280 driver
-- [x] SPI service (Linux, simulator), SSD1306 and MCP3008 drivers
-- [ ] SPI over Firmata
-- [ ] SPI service on top of the shim
-- [ ] Firmata over Wi-Fi (TCP)
-- [ ] Fault injection in the simulator: busy lines, missing I2C ACKs, dropped connections
+- [ ] First run on real hardware: ESP32 with vein-runner, Raspberry Pi 5
+- [x] I2C and SPI services, BME280, SSD1306 and MCP3008 drivers
+- [x] Blood programs running on the microcontroller itself (vein-runner, wasm3)
+- [ ] Uploads over Wi-Fi to an ESP32
+- [ ] A faster runner for the ESP32 (WAMR with ahead-of-time compilation)
+- [ ] Release builds translated to C (wasm2c): native speed, flashed like any firmware
+- [ ] SPI and ADC over Firmata
+- [ ] Fault injection in the simulators: busy lines, missing I2C ACKs, dropped connections
 
 ## License
 
-MIT
+MIT. vein-runner carries wasm3 (MIT) in `firmware/vein-runner/src/wasm3`.
