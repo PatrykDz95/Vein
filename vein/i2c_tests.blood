@@ -1,0 +1,82 @@
+namespace vein
+
+test "a register write lands where the pointer says" {
+    provide { vein.I2cSim } {
+        vein.I2cBench.attach(0x76, 256)
+        vein.write_reg(0x76, 0xF4, 0x27)?
+        assert vein.I2cBench.peek(0x76, 0xF4) == 0x27
+    }
+}
+
+test "a register read uses a repeated start: one transaction" {
+    provide { vein.I2cSim } {
+        vein.I2cBench.attach(0x76, 256)
+        vein.I2cBench.poke(0x76, 0xD0, 0x60)
+        assert vein.read_reg(0x76, 0xD0)? == 0x60
+        assert vein.I2cBench.transactions() == 1
+    }
+}
+
+test "consecutive registers auto-increment" {
+    provide { vein.I2cSim } {
+        vein.I2cBench.attach(0x3C, 16)
+        let tx: [u8; 4] = [0x02u8, 10u8, 20u8, 30u8]
+        vein.I2c.write(0x3C, tx)?
+        let rx: [u8; 3] = [0u8; 3]
+        vein.read_regs(0x3C, 0x02, mut rx)?
+        assert rx[0] == 10 && rx[1] == 20 && rx[2] == 30
+    }
+}
+
+test "nothing at the address fails NoAck" {
+    provide { vein.I2cSim } {
+        let code = try { let _ = vein.read_reg(0x40, 0)?; 0u8 } catch { vein.Error.NoAck { addr } => addr, _ => ? }
+        assert code == 0x40
+    }
+}
+
+test "reserved addresses fail BadAddr before touching the bus" {
+    provide { vein.I2cSim } {
+        let bad = try { let _ = vein.read_reg(0x78, 0)?; 0u8 } catch { vein.Error.BadAddr { addr } => addr, _ => ? }
+        assert bad == 0x78
+        assert vein.I2cBench.transactions() == 0
+    }
+}
+
+test "scan finds every attached device, like i2cdetect" {
+    provide { vein.I2cSim } {
+        vein.I2cBench.attach(0x3C, 8)
+        vein.I2cBench.attach(0x76, 8)
+        let found = vein.scan()?
+        assert found.len() == 2 && found[0] == 0x3C && found[1] == 0x76
+    }
+}
+
+test "the I2C shim reaches the kernel: /dev/null answers ENOTTY" {
+    provide { std.sys.Host, vein.I2cSys } {
+        let fd = std.sys.Fs.open("/dev/null", std.sys.OpenHow.Read)?
+        let raw = fd.borrow().raw_fd()
+        let tx: [u8; 1] = [0xD0u8]
+        let rx: [u8; 1] = [0u8]
+        let code = try { let _ = vein.I2cSys.transfer(raw, 0x76, tx, mut rx)?; 0i32 } catch { std.os.Errno { code } => code }
+        std.sys.Fs.close_quiet(move fd)
+        assert code == std.os.ENOTTY
+    }
+}
+
+test "the shim refuses an empty transaction with EINVAL" {
+    provide { std.sys.Host, vein.I2cSys } {
+        let none: [u8; 0] = []
+        let none_rx: [u8; 0] = []
+        let code = try { let _ = vein.I2cSys.transfer(-1, 0x76, none, mut none_rx)?; 0i32 } catch { std.os.Errno { code } => code }
+        assert code == 22
+    }
+}
+
+test "LinuxI2c reports a missing bus as an OS error" {
+    let code = try {
+        provide { std.sys.Host, vein.I2cSys, vein.LinuxI2c("/dev/vein-no-such-bus") } { let _ = vein.read_reg(0x76, 0xD0)? }
+        0i32
+    } catch { vein.Error.Io { code } => code, _ => ? }
+    assert code == std.os.ENOENT
+}

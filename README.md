@@ -1,6 +1,6 @@
 # Vein
 
-Hardware for [Blood](https://github.com/anomalyco/blood): GPIO, PWM and serial on a Raspberry Pi,
+Hardware for [Blood](https://github.com/anomalyco/blood): GPIO, PWM, I2C and serial on a Raspberry Pi,
 on an ESP32 or Arduino through Firmata, and on an in-memory simulator in tests. **The same code
 runs on all three.** In Blood, hardware is a service, so `provide` picks the backend and your
 logic never knows which one it got.
@@ -44,7 +44,16 @@ only moves when the code sleeps.
 | --- | --- | --- | --- |
 | `vein.Gpio`: `set`, `get`, `wait_edge` | `vein.Linux` (GPIO character device, uAPI v2) | `vein.Firmata` | `vein.Sim` + `vein.SimControl` |
 | `vein.Pwm`: `start`, `stop`, plus `servo_angle`, `brightness` | `vein.PwmSysfs("/sys/class/pwm/pwmchipN")` | `vein.Firmata` (a 20 ms period becomes servo mode) | `vein.PwmSim` + `vein.PwmProbe` |
+| `vein.I2c`: `write`, `read`, `write_read`, plus `read_reg`, `write_reg`, `read_regs`, `scan` | `vein.LinuxI2c("/dev/i2c-1")` | not yet | `vein.I2cSim` + `vein.I2cBench` (register-map devices) |
 | `vein.Wire`: the byte stream to a board | `vein.Serial(path, baud)` (termios2, any baud) | | `vein.FakeBoard` + `vein.BoardProbe` |
+
+An I2C register read is one transaction with a repeated start, as sensors expect:
+
+```blood
+provide { std.sys.Host, vein.I2cSys, vein.LinuxI2c("/dev/i2c-1") } {
+    let id = vein.read_reg(0x76, 0xD0)?    // BME280 answers 0x60
+}
+```
 
 Also: full-duplex SPI through a small header-free C shim (`vein.SpiSys`), and a Firmata
 protocol parser and encoder (`vein.Parser`, `vein.encode`).
@@ -68,7 +77,7 @@ Then `blood pkg lock`.
 ## Examples
 
 ```sh
-blood test                    # 32 tests, no hardware needed
+blood test                    # 41 tests, no hardware needed
 blood run blink.main          # Pi: blink an LED on GPIO 18
 blood run lamp.main           # Pi: motion sensor on GPIO 17 lights GPIO 18 for 30 s
 blood run lamp.main -- esp32 /dev/ttyUSB0   # the same lamp on an ESP32
@@ -83,6 +92,8 @@ blood run lamp.main -- esp32 /dev/ttyUSB0   # the same lamp on an ESP32
   never by number, because the number changed between Pi 5 kernels. `VEIN_GPIOCHIP=/dev/gpiochipN`
   overrides it.
 - Your user needs to be in the `gpio` group. Hardware PWM needs `dtoverlay=pwm-2chan`.
+- I2C needs `dtparam=i2c_arm=on` and the `i2c` group; the header's SDA/SCL (GPIO 2 and 3) are
+  `/dev/i2c-1`.
 
 ## ESP32 and Arduino
 
@@ -94,7 +105,8 @@ board's reports, so expect a few milliseconds of latency.
 ## Roadmap
 
 - [ ] First run on a real Raspberry Pi 5
-- [ ] I2C service (Linux `i2c-dev`, Firmata I2C) and the first drivers: BME280, SSD1306
+- [x] I2C service: Linux `i2c-dev` and simulator
+- [ ] I2C over Firmata, and the first drivers: BME280, SSD1306
 - [ ] SPI service on top of the shim
 - [ ] Firmata over Wi-Fi (TCP)
 - [ ] Fault injection in the simulator: busy lines, missing I2C ACKs, dropped connections

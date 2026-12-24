@@ -1,0 +1,225 @@
+namespace vein
+
+// I2C: sensors, displays and port expanders by 7-bit address. `LinuxI2c` talks to /dev/i2c-N on
+// a Raspberry Pi, `I2cSim` holds register-map devices in memory for tests.
+
+/// The highest 7-bit address. 0x00-0x07 and 0x78-0x7F are reserved by the bus spec.
+pub const I2C_MAX_ADDR: u8 = 0x77
+
+/// One bus. Every call is a single transaction: start, address, data, stop.
+pub service I2c {
+    /// Writes `bytes` to the device at `addr`.
+    fn write(addr: u8, bytes: [u8]) fails { Error };
+    /// Fills `into` from the device at `addr`.
+    fn read(addr: u8, mut into: [u8]) fails { Error };
+    /// Writes `tx`, then reads `rx` after a repeated start with no stop in between. This is how
+    /// most sensors read a register: write its number, read its value.
+    fn write_read(addr: u8, tx: [u8], mut rx: [u8]) fails { Error };
+}
+
+priv fn check_addr(addr: u8) fails { Error } {
+    if addr < 0x08 || addr > I2C_MAX_ADDR { fail .BadAddr { addr } }
+}
+
+/// Reads one 8-bit register.
+pub fn read_reg(addr: u8, reg: u8) -> u8 needs { I2c } fails { Error } {
+    let tx: [u8; 1] = [reg]
+    let rx: [u8; 1] = [0u8]
+    I2c.write_read(addr, tx, mut rx)?
+    rx[0]
+}
+
+/// Writes one 8-bit register.
+pub fn write_reg(addr: u8, reg: u8, value: u8) needs { I2c } fails { Error } {
+    let tx: [u8; 2] = [reg, value]
+    I2c.write(addr, tx)?
+}
+
+/// Reads consecutive registers starting at `reg` into `into` (devices auto-increment).
+pub fn read_regs(addr: u8, reg: u8, mut into: [u8]) needs { I2c } fails { Error } {
+    let tx: [u8; 1] = [reg]
+    I2c.write_read(addr, tx, mut into)?
+}
+
+/// Which addresses answer, like `i2cdetect`: tries a one-byte read at every usable address.
+pub fn scan() -> Vec<u8> needs { I2c } fails { Error } {
+    let found: Vec<u8> = []
+    let probe: [u8; 1] = [0u8]
+    for a in 0x08..0x78u64 {
+        let addr: u8 = a.to_u8()
+        let ok: bool = try { I2c.read(addr, mut probe)?; true } catch { Error.NoAck { addr: _ } => false, _ => ? }
+        if ok { found.push(addr) }
+    }
+    found
+}
+
+// ---- simulator ----
+
+/// Test-only control over `I2cSim`: plug in devices and look at their registers.
+pub service I2cBench {
+    /// Adds a device at `addr` with `size` registers, all zero.
+    fn attach(addr: u8, size: u64);
+    /// Sets a register as the device itself would (a sensor reading, an ID).
+    fn poke(addr: u8, reg: u8, value: u8);
+    /// A register's current value; 0 for a missing device.
+    fn peek(addr: u8, reg: u8) -> u8;
+    /// How many transactions reached a device.
+    fn transactions() -> u64;
+}
+
+priv struct SimDevice {
+    addr: u8,
+    regs: Vec<u8>,
+    pointer: u64,
+}
+
+priv struct I2cSimState {
+    devices: Vec<SimDevice>,
+    count: u64,
+}
+
+priv fn find_device(s: I2cSimState, addr: u8) -> Option<u64> {
+    for i in 0..s.devices.len() {
+        if s.devices[i].addr == addr { return .Some(i) }
+    }
+    .None
+}
+
+/// A register-map device: the first written byte sets the register pointer, later bytes go to
+/// consecutive registers; reads come from the pointer and advance it.
+priv fn device_write(mut d: SimDevice, bytes: [u8]) {
+    let first: bool = true
+    for b in bytes {
+        if first {
+            d.pointer = b.to_u64()
+            first = false
+        } else {
+            let size: u64 = d.regs.len()
+            if size > 0 { d.regs[d.pointer % size] = b }
+            d.pointer += 1
+        }
+    }
+}
+
+priv fn device_read(mut d: SimDevice, n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let size: u64 = d.regs.len()
+    for _ in 0..n {
+        out.push(if size > 0 { d.regs[d.pointer % size] } else { 0u8 })
+        d.pointer += 1
+    }
+    out
+}
+
+priv fn copy_into(mut into: [u8], bytes: Vec<u8>) {
+    for i in 0..into.len() { into[i] = bytes[i] }
+}
+
+/// Devices in memory. Start with `I2cBench.attach`; a missing address fails `NoAck`, like a
+/// real bus with nothing on it.
+pub layer I2cSim(): I2c, I2cBench {
+    let st: std.sync.Shared<std.sync.Mutex<I2cSimState>> = std.sync.Shared.new_mutex<I2cSimState>(I2cSimState { devices: [], count: 0 });
+    fn write(addr: u8, bytes: [u8]) fails { Error } {
+        check_addr(addr)?
+        let ok: bool = std.sync.Shared.with_mutex<I2cSimState, bool>(st, |mut s: I2cSimState| -> bool {
+            let .Some(i) = find_device(s, addr) else { return false }
+            device_write(mut s.devices[i], bytes)
+            s.count += 1
+            true
+        })
+        if !ok { fail .NoAck { addr } }
+    }
+    fn read(addr: u8, mut into: [u8]) fails { Error } {
+        check_addr(addr)?
+        let n: u64 = into.len()
+        let got: Option<Vec<u8>> = std.sync.Shared.with_mutex<I2cSimState, Option<Vec<u8>>>(st, |mut s: I2cSimState| -> Option<Vec<u8>> {
+            let .Some(i) = find_device(s, addr) else { return .None }
+            s.count += 1
+            .Some(device_read(mut s.devices[i], n))
+        })
+        let .Some(bytes) = got else { fail .NoAck { addr } }
+        copy_into(mut into, bytes)
+    }
+    fn write_read(addr: u8, tx: [u8], mut rx: [u8]) fails { Error } {
+        check_addr(addr)?
+        let n: u64 = rx.len()
+        let got: Option<Vec<u8>> = std.sync.Shared.with_mutex<I2cSimState, Option<Vec<u8>>>(st, |mut s: I2cSimState| -> Option<Vec<u8>> {
+            let .Some(i) = find_device(s, addr) else { return .None }
+            device_write(mut s.devices[i], tx)
+            s.count += 1
+            .Some(device_read(mut s.devices[i], n))
+        })
+        let .Some(bytes) = got else { fail .NoAck { addr } }
+        copy_into(mut rx, bytes)
+    }
+    fn attach(addr: u8, size: u64) {
+        std.sync.Shared.with_mutex<I2cSimState, ()>(st, |mut s: I2cSimState| {
+            s.devices.push(SimDevice { addr, regs: Vec.filled<u8>(size, 0u8), pointer: 0 })
+        })
+    }
+    fn poke(addr: u8, reg: u8, value: u8) {
+        std.sync.Shared.with_mutex<I2cSimState, ()>(st, |mut s: I2cSimState| {
+            let .Some(i) = find_device(s, addr) else { return }
+            let size: u64 = s.devices[i].regs.len()
+            if size > 0 { s.devices[i].regs[reg.to_u64() % size] = value }
+        })
+    }
+    fn peek(addr: u8, reg: u8) -> u8 {
+        std.sync.Shared.with_mutex<I2cSimState, u8>(st, |mut s: I2cSimState| -> u8 {
+            let .Some(i) = find_device(s, addr) else { return 0u8 }
+            let size: u64 = s.devices[i].regs.len()
+            if size == 0 { 0u8 } else { s.devices[i].regs[reg.to_u64() % size] }
+        })
+    }
+    fn transactions() -> u64 {
+        std.sync.Shared.with_mutex<I2cSimState, u64>(st, |mut s: I2cSimState| -> u64 { s.count })
+    }
+}
+
+// ---- Linux ----
+
+/// The kernel calls behind `LinuxI2c`. Provide it next to `LinuxI2c` in `main`.
+pub extern service I2cSys {
+    fn transfer(fd: i32, addr: u16, tx: [u8], mut rx: [u8]) -> i32 fails { std.os.Errno } = "blood_vein_i2c_transfer";
+    fn close(fd: i32) -> i32 fails { std.os.Errno } = "close";
+}
+
+/// What the kernel's I2C drivers return when no device acknowledges.
+priv const ENXIO: i32 = 6
+priv const EREMOTEIO: i32 = 121
+
+priv fn i2c_error(addr: u8, code: i32) -> Error {
+    if code == ENXIO || code == EREMOTEIO { .NoAck { addr } } else { .Io { code } }
+}
+
+priv fn i2c_run(fd: i32, addr: u8, tx: [u8], mut rx: [u8]) needs { I2cSys } fails { Error } {
+    check_addr(addr)?
+    try { let _ = I2cSys.transfer(fd, addr.to_u16(), tx, mut rx)? } catch { std.os.Errno { code } => fail i2c_error(addr, code) }
+}
+
+priv fn open_bus(path: str) -> i32 needs { std.sys.Fs } fails { Error } {
+    let f = std.sys.Fs.open(path, std.sys.OpenHow.ReadWrite) catch { e => fail .Io { code: io_code(e) } }
+    std.os.into_raw(move f)
+}
+
+priv fn i2c_close(fd: i32) needs { I2cSys } {
+    let _ = try { I2cSys.close(fd)? } catch { std.os.Errno { code: _ } => 0i32 }
+}
+
+/// The I2C bus at `path` on Linux, such as "/dev/i2c-1" (the Raspberry Pi header's SDA/SCL,
+/// GPIO 2 and 3). Enable it with `dtparam=i2c_arm=on`; your user needs the `i2c` group.
+pub layer LinuxI2c(path: str): I2c needs { std.sys.Fs, I2cSys } fails { Error } {
+    let fd: i32 = open_bus(path)?;
+    defer i2c_close(fd);
+    fn write(addr: u8, bytes: [u8]) fails { Error } {
+        let none: [u8; 0] = []
+        i2c_run(fd, addr, bytes, mut none)?
+    }
+    fn read(addr: u8, mut into: [u8]) fails { Error } {
+        let none: [u8; 0] = []
+        i2c_run(fd, addr, none, mut into)?
+    }
+    fn write_read(addr: u8, tx: [u8], mut rx: [u8]) fails { Error } {
+        i2c_run(fd, addr, tx, mut rx)?
+    }
+}

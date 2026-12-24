@@ -10,5 +10,7 @@
 - `vein.Firmata`: pins, PWM and servos on ConfigurableFirmata boards over any `vein.Wire`
 - `vein.Serial`: raw 8N1 serial ports at any baud through termios2
 - `vein.FakeBoard`: a Firmata board in memory for tests
+- `vein.I2c` service with `vein.LinuxI2c` (I2C_RDWR, repeated starts), `vein.I2cSim`, register
+  helpers and `scan`; new errors `BadAddr` and `NoAck`
 - Full-duplex SPI through a header-free C shim
 - Examples: `blink`, `lamp` (Pi and ESP32)

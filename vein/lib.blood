@@ -1,7 +1,8 @@
 namespace vein
 
-/// A pin operation that failed: a line the board does not have, a line another program holds,
-/// an OS error code, or a board that stopped answering.
+/// A hardware operation that failed: a line the board does not have, a line another program
+/// holds, an OS error code, a board that stopped answering, an I2C address outside 0x08-0x77,
+/// or an I2C device that did not acknowledge.
 @derive(Copy, Show, std.Eq)
 pub enum Error {
     BadLine { line: u32 },
@@ -10,6 +11,18 @@ pub enum Error {
     NoChip,
     Protocol { byte: u8 },
     Disconnected,
+    BadAddr { addr: u8 },
+    NoAck { addr: u8 },
+}
+
+/// The errno behind a failed file operation, for `Error.Io`.
+pub fn io_code(e: std.sys.IoError) -> i32 {
+    match e.kind {
+        .NotFound => std.os.ENOENT,
+        .Denied => std.os.EACCES,
+        .Other { code } => code,
+        _ => 5,
+    }
 }
 
 /// Which change of level `Gpio.wait_edge` waits for.

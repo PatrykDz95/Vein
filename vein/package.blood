@@ -3,7 +3,7 @@ Package {
     version: "0.1.0"
     caps: [.Clock, .Fs, .Env]
     ffi: Ffi {
-        symbols: ["ioctl", "read", "write", "poll", "close", "blood_vein_spi_*"]
-        linux: Link { c_sources: ["spi_shim.c"] }
+        symbols: ["ioctl", "read", "write", "poll", "close", "blood_vein_spi_*", "blood_vein_i2c_*"]
+        linux: Link { c_sources: ["spi_shim.c", "i2c_shim.c"] }
     }
 }
