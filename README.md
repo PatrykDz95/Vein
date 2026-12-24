@@ -71,7 +71,7 @@ more C stack there. Boards, memory figures, the program template and the design 
 
 | Service | Raspberry Pi | Microcontroller, standalone | Board over USB (Firmata) | Tests |
 | --- | --- | --- | --- | --- |
-| `vein.Gpio`: `set`, `get`, `wait_edge` | `vein.Linux` (GPIO character device, uAPI v2) | `vein.Board` | `vein.Firmata` | `vein.Sim`, `vein.BoardSim` |
+| `vein.Gpio`: `set`, `get`, `wait_edge`, `input` with a pull-up or pull-down | `vein.Linux` (GPIO character device, uAPI v2) | `vein.Board` | `vein.Firmata` | `vein.Sim`, `vein.BoardSim` |
 | `vein.Pwm`: `start`, `stop`, plus `servo_angle`, `brightness` | `vein.PwmSysfs("/sys/class/pwm/pwmchipN")` | `vein.Board` | `vein.Firmata` | `vein.PwmSim`, `vein.BoardSim` |
 | `vein.I2c`: `write`, `read`, `write_read`, plus `read_reg`, `write_reg`, `read_regs`, `scan` | `vein.LinuxI2c("/dev/i2c-1")` | `vein.Board` | `vein.Firmata` | `vein.I2cSim`, `vein.BoardSim` |
 | `vein.Spi`: `transfer` (full duplex) | `vein.LinuxSpi("/dev/spidev0.0", hz, mode)` | `vein.BoardSpi(cs, hz, mode)` | not yet | `vein.SpiSim`, `vein.BoardSim` |
@@ -119,7 +119,12 @@ For readings and inputs, on any backend:
   such as an HC-SR04's stray echo), `vein.Ema`, `vein.Delta` (only real changes), `vein.Throttle`,
   and `vein.calibrate_linear` against readings from a trusted instrument.
 - **Push buttons** like the OneButton library's: `vein.Button.new(pin)` debounces and tells a click
-  from a double click and a long press (`b.next(timeout)?` or `b.poll()?`).
+  from a double click and a long press (`b.next(timeout)?` or `b.poll()?`). It turns on the pin's
+  pull-up, so a button between the pin and ground needs nothing else.
+
+Tests can make the hardware misbehave, so error paths get tested too: an I2C device that stops
+answering or a held bus, a failing SPI transfer, a busy GPIO line, a network that refuses to
+connect or drops mid-message (`I2cBench.fail_after`, `BoardBench.drop_after_sent`, ...).
 
 And for the network, over `vein.Net`: an **MQTT 3.1.1** client (`vein.Mqtt.connect`, `publish`,
 `subscribe`, `poll`; QoS 0, last will) and **HTTP/1.0** `vein.http_get` and `vein.http_post`.

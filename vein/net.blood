@@ -9,7 +9,7 @@ namespace vein
 /// only other text reaches std's full UTF-8 validator, which is about 55 KB of WebAssembly that
 /// wasm3 then compiles into a board's RAM. Text that is not UTF-8 comes back empty.
 priv fn text_of(bytes: [u8]) -> str {
-    std.bytes.to_str_ascii(bytes) catch { _ => std.bytes.to_str(bytes) ?? "" }
+    std.bytes.to_str_ascii(bytes) catch { std.Malformed { .. } => std.bytes.to_str(bytes) ?? "" }
 }
 
 /// TCP connections by handle.

@@ -63,6 +63,11 @@ pub service BoardBench  // Test-only control over `BoardSim`.
     fn net_sent() -> std.Vec<u8>
     fn net_hosts() -> std.Vec<str>
     fn set_online(on: bool)
+    fn fail_i2c_after(addr: u8, n: u64)
+    fn hold_i2c(held: bool)
+    fn fail_spi_after(n: u64)
+    fn fail_connects(error: std.Option<Error>)
+    fn drop_after_sent(n: u64)
 pub struct BoardPwm  // PWM on one pin: frequency and duty out of 65535; 0 Hz when stopped.
 pub layer BoardSim(): BoardHal, BoardBench  // The firmware in memory: pins with scheduled inputs, a microsecond clock that moves only when the program sleeps or waits, register-map I2C devices, a scripted SPI device and an ADC.
 pub fn ds18b20_scratchpad(centi_celsius: i32) -> Vec<u8>  // A DS18B20 scratchpad holding `centi_celsius` at 12-bit resolution, CRC included.
@@ -192,6 +197,7 @@ pub fn Mqtt.connect_available(host: str, port: u16, client_id: str, keepalive_s:
 ## i2c
 
 ```blood
+pub const I2C_HELD: Error  // What a transaction on a held bus fails with: ETIMEDOUT, as Linux and the board report it.
 pub const I2C_MAX_ADDR: u8  // The highest 7-bit address.
 pub layer I2cSim(): I2c, I2cBench  // Devices in memory.
 pub layer LinuxI2c(path: str): I2c needs { std.sys.Fs, I2cSys } fails { Error }  // The I2C bus at `path` on Linux, such as "/dev/i2c-1" (the Raspberry Pi header's SDA/SCL, GPIO 2 and 3).
@@ -209,6 +215,8 @@ pub service I2cBench  // Test-only control over `I2cSim`: plug in devices and lo
     fn peek(addr: u8, reg: u8) -> u8
     fn transactions() -> u64
     fn writes_to(addr: u8) -> std.Vec<std.Vec<u8>>
+    fn fail_after(addr: u8, n: u64)
+    fn hold_bus(held: bool)
 ```
 
 ## i2c_drivers
@@ -274,11 +282,15 @@ pub enum Error  // A hardware operation that failed: a line the board does not h
 pub service Gpio  // Digital pins: drive and read logic levels by line number.
     fn set(line: u32, high: bool) fails { Error }
     fn get(line: u32) -> bool fails { Error }
+    fn input(line: u32, pull: Pull) fails { Error }
     fn wait_edge(line: u32, edge: Edge, timeout: std.time.Duration) -> std.Option<EdgeEvent> fails { Error }
+pub enum Pull  // An input's internal resistor: none, to the supply (`Up`: an open input reads high, as for a button to ground) or to ground (`Down`).
 pub service SimControl  // Test-only control over simulated pins: drive an input as if wired to a button or sensor, and read back what the code under test wrote.
     fn drive(line: u32, high: bool)
     fn writes() -> u64
     fn history() -> std.Vec<Write>
+    fn pull_of(line: u32) -> Pull
+    fn hold(line: u32, held: bool)
 pub struct Write  // One simulated write: when, which line, which level.
 ```
 
@@ -290,6 +302,9 @@ pub const GPIO_GET_CHIPINFO_IOCTL: u64  // `_IOR(0xB4, 0x01, struct gpiochip_inf
 pub const GPIO_V2_GET_LINE_IOCTL: u64  // `_IOWR(0xB4, 0x07, struct gpio_v2_line_request)`: 592-byte argument.
 pub const GPIO_V2_LINE_ATTR_ID_OUTPUT_VALUES: u32  // `GPIO_V2_LINE_ATTR_ID_OUTPUT_VALUES`.
 pub const GPIO_V2_LINE_EVENT_RISING_EDGE: u32  // `GPIO_V2_LINE_EVENT_RISING_EDGE`.
+pub const GPIO_V2_LINE_FLAG_BIAS_DISABLED: u64
+pub const GPIO_V2_LINE_FLAG_BIAS_PULL_DOWN: u64
+pub const GPIO_V2_LINE_FLAG_BIAS_PULL_UP: u64
 pub const GPIO_V2_LINE_FLAG_EDGE_FALLING: u64
 pub const GPIO_V2_LINE_FLAG_EDGE_RISING: u64
 pub const GPIO_V2_LINE_FLAG_INPUT: u64
@@ -299,10 +314,13 @@ pub const GPIO_V2_LINE_SET_CONFIG_IOCTL: u64  // `_IOWR(0xB4, 0x0D, struct gpio_
 pub const GPIO_V2_LINE_SET_VALUES_IOCTL: u64  // `_IOWR(0xB4, 0x0F, struct gpio_v2_line_values)`.
 pub layer Linux(): Gpio needs { std.sys.Fs, std.sys.Env, GpioSys } fails { Error }  // Raspberry Pi pins through the Linux GPIO character device.
 pub const PI_CHIP_LABELS: [str; 3]  // Header GPIO controllers by board: Pi 5 (RP1), Pi 4, Pi 3 and earlier.
+pub fn bias_flag(pull: Pull) -> u64  // The bias flag for a pull; `.None` asks for no bias at all.
 pub fn c_field(bytes: [u8]) -> str  // The text of a NUL-padded kernel name field.
 pub fn is_pi_header_chip(label: str) -> bool  // Whether a chip label belongs to a Raspberry Pi header controller.
+pub fn line_flags(mode: LineMode, bias: u64) -> u64  // The request flags for `mode`; `bias` (from `bias_flag`, or 0 to leave the line's bias as it is) applies to inputs only.
 pub fn open_chip() -> i32 needs { std.sys.Fs, std.sys.Env, GpioSys } fails { Error }  // Opens `/dev/gpiochip0` up to `/dev/gpiochip15` and keeps the first Raspberry Pi header controller (found by label, not by number, because the number changed across Pi 5 kernels).
 pub fn request_line(chip_fd: i32, offset: u32, mode: LineMode) -> i32 needs { GpioSys } fails { std.os.Errno }  // Asks the chip open as `chip_fd` for line `offset` in `mode`.
+pub fn request_line_biased(chip_fd: i32, offset: u32, mode: LineMode, bias: u64) -> i32 needs { GpioSys } fails { std.os.Errno }  // `request_line` with a bias flag for inputs (see `line_flags`).
 pub fn request_output(chip_fd: i32, offset: u32) -> i32 needs { GpioSys } fails { std.os.Errno }  // Asks the chip open as `chip_fd` for line `offset` as an output.
 pub struct LineAttribute
 pub struct LineConfig
@@ -411,6 +429,7 @@ pub service SpiBench  // Test-only control over `SpiSim`: script what the device
     fn respond(bytes: [u8])
     fn sent() -> std.Vec<u8>
     fn transfers() -> u64
+    fn fail_after(n: u64)
 ```
 
 ## ssd1306

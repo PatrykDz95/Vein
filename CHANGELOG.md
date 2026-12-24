@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `vein.Pull` and `Gpio.input(line, pull)`: pull-up and pull-down on Linux (kernel bias flags),
+  the board (firmware modes 2 and 3; boards without a pull-down report `Unsupported`), Firmata
+  (pull-up only) and the simulators; `vein.Button` turns on the pull-up (pull-down when active-high)
+- Fault injection: `I2cBench.fail_after`, `I2cBench.hold_bus`, `SpiBench.fail_after`,
+  `SimControl.hold`, and on `BoardBench`: `fail_i2c_after`, `hold_i2c`, `fail_spi_after`,
+  `fail_connects`, `drop_after_sent`; tests show the drivers and clients fail with the right error
+- The board maps Arduino Wire status codes as `LinuxI2c` does: no acknowledge is `NoAck`, a
+  timeout `Io { code: 110 }`
+- The runner's built-in blink is rebuilt from the current library
 - MQTT topics and HTTP bodies are read as text through std's ASCII check first; only non-ASCII
   text reaches std's full UTF-8 validator (55 KB of code a board would compile into RAM)
 - Drivers: SHT31 and AHT20 (temperature and humidity, Sensirion CRC-8 checked), INA219 (current,
