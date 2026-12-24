@@ -268,6 +268,8 @@ d_m3ErrorConst(trapAbort,                      "[trap] program called abort")
 d_m3ErrorConst(trapUnreachable,                "[trap] unreachable")
 d_m3ErrorConst(trapUnsupportedInstruction,     "[trap] unsupported instruction")
 d_m3ErrorConst(trapStackOverflow,              "[trap] stack overflow")
+// vein-runner: the C stack, as opposed to wasm3's own operand stack above
+d_m3ErrorConst(trapNativeStackOverflow,        "[trap] native stack overflow")
 d_m3ErrorConst(trapOutOfGas,                   "[trap] out of gas")
 d_m3ErrorConst(trapUncaughtException,          "[trap] uncaught exception")
 d_m3ErrorConst(trapContinuationConsumed,       "[trap] continuation already consumed")

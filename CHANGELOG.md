@@ -47,8 +47,19 @@
 - vein-runner 0.3.0: each program runs on a C stack of its own, sized for the board (a FreeRTOS
   task on ESP32, a stack switch on RP2040 and RP2350): up to 192 KB on an ESP32 with PSRAM, 40-96 KB
   without, 40 KB elsewhere. The loop task keeps 12 KB instead of 48
-- wasm3 knows where that stack ends: a program that needs more stops with "out of C stack"
-  instead of overwriting memory (tested in the board tests on a small stack)
+- wasm3 knows where that stack ends and checks it at calls, loops, branches and before compiling a
+  function: a program that needs more stops with "out of C stack", as stress programs in the board
+  tests show. Code with none of those for long stretches could still overrun the margin; below the
+  stack the ESP32's canary and, on a Pico 2, MSPLIM stop the board, while an RP2040 has no guard
+  (from an independent review of 0.3.0)
+- A full wasm3 operand stack is reported as such ("out of wasm3 stack"), not as the C stack
+- 64 KB of stack on boards with tail calls (ESP32-C3, C6, Pico 2), for the full 16 KB margin
+- Deep sleep: `vein.board_deep_sleep(d)` powers an ESP32 down and runs the saved program again on
+  waking (a Pico waits and restarts, saving no power yet); `vein.board_woke_from_sleep()`; no
+  1.5 s upload window after waking. ABI imports `deep_sleep` and `wake_reason`; vein-sim `--woke`
+- The runner closes the TCP connections a program left open, so the next one has the whole pool
+- If the program's task cannot start, the runner says so instead of running it on its 12 KB
+  loop stack
 - On an ESP32 with PSRAM, wasm3's heap goes to PSRAM
 - On ESP32, uploaded programs are kept in the flash partition after the app and run from there,
   mapped, taking no RAM; Wi-Fi settings move to NVS. RP2040 keeps LittleFS

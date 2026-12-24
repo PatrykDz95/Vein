@@ -44,6 +44,10 @@ pub service BoardBench {
     fn net_hosts() -> Vec<str>;
     /// Takes the board off the network (connects fail `NoNetwork`) or puts it back.
     fn set_online(on: bool);
+    /// How long the program last asked to deep-sleep, in microseconds, if it did.
+    fn slept() -> Option<i64>;
+    /// Makes the board report that it woke from deep sleep.
+    fn set_woke(woke: bool);
 
     // Faults: make the hardware misbehave, to test the error paths.
 
@@ -109,6 +113,8 @@ priv struct BoardSimState {
     net_out: Vec<u8>,
     net_log: Vec<str>,
     online: bool,
+    slept: Option<i64>,
+    woke: bool,
     driven: Vec<bool>,
     i2c_budget: Vec<I2cBudget>,
     i2c_held: bool,
@@ -144,6 +150,8 @@ priv fn board_sim_init() -> std.sync.Shared<std.sync.Mutex<BoardSimState>> {
         net_out: [],
         net_log: [],
         online: true,
+        slept: .None,
+        woke: false,
         driven: Vec.filled<bool>(BOARD_PINS, false),
         i2c_budget: [],
         i2c_held: false,
@@ -448,6 +456,13 @@ pub layer BoardSim(): BoardHal, BoardBench {
     fn net_status() -> i32 {
         std.sync.Shared.with_mutex<BoardSimState, i32>(st, |mut s: BoardSimState| -> i32 { if s.online { 1 } else { 0 } })
     }
+    fn deep_sleep(us: i64) -> i32 {
+        std.sync.Shared.with_mutex<BoardSimState, ()>(st, |mut s: BoardSimState| { s.slept = .Some(us) })
+        0
+    }
+    fn wake_reason() -> i32 {
+        std.sync.Shared.with_mutex<BoardSimState, i32>(st, |mut s: BoardSimState| -> i32 { if s.woke { 1 } else { 0 } })
+    }
     fn schedule(pin: u32, high: bool, at_us: u64) {
         if pin.to_u64() >= BOARD_PINS { return }
         std.sync.Shared.with_mutex<BoardSimState, ()>(st, |mut s: BoardSimState| {
@@ -541,6 +556,12 @@ pub layer BoardSim(): BoardHal, BoardBench {
     }
     fn set_online(on: bool) {
         std.sync.Shared.with_mutex<BoardSimState, ()>(st, |mut s: BoardSimState| { s.online = on })
+    }
+    fn slept() -> Option<i64> {
+        std.sync.Shared.with_mutex<BoardSimState, Option<i64>>(st, |mut s: BoardSimState| -> Option<i64> { s.slept })
+    }
+    fn set_woke(woke: bool) {
+        std.sync.Shared.with_mutex<BoardSimState, ()>(st, |mut s: BoardSimState| { s.woke = woke })
     }
     fn fail_i2c_after(addr: u8, n: u64) {
         std.sync.Shared.with_mutex<BoardSimState, ()>(st, |mut s: BoardSimState| { budget_set(mut s.i2c_budget, addr, n) })

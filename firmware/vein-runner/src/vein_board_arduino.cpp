@@ -312,6 +312,51 @@ void vein_net_started(const char* name) {
 #endif
 }
 
+// ---- deep sleep ----
+
+#if defined(ESP32)
+#include <esp_sleep.h>
+#elif defined(ARDUINO_ARCH_RP2040)
+#include <hardware/watchdog.h>
+// Set in a watchdog scratch register before the restart that stands in for deep sleep on a Pico.
+#define VEIN_SLEEP_MARK 0x5EE90001u
+#endif
+
+extern "C" int32_t vb_deep_sleep(uint64_t us) {
+    Serial.flush();
+#if defined(ESP32)
+    esp_sleep_enable_timer_wakeup(us);
+    esp_deep_sleep_start();  // does not return: the board starts afresh when the timer fires
+    return 0;
+#elif defined(ARDUINO_ARCH_RP2040)
+    // No power saving yet (dormant mode needs pico-extras): wait, then restart, so programs
+    // behave the same as on an ESP32.
+    uint64_t start = time_us_64();
+    while (time_us_64() - start < us) delay(10);
+    watchdog_hw->scratch[0] = VEIN_SLEEP_MARK;
+    rp2040.reboot();
+    return 0;
+#else
+    (void)us;
+    return VEIN_UNSUPPORTED;
+#endif
+}
+
+extern "C" int32_t vb_wake_reason(void) {
+#if defined(ESP32)
+    return esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER ? 1 : 0;
+#elif defined(ARDUINO_ARCH_RP2040)
+    static int reason = -1;
+    if (reason < 0) {
+        reason = watchdog_hw->scratch[0] == VEIN_SLEEP_MARK ? 1 : 0;
+        watchdog_hw->scratch[0] = 0;
+    }
+    return reason;
+#else
+    return 0;
+#endif
+}
+
 // ---- microsecond devices ----
 
 extern "C" int64_t vb_pulse_in(uint32_t pin, uint32_t level, uint32_t timeout_us) {
@@ -551,6 +596,12 @@ extern "C" void vb_tcp_close(uint32_t conn) {
     conn_used[conn] = false;
 #else
     (void)conn;
+#endif
+}
+
+void vein_net_reset() {
+#if VEIN_HAS_WIFI
+    for (uint32_t i = 0; i < VEIN_TCP_MAX; i++) vb_tcp_close(i);
 #endif
 }
 

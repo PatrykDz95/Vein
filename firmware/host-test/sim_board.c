@@ -342,3 +342,11 @@ void vb_tcp_close(uint32_t conn) {
 }
 
 int32_t vb_net_status(void) { return offline ? 0 : 1; }
+
+static int woke;
+void sim_woke(void) { woke = 1; }
+int32_t vb_deep_sleep(uint64_t us) {
+    (void)us;
+    return 0;  // the host ends the run and reports it
+}
+int32_t vb_wake_reason(void) { return woke; }

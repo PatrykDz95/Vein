@@ -4,8 +4,11 @@
 // ESP32-S3; Cortex-M0+: RP2040) than where it can (RISC-V: ESP32-C3, C6; Cortex-M33: RP2350).
 // The Arduino loop task's or core's stack is too small either way, so the program gets a stack
 // allocated for it: a FreeRTOS task on ESP32, a stack switch on RP2040 and RP2350. wasm3 is told
-// where that stack ends, so a program that needs more traps ("out of C stack") instead of
-// overwriting memory.
+// where that stack ends and checks it at calls, loops, branches and before compiling, so a program
+// that needs more traps ("out of C stack") with a margin of up to 16 KB left. Long code with none
+// of those could still overrun; below the stack, the ESP32's stack canary and the Pico 2's MSPLIM
+// stop the board (and the crash guard keeps it from restarting the program), while an RP2040 has
+// no guard.
 #pragma once
 #include <stddef.h>
 #include <stdint.h>

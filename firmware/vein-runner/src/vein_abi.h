@@ -33,7 +33,9 @@
     X(vein_board_tcp_send,      "i(i*i)",     h_tcp_send)      \
     X(vein_board_tcp_recv,      "i(i*ii)",    h_tcp_recv)      \
     X(vein_board_tcp_close,     "v(i)",       h_tcp_close)     \
-    X(vein_board_net_status,    "i()",        h_net_status)
+    X(vein_board_net_status,    "i()",        h_net_status)    \
+    X(vein_board_deep_sleep,    "i(I)",       h_deep_sleep)    \
+    X(vein_board_wake_reason,   "i()",        h_wake_reason)
 
 // Negative results the program understands (Vein's Error): -1 nothing came, -2 no network,
 // -3 unknown host, -4 connection closed, -38 not supported on this board.

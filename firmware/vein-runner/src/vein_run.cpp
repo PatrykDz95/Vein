@@ -35,9 +35,12 @@ uint32_t choose_stack() {
     size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (size + 8u * 1024u > largest) size = largest > 48u * 1024u ? (uint32_t)largest - 8u * 1024u : 40u * 1024u;
     return size & ~15u;
-#elif defined(ESP32) || defined(ARDUINO_ARCH_RP2040)
-    // RISC-V and Cortex-M33 make tail calls (programs need 7-23 KB); the RP2040 does not, but
-    // with 264 KB in all it only fits programs small enough for this.
+#elif defined(ESP32) || defined(PICO_RP2350)
+    // RISC-V and Cortex-M33 make tail calls, and programs need 7-23 KB; these boards have RAM
+    // to spare, so 64 KB, which leaves the full 16 KB margin under the limit (vein_run.h).
+    return 64u * 1024u;
+#elif defined(ARDUINO_ARCH_RP2040)
+    // No tail calls, and 264 KB in all: only programs small enough for this fit anyway.
     return 40u * 1024u;
 #else
     return 0;
@@ -64,6 +67,7 @@ struct Job {
     vein_run_result* out;
 #if defined(ESP32)
     TaskHandle_t waiter;
+    volatile bool done;
 #endif
 };
 
@@ -78,6 +82,7 @@ void job_body(void* p) {
 
 static void job_task(void* p) {
     job_body(p);
+    ((Job*)p)->done = true;
     xTaskNotifyGive(((Job*)p)->waiter);
     vTaskSuspend(nullptr);  // the caller deletes it; its stack is ours to free
 }
@@ -92,7 +97,8 @@ static bool run_on(uint8_t* stack, uint32_t size, Job* job) {
         free(tcb);
         return false;
     }
-    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    // A notification from anything else must not end the wait early: the flag says it is done.
+    while (!job->done) ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
     vTaskDelete(task);
     free(tcb);
     return true;
@@ -146,10 +152,11 @@ __asm__(
 static bool run_on(uint8_t* stack, uint32_t size, Job* job) {
     void* top = (void*)(((uintptr_t)stack + size) & ~(uintptr_t)15);
 #if defined(__ARM_ARCH_8M_MAIN__) || defined(__ARM_ARCH_8_1M_MAIN__)
-    // The Cortex-M33 can fault when the stack pointer leaves the main stack's limit.
+    // The Cortex-M33 faults when the stack pointer goes below MSPLIM: point it at the bottom of
+    // the program's stack, so running past it stops the board instead of overwriting the heap.
     uint32_t limit;
     __asm__ volatile("mrs %0, msplim" : "=r"(limit));
-    __asm__ volatile("msr msplim, %0" : : "r"(0u));
+    __asm__ volatile("msr msplim, %0" : : "r"((((uintptr_t)stack) + 64u) & ~(uintptr_t)7));
 #endif
     vein_on_stack(job, job_body, top);
 #if defined(__ARM_ARCH_8M_MAIN__) || defined(__ARM_ARCH_8_1M_MAIN__)
@@ -183,14 +190,17 @@ void vein_run(const uint8_t* wasm, size_t len, vein_run_result* out, vein_stack_
     if (stack != nullptr) {
         memset(stack, PAINT, size);
         vein_host_set_stack(stack);
-        if (run_on(stack, size, &job)) {
+        bool ran = run_on(stack, size, &job);
+        vein_host_set_stack(nullptr);
+        if (ran) {
             report->size = size;
             report->used = used_of(stack, size);
         } else {
-            vein_host_set_stack(nullptr);
-            vein_host_run(wasm, len, out);
+            // Running on the caller's small stack instead would overflow it: say so.
+            memset(out, 0, sizeof *out);
+            out->status = VEIN_RUN_TRAP;
+            snprintf(out->message, sizeof out->message, "could not start the program's task");
         }
-        vein_host_set_stack(nullptr);
         free(stack);
         return;
     }

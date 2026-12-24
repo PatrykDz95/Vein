@@ -216,9 +216,11 @@ void setup() {
     Serial.println(free_heap());
     if (!vein_store_begin(VEIN_MAX_PROGRAM)) say("nowhere to save programs: uploads last until the next reset");
     bool crashed = crashed_last_time();
-    // The uploader resets most boards when it opens the port: listen before anything else.
+    // The uploader resets most boards when it opens the port: listen before anything else. Not
+    // after waking from deep sleep, which a battery-powered board does often: uploads still
+    // reach it while its program runs.
     start = millis();
-    while (millis() - start < 1500 && !vb_poll()) delay(5);
+    while (vb_wake_reason() == 0 && millis() - start < 1500 && !vb_poll()) delay(5);
     if (vein_pending_kind()) handle_pending();
     wifi_start_saved();
     if (program == nullptr) {
@@ -260,6 +262,7 @@ void loop() {
 #if defined(ESP32)
     vein_running = 0;
 #endif
+    vein_net_reset();  // connections a program left open would use up the pool
     say(r.message);
     if (vein_memory_lowest()) {
         snprintf(line, sizeof line, "lowest free memory while it ran: %lu KB", (unsigned long)(vein_memory_lowest() / 1024));

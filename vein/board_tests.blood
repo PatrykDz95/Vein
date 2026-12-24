@@ -90,3 +90,13 @@ test "pins past the board's range fail BadLine" {
         assert line == 500
     }
 }
+
+test "deep sleep: the board is asked to sleep, and says when it woke from it" {
+    provide { vein.BoardSim, vein.BoardClock } {
+        assert !vein.board_woke_from_sleep()
+        vein.board_deep_sleep(std.time.seconds(60))?
+        assert vein.BoardBench.slept() == .Some(60_000_000)
+        vein.BoardBench.set_woke(true)
+        assert vein.board_woke_from_sleep()
+    }
+}

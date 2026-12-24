@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""Small WebAssembly modules that push the interpreter's C stack, for the board tests.
+
+    stress_wasm.py straight N OUT.wasm     vein_main runs N additions with no call, loop or branch
+    stress_wasm.py recurse DEPTH NEST OUT.wasm
+                                           recurses DEPTH calls deep, then calls a function NEST
+                                           blocks deep for the first time (compiling it there)
+
+Each must end with a result, "out of C stack" or a return, never a crash. (From the review of
+vein-runner 0.3.0, which found both overran the C stack before the checks were added.)
+"""
+import sys
+
+
+def leb(n):
+    out = bytearray()
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        if n:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            return bytes(out)
+
+
+def sleb(n):
+    out = bytearray()
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        if (n == 0 and not (b & 0x40)) or (n == -1 and (b & 0x40)):
+            out.append(b)
+            return bytes(out)
+        out.append(b | 0x80)
+
+
+def sec(sid, payload):
+    return bytes([sid]) + leb(len(payload)) + payload
+
+
+def vec(items):
+    return leb(len(items)) + b"".join(items)
+
+
+def name(s):
+    return leb(len(s)) + s.encode()
+
+
+def module(types, funcs, bodies):
+    mem = vec([b"\x00" + leb(1)])
+    exports = vec([name("vein_main") + b"\x00" + leb(0), name("memory") + b"\x02" + leb(0)])
+    code = vec([leb(len(b)) + b for b in bodies])
+    return (b"\x00asm\x01\x00\x00\x00" + sec(1, types) + sec(3, funcs) + sec(5, mem) + sec(7, exports)
+            + sec(10, code))
+
+
+def straight(n):
+    types = vec([b"\x60" + vec([]) + vec([b"\x7f"])])
+    body = bytearray(vec([leb(2) + b"\x7f"]))
+    for i in range(n):
+        body += b"\x20\x00" + b"\x41" + sleb(i & 63) + b"\x6a" + b"\x21\x00"  # l0 = l0 + c
+    body += b"\x20\x00\x0b"
+    return module(types, vec([leb(0)]), [bytes(body)])
+
+
+def recurse(depth, nest):
+    types = vec([b"\x60" + vec([]) + vec([b"\x7f"]), b"\x60" + vec([b"\x7f"]) + vec([b"\x7f"])])
+    main = vec([]) + b"\x41" + sleb(depth) + b"\x10\x01\x0b"
+    # rec(n) = n == 0 ? leaf() : rec(n - 1)
+    rec = vec([]) + b"\x20\x00\x45\x04\x7f\x10\x02\x05\x20\x00\x41\x01\x6b\x10\x01\x0b\x0b"
+    leaf = bytearray(vec([leb(1) + b"\x7f"]))
+    leaf += b"\x02\x40" * nest + b"\x20\x00\x0d\x00" + b"\x0b" * nest + b"\x41\x07\x0b"
+    return module(types, vec([leb(0), leb(1), leb(0)]), [main, rec, bytes(leaf)])
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "straight":
+        data, out = straight(int(sys.argv[2])), sys.argv[3]
+    else:
+        data, out = recurse(int(sys.argv[2]), int(sys.argv[3])), sys.argv[4]
+    with open(out, "wb") as f:
+        f.write(data)

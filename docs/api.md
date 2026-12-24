@@ -33,9 +33,11 @@ pub layer Board(): Gpio, Pwm, I2c, Adc, Pulse, Dht, LedStrip, OneWire, Net needs
 pub layer BoardClock(): std.sys.Clock needs { BoardHal }  // Blood's clock on the board's microsecond timer, so `std.sys.Clock.sleep` and every Vein helper that waits work on a microcontroller.
 pub layer BoardImports(): BoardHal needs { BoardSys }  // `BoardHal` from the firmware's imports: what a program on the board provides.
 pub layer BoardSpi(cs: u32, speed_hz: u32, mode: u32): Spi needs { BoardHal }  // SPI on the board, one device: chip select `cs`, clock `speed_hz`, clock mode 0-3.
+pub fn board_deep_sleep(d: std.time.Duration) needs { BoardHal } fails { Error }  // Puts the board in deep sleep for `d`, for a sensor that runs on a battery: it draws microamps meanwhile, then starts afresh and runs the saved program again from the beginning, so nothing in memory survives (use `board_woke_from_sleep` to tell a wake-up from a power-on).
 pub fn board_led() -> Option<u32> needs { BoardHal }  // The board's built-in LED, if it has one.
 pub fn board_log(text: str) needs { BoardHal }  // Writes a line to the board's serial console.
 pub fn board_online() -> bool needs { BoardHal }  // Whether the board is on a network (Wi-Fi on an ESP32 or a Pico W).
+pub fn board_woke_from_sleep() -> bool needs { BoardHal }  // Whether the board started by waking from deep sleep, rather than from power-on or reset.
 ```
 
 ## board_sim
@@ -63,6 +65,8 @@ pub service BoardBench  // Test-only control over `BoardSim`.
     fn net_sent() -> std.Vec<u8>
     fn net_hosts() -> std.Vec<str>
     fn set_online(on: bool)
+    fn slept() -> std.Option<i64>
+    fn set_woke(woke: bool)
     fn fail_i2c_after(addr: u8, n: u64)
     fn hold_i2c(held: bool)
     fn fail_spi_after(n: u64)

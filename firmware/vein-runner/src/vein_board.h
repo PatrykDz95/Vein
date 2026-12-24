@@ -57,6 +57,13 @@ void vb_tcp_close(uint32_t conn);
 // 1 on a network, 0 not.
 int32_t vb_net_status(void);
 
+// Deep sleep for `us` microseconds: the board powers down and starts afresh when it wakes, running
+// the saved program again. Returns only where it cannot sleep: -38, or 0 on a simulated board,
+// where the run then ends.
+int32_t vb_deep_sleep(uint64_t us);
+// Why the board started: 0 power-on or reset, 1 waking from deep sleep.
+int32_t vb_wake_reason(void);
+
 #ifdef __cplusplus
 }
 #endif

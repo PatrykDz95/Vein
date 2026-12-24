@@ -11,6 +11,8 @@
 #include "vein_host.h"
 
 static const char VEIN_TRAP_STOP[] = "vein: stopped for an upload";
+static const char VEIN_TRAP_SLEEP[] = "vein: deep sleep";
+static uint64_t slept_us;
 #define VEIN_SLICE_US 10000u
 
 // Sleeps us microseconds in slices; returns non-zero when vb_poll asks to stop.
@@ -243,6 +245,22 @@ static m3ApiRawFunction(h_net_status) {
     m3ApiReturn(vb_net_status());
 }
 
+static m3ApiRawFunction(h_deep_sleep) {
+    m3ApiReturnType(int32_t)
+    m3ApiGetArg(uint64_t, us)
+    int32_t r = vb_deep_sleep(us);
+    if (r == 0) {
+        slept_us = us;
+        m3ApiTrap(VEIN_TRAP_SLEEP);  // a simulated board: the run ends here, as on a real one
+    }
+    m3ApiReturn(r);
+}
+
+static m3ApiRawFunction(h_wake_reason) {
+    m3ApiReturnType(int32_t)
+    m3ApiReturn(vb_wake_reason());
+}
+
 static void fail(vein_run_result* out, vein_run_status status, const char* what, const char* why) {
     out->status = status;
     snprintf(out->message, sizeof out->message, "%s: %s", what, why ? why : "?");
@@ -302,12 +320,19 @@ void vein_host_run(const uint8_t* wasm, size_t len, vein_run_result* out) {
     r = m3_FindFunction(&main_fn, runtime, "vein_main");
     if (r) { fail(out, VEIN_RUN_BAD_MODULE, "vein_main", "not exported; build with tools/build-mcu.sh"); goto done; }
     r = m3_CallV(main_fn);
-    if (r == VEIN_TRAP_STOP || (r && strcmp(r, VEIN_TRAP_STOP) == 0)) {
+    if (r == VEIN_TRAP_SLEEP || (r && strcmp(r, VEIN_TRAP_SLEEP) == 0)) {
+        out->status = VEIN_RUN_STOPPED;
+        snprintf(out->message, sizeof out->message, "deep sleep for %llu ms", (unsigned long long)(slept_us / 1000));
+    } else if (r == VEIN_TRAP_STOP || (r && strcmp(r, VEIN_TRAP_STOP) == 0)) {
         out->status = VEIN_RUN_STOPPED;
         snprintf(out->message, sizeof out->message, "stopped for an upload");
-    } else if (r == m3Err_trapStackOverflow) {
+    } else if (r == m3Err_trapNativeStackOverflow) {
         out->status = VEIN_RUN_TRAP;
         snprintf(out->message, sizeof out->message, "out of C stack: the program needs more than it got");
+    } else if (r == m3Err_trapStackOverflow) {
+        out->status = VEIN_RUN_TRAP;
+        snprintf(out->message, sizeof out->message, "out of wasm3 stack (%u KB): calls nest too deep",
+                 (unsigned)(VEIN_WASM3_STACK / 1024));
     } else if (r) {
         M3ErrorInfo info;
         m3_GetErrorInfo(runtime, &info);

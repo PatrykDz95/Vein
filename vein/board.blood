@@ -57,6 +57,11 @@ pub shareable service BoardHal {
     fn tcp_close(conn: u32);
     /// 1 when the board is on a network.
     fn net_status() -> i32;
+    /// Deep sleep for `us` microseconds: the board powers down and starts afresh when it wakes.
+    /// Returns only where it cannot (-38), or on a simulated board.
+    fn deep_sleep(us: i64) -> i32;
+    /// 1 if the board started by waking from deep sleep, 0 after power-on or reset.
+    fn wake_reason() -> i32;
 }
 
 /// The same calls as WebAssembly imports from the firmware (module `env`, names `vein_board_*`).
@@ -86,6 +91,8 @@ pub shareable extern service BoardSys {
     fn tcp_recv(conn: u32, mut into: [u8], timeout_ms: u32) -> i32 = "vein_board_tcp_recv";
     fn tcp_close(conn: u32) = "vein_board_tcp_close";
     fn net_status() -> i32 = "vein_board_net_status";
+    fn deep_sleep(us: i64) -> i32 = "vein_board_deep_sleep";
+    fn wake_reason() -> i32 = "vein_board_wake_reason";
 }
 
 /// `BoardHal` from the firmware's imports: what a program on the board provides.
@@ -114,6 +121,8 @@ pub layer BoardImports(): BoardHal needs { BoardSys } {
     fn tcp_recv(conn: u32, mut into: [u8], timeout_ms: u32) -> i32 { BoardSys.tcp_recv(conn, mut into, timeout_ms) }
     fn tcp_close(conn: u32) { BoardSys.tcp_close(conn) }
     fn net_status() -> i32 { BoardSys.net_status() }
+    fn deep_sleep(us: i64) -> i32 { BoardSys.deep_sleep(us) }
+    fn wake_reason() -> i32 { BoardSys.wake_reason() }
 }
 
 /// Blood's clock on the board's microsecond timer, so `std.sys.Clock.sleep` and every Vein
@@ -135,6 +144,22 @@ pub fn board_log(text: str) needs { BoardHal } {
 /// Whether the board is on a network (Wi-Fi on an ESP32 or a Pico W).
 pub fn board_online() -> bool needs { BoardHal } {
     BoardHal.net_status() == 1
+}
+
+/// Puts the board in deep sleep for `d`, for a sensor that runs on a battery: it draws microamps
+/// meanwhile, then starts afresh and runs the saved program again from the beginning, so nothing
+/// in memory survives (use `board_woke_from_sleep` to tell a wake-up from a power-on). On an
+/// ESP32 it does not return. A Pico has no deep sleep yet: it waits `d` and restarts, saving no
+/// power. Fails `Unsupported` on other boards.
+pub fn board_deep_sleep(d: std.time.Duration) needs { BoardHal } fails { Error } {
+    let us: i64 = if d.ns > 0 { d.ns / 1000 } else { 0 }
+    let r: i32 = BoardHal.deep_sleep(us)
+    if r < 0 { fail board_code(r) }
+}
+
+/// Whether the board started by waking from deep sleep, rather than from power-on or reset.
+pub fn board_woke_from_sleep() -> bool needs { BoardHal } {
+    BoardHal.wake_reason() == 1
 }
 
 /// The board's built-in LED, if it has one.

@@ -121,10 +121,29 @@ d_m3RetSig profileJumpOp (d_m3OpSig, cstr_t i_operationName);
        do {                                                                    \
            void * _m3Limit = m3MemRuntime (_mem)->stackLimit;                  \
            if (M3_UNLIKELY (_m3Limit && m3_NativeStackPtr () < _m3Limit))      \
-               newTrap (m3Err_trapStackOverflow);                              \
+               newTrap (m3Err_trapNativeStackOverflow);                        \
+       } while (0)
+// vein-runner: compiling a function recurses once per nested block, so it wants room below the
+// limit as well, about 320 bytes a level; 8 KB covers 25 levels of nesting.
+#  define d_m3CheckNativeStackToCompile()                                      \
+       do {                                                                    \
+           u8 * _m3Limit = (u8 *) m3MemRuntime (_mem)->stackLimit;             \
+           if (M3_UNLIKELY (_m3Limit &&                                        \
+                            (u8 *) m3_NativeStackPtr () < _m3Limit + 8192))    \
+               newTrap (m3Err_trapNativeStackOverflow);                        \
        } while (0)
 #else
 #  define d_m3CheckNativeStack()           do {} while (0)
+#  define d_m3CheckNativeStackToCompile()  do {} while (0)
+#endif
+
+// vein-runner: without guaranteed tail calls every op keeps a C frame until its function returns
+// or its loop comes round, so calls and loops alone are too few places to check. Branches are
+// checked too there; code with neither for long stretches can still run past the margin.
+#if d_m3MaxNativeStack > 0 && !M3_GUARANTEED_TAIL_CALL
+#  define d_m3CheckNativeStackNoTail()     d_m3CheckNativeStack()
+#else
+#  define d_m3CheckNativeStackNoTail()     do {} while (0)
 #endif
 
 
@@ -1734,6 +1753,8 @@ d_m3Op(TableFill)
 // do both.
 d_m3Op(Compile)
 {
+    d_m3CheckNativeStackToCompile();
+
     rewrite_op(op_Call);
 
     IM3Function function = immediate(IM3Function);
@@ -1758,6 +1779,8 @@ d_m3Op(Compile)
 // same as op_Compile, for a call site that was emitted as a tail call
 d_m3Op(CompileReturnCall)
 {
+    d_m3CheckNativeStackToCompile();
+
     rewrite_op(op_ReturnCall);
 
     IM3Function function = immediate(IM3Function);
@@ -3101,12 +3124,15 @@ d_m3Op(Switch)
 
 d_m3Op(Branch)
 {
+    d_m3CheckNativeStackNoTail();
     jumpOp(*_pc);
 }
 
 
 d_m3Op(If_r)
 {
+    d_m3CheckNativeStackNoTail();
+
     i32  condition = (i32)_r0;
 
     pc_t elsePC = immediate(pc_t);
@@ -3121,6 +3147,8 @@ d_m3Op(If_r)
 
 d_m3Op(If_s)
 {
+    d_m3CheckNativeStackNoTail();
+
     i32  condition = slot(i32);
 
     pc_t elsePC = immediate(pc_t);
@@ -3135,6 +3163,8 @@ d_m3Op(If_s)
 
 d_m3Op(BranchTable)
 {
+    d_m3CheckNativeStackNoTail();
+
     u32   branchIndex = slot(u32);           // branch index is always in a slot
     u32   numTargets = immediate(u32);
 
@@ -3375,6 +3405,8 @@ d_m3Op(Return)
 
 d_m3Op(BranchIf_r)
 {
+    d_m3CheckNativeStackNoTail();
+
     i32  condition = (i32)_r0;
     pc_t branch = immediate(pc_t);
 
@@ -3388,6 +3420,8 @@ d_m3Op(BranchIf_r)
 
 d_m3Op(BranchIf_s)
 {
+    d_m3CheckNativeStackNoTail();
+
     i32  condition = slot(i32);
     pc_t branch = immediate(pc_t);
 

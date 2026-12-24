@@ -23,4 +23,6 @@ void sim_enable_ds18b20(int pin, int centi);
 // Sends every TCP connection to host:port instead of where the program asked; or no network.
 void sim_connect_to(const char* host_port);
 void sim_offline(void);
+// The board reports that it woke from deep sleep.
+void sim_woke(void);
 #endif

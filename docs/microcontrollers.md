@@ -178,6 +178,23 @@ three sensors and an online/offline state, with nothing to configure in HA. A pr
 these against `vein.BoardSim`, which records what was sent and replays what you queue with
 `net_reply`; on your computer the same code runs with `vein.HostNet`.
 
+## Deep sleep
+
+For a sensor on a battery: `vein.board_deep_sleep(std.time.seconds(600))?` powers an ESP32 down to
+microamps; when the time is up it starts afresh and runs the saved program again from the
+beginning, so nothing in memory survives. `vein.board_woke_from_sleep()` tells a wake-up from a
+power-on, and after waking the runner skips its 1.5 s wait for an upload (uploads still arrive
+while the program runs). A Pico has no deep sleep in vein-runner yet: it waits and restarts, so
+programs behave the same but save no power.
+
+```blood
+let r = vein.Bme280.open(vein.BME280_ADDR)?.read()?
+let m = vein.Mqtt.connect("192.168.1.10", 1883, "garden", 60)?
+m.publish("garden/air", r.text(), false)?
+m.disconnect()?
+vein.board_deep_sleep(std.time.seconds(600))?
+```
+
 ## Devices with microsecond timing
 
 wasm3 is too slow to bit-bang these, so the runner does the timed part and the program gets the
@@ -224,10 +241,14 @@ loop task's:
 | --- | --- |
 | ESP32, ESP32-S3 with PSRAM | Internal RAM less 48 KB, up to 192 KB: wasm3's heap goes to PSRAM |
 | ESP32, ESP32-S3 without | What internal RAM allows after about 192 KB for the program: 40 to 96 KB |
-| ESP32-C3, C6, Pico 2, Pico | 40 KB |
+| ESP32-C3, C6, Pico 2 | 64 KB |
+| Pico (RP2040) | 40 KB |
 
-wasm3 is told where that stack ends, so a program that needs more stops with `out of C stack`
-instead of overwriting memory. After each program the runner logs how much it used:
+wasm3 is told where that stack ends and checks it at calls, loops, branches and before compiling a
+function, so a program that needs more stops with `out of C stack`, leaving a margin of up to
+16 KB. Code with none of those for long stretches could still run past the margin; below the
+stack, an ESP32's stack canary or a Pico 2's MSPLIM then stops the board, while an RP2040 has no
+such guard. After each program the runner logs how much it used:
 `C stack: 31 KB used of 96 KB`. If a program crashes the board all the same, the runner does not
 start it again by itself after the restart (an ESP32 would otherwise crash and restart for ever):
 reset, or upload a program, to run one.

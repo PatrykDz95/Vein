@@ -11,5 +11,8 @@ Changes, each marked "vein-runner":
 - m3_host_none.h: m3_HostStackBase returns m3_hostStackBase, which the runner sets to the low
   end of the stack it runs the program on.
 - m3_core.c: on ESP32 (ESP_PLATFORM) the allocator prefers PSRAM where the board has it.
+- wasm3.h, m3_exec.h: a C-stack overflow traps as "native stack overflow", told apart from the
+  operand stack's "stack overflow"; without guaranteed tail calls branches check the C stack
+  too, and op_Compile checks for 8 KB more before compiling, which recurses per nested block.
 - m3_config_platforms.h: no thread-local storage on microcontrollers: arduino-pico cannot link
   it, and the stack base must not be cached between programs.

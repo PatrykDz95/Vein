@@ -26,3 +26,6 @@ uint32_t vein_free_memory();
 uint32_t vein_largest_block();
 void vein_memory_reset();
 uint32_t vein_memory_lowest();
+
+// Closes every TCP connection a program left open, so the next program has the whole pool.
+void vein_net_reset();

@@ -62,6 +62,17 @@ expect "$out/notail-mcunet.txt" "log: mqtt: connected"
 echo "C stack without tail calls, mcunet: $(sed -n 's/^C stack used: \([0-9]*\) bytes$/\1/p' "$out/notail-mcunet.txt") bytes"
 stack=$(sed -n 's/^C stack used: \([0-9]*\) bytes$/\1/p' "$out/notail-mcublink.txt")
 [ "$stack" -lt 36864 ] || fail "the built-in blink needs $stack bytes of C stack without tail calls; the runner gives at least 40 KiB"
+# Programs built to push the C stack end with a result, never a crash: long code with no call,
+# loop or branch, and a deep recursion that then compiles a deeply nested function.
+python3 "$here/stress_wasm.py" straight 5000 "$out/straight.wasm"
+python3 "$here/stress_wasm.py" recurse 250 40 "$out/recurse.wasm"
+for p in straight recurse; do
+    "$out/vein-sim-notail" --c-stack 49152 --stop-after 3000 "$out/$p.wasm" > "$out/stress-$p.txt" 2>&1 || true
+    expect "$out/stress-$p.txt" "result: out of C stack"
+    "$out/vein-sim" --c-stack 40960 --stop-after 3000 "$out/$p.wasm" > "$out/stress-tail-$p.txt" 2>&1 || true
+    grep -q "^result: " "$out/stress-tail-$p.txt" || { cat "$out/stress-tail-$p.txt" >&2; fail "$p crashed the sim"; }
+done
+
 # On a stack too small for it, as the runner gives a plain ESP32, a program traps cleanly.
 "$out/vein-sim-notail" --bme280 --ssd1306 --c-stack 49152 --stop-after 3000 "$out/mcuweather.wasm" > "$out/small-stack.txt" 2>&1 || true
 expect "$out/small-stack.txt" "result: out of C stack: the program needs more than it got"

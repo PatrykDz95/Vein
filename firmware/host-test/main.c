@@ -7,7 +7,8 @@
 //                                  on the port, and takes the next upload while it runs
 //            [--uploads N]         with --pty: exit once the Nth program has run
 //   vein-sim --tcp PORT [options]  the same over the network, as vein-runner on Wi-Fi
-//   devices: --pulse PIN=US, --dht, --ds18b20 PIN[=CENTI], --connect-to HOST:PORT, --offline
+//   devices: --pulse PIN=US, --dht, --ds18b20 PIN[=CENTI], --connect-to HOST:PORT, --offline,
+//            --woke (the board says it woke from deep sleep)
 #define _XOPEN_SOURCE 700
 #include <errno.h>
 #include <fcntl.h>
@@ -211,6 +212,8 @@ int main(int argc, char** argv) {
             sim_connect_to(argv[++i]);
         } else if (!strcmp(argv[i], "--offline")) {
             sim_offline();
+        } else if (!strcmp(argv[i], "--woke")) {
+            sim_woke();
         } else {
             path = argv[i];
         }
