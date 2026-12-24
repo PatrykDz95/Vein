@@ -3,8 +3,10 @@
 
     fake_broker.py PORT [COUNT]
 
-Prints "PORT n" once listening, then "CONNECT client-id", "PUBLISH topic payload" for each
-message, and exits after COUNT publishes (default 3) or when the client goes.
+Prints "PORT n" once listening, then "CONNECT client-id" (with "will TOPIC PAYLOAD" and
+"(retained)" when the client sets a last will), "PUBLISH topic payload" for each message
+("PUBLISH (retained) ..." for retained ones), and exits after COUNT publishes (default 3) or
+when the client goes.
 """
 import socket
 import sys
@@ -55,15 +57,24 @@ def main():
             kind = head >> 4
             if kind == 1:  # CONNECT
                 _, at = field(body, 0)
+                flags = body[at + 1]
                 at += 4  # level, flags, keep-alive
-                client, _ = field(body, at)
-                print("CONNECT", client.decode(), flush=True)
+                client, at = field(body, at)
+                line = ["CONNECT", client.decode()]
+                if flags & 0x04:
+                    will_topic, at = field(body, at)
+                    will_payload, at = field(body, at)
+                    line += ["will", will_topic.decode(), will_payload.decode()]
+                    if flags & 0x20:
+                        line.append("(retained)")
+                print(*line, flush=True)
                 conn.sendall(bytes([0x20, 2, 0, 0]))
             elif kind == 3:  # PUBLISH
                 topic, at = field(body, 0)
                 if (head >> 1) & 3:
                     at += 2
-                print("PUBLISH", topic.decode(), body[at:].decode(), flush=True)
+                kind_word = "PUBLISH (retained)" if head & 1 else "PUBLISH"
+                print(kind_word, topic.decode(), body[at:].decode(), flush=True)
                 published += 1
             elif kind == 12:  # PINGREQ
                 conn.sendall(bytes([0xD0, 0]))

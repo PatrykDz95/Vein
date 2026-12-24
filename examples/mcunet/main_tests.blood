@@ -15,6 +15,39 @@ test "readings go to the broker as JSON" {
     }
 }
 
+test "Home Assistant finds the sensors, and the board's availability" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        vein.BoardBench.attach_i2c(0x76, 256)
+        vein.BoardBench.poke_i2c(0x76, 0xD0, 0x60)
+        let replies: [u8; 6] = [0x20u8, 2u8, 0u8, 0u8, 0xD0u8, 0u8]
+        vein.BoardBench.net_reply(replies, false)
+        assert publish(1, std.time.seconds(10))? == 1
+        let sent = vein.BoardBench.net_sent()
+        // The CONNECT asks for a retained last will, "offline" on the status topic.
+        assert sent[0] == 0x10 && sent[9] == 0x26 && has(sent.view_of(), "offline")
+        let online = vein.mqtt_publish_packet(STATUS, "online", true)
+        assert has(sent.view_of(), online.view_of())
+        assert has(sent.view_of(), "homeassistant/sensor/vein_weather/temperature/config")
+        assert has(sent.view_of(), "homeassistant/sensor/vein_weather/pressure/config")
+        assert has(sent.view_of(), "homeassistant/sensor/vein_weather/humidity/config")
+        assert has(sent.view_of(), "\"value_template\":\"{{ value_json.pressure }}\"")
+        assert has(sent.view_of(), "\"unit_of_measurement\":\"hPa\"")
+    }
+}
+
+test "a BMP280 has no humidity to announce" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        vein.BoardBench.attach_i2c(0x76, 256)
+        vein.BoardBench.poke_i2c(0x76, 0xD0, 0x58)
+        let replies: [u8; 6] = [0x20u8, 2u8, 0u8, 0u8, 0xD0u8, 0u8]
+        vein.BoardBench.net_reply(replies, false)
+        assert publish(1, std.time.seconds(10))? == 1
+        let sent = vein.BoardBench.net_sent()
+        assert has(sent.view_of(), "homeassistant/sensor/vein_weather/temperature/config")
+        assert !has(sent.view_of(), "homeassistant/sensor/vein_weather/humidity/config")
+    }
+}
+
 test "JSON with and without humidity" {
     let r = vein.Bme280Reading { centi_celsius: 2241, pascals: 100312, milli_percent: .Some(41200) }
     assert json(r) == "{\"temperature\":22.41,\"pressure\":1003.12,\"humidity\":41.2}"

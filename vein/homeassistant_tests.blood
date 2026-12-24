@@ -1,0 +1,88 @@
+namespace vein
+
+priv fn ha_dev() -> HaDevice {
+    HaDevice { id: "vein_weather", name: "Vein weather", model: "BME280", sw_version: "0.1.0" }
+}
+
+priv fn ha_temp() -> HaSensor {
+    HaSensor {
+        object_id: "temperature",
+        name: "Temperature",
+        device_class: "temperature",
+        unit: "°C",
+        state_topic: "vein/weather",
+        value_template: "{{ value_json.temperature }}",
+        state_class: "measurement",
+    }
+}
+
+priv fn find_bytes(hay: [u8], needle: [u8]) -> Option<u64> {
+    if needle.len > hay.len { return .None }
+    for i in 0..(hay.len - needle.len + 1) {
+        let same: bool = true
+        for j in 0..needle.len {
+            if hay[i + j] != needle[j] {
+                same = false
+                break
+            }
+        }
+        if same { return .Some(i) }
+    }
+    .None
+}
+
+test "discovery config topic: prefix, sensor, device id, object id" {
+    assert ha_config_topic("homeassistant", ha_dev(), ha_temp()) == "homeassistant/sensor/vein_weather/temperature/config"
+}
+
+test "discovery payload for a temperature sensor" {
+    let want: str = "{\"name\":\"Temperature\",\"unique_id\":\"vein_weather_temperature\",\"state_topic\":\"vein/weather\",\"value_template\":\"{{ value_json.temperature }}\",\"device_class\":\"temperature\",\"unit_of_measurement\":\"°C\",\"state_class\":\"measurement\",\"availability_topic\":\"vein/weather/status\",\"device\":{\"identifiers\":[\"vein_weather\"],\"name\":\"Vein weather\",\"model\":\"BME280\",\"sw_version\":\"0.1.0\",\"manufacturer\":\"Vein\"}}"
+    assert ha_sensor_config(ha_temp(), ha_dev(), "vein/weather/status") == want
+}
+
+test "empty fields leave their keys out" {
+    let s = HaSensor { object_id: "count", name: "Count", device_class: "", unit: "", state_topic: "vein/count", value_template: "", state_class: "" }
+    let d = HaDevice { id: "b", name: "", model: "", sw_version: "" }
+    assert ha_sensor_config(s, d, "") == "{\"name\":\"Count\",\"unique_id\":\"b_count\",\"state_topic\":\"vein/count\",\"device\":{\"identifiers\":[\"b\"],\"manufacturer\":\"Vein\"}}"
+}
+
+test "JSON strings escape quotes, backslashes and control characters" {
+    assert json_quote("a\"b\\c\nd") == "\"a\\\"b\\\\c\\nd\""
+    let ctl: [u8; 2] = [0x41u8, 0x01u8]
+    assert json_quote(std.bytes.to_str(ctl) ?? "") == "\"A\\u0001\""
+    assert json_quote("°C") == "\"°C\""
+}
+
+test "CONNECT with a last will, as MQTT 3.1.1 lays it out" {
+    let p = mqtt_connect_will_packet("v", 60, MqttWill { topic: "s", payload: "off", retain: true })
+    let want: [u8; 23] = [0x10u8, 21u8, 0u8, 4u8, 0x4Du8, 0x51u8, 0x54u8, 0x54u8, 4u8, 0x26u8, 0u8, 60u8, 0u8, 1u8, 0x76u8, 0u8, 1u8, 0x73u8, 0u8, 3u8, 0x6Fu8, 0x66u8, 0x66u8]
+    assert p.len() == 23
+    for i in 0..23u64 { assert p[i] == want[i] }
+    let q = mqtt_connect_will_packet("v", 60, MqttWill { topic: "s", payload: "off", retain: false })
+    assert q[9] == 0x06
+}
+
+test "announcing: will on connect, online retained, config retained on its topic" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        let connack: [u8; 4] = [0x20u8, 2u8, 0u8, 0u8]
+        vein.BoardBench.net_reply(connack, false)
+        let m = Mqtt.connect_available("broker", 1883, "t", 60, "vein/weather/status")?
+        m.announce("homeassistant", ha_dev(), ha_temp(), "vein/weather/status")?
+        let sent = vein.BoardBench.net_sent()
+        assert sent[0] == 0x10 && sent[9] == 0x26
+        let online = mqtt_publish_packet("vein/weather/status", "online", true)
+        assert find_bytes(sent.view_of(), online.view_of()).is_some()
+        let at = find_bytes(sent.view_of(), "homeassistant/sensor/vein_weather/temperature/config") ?? 0
+        assert at > 5 && sent[at - 5] == 0x31
+        assert find_bytes(sent.view_of(), "\"unit_of_measurement\":\"°C\"").is_some()
+    }
+}
+
+test "a refused connection is closed and fails with the broker's code" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        let refused: [u8; 4] = [0x20u8, 2u8, 0u8, 5u8]
+        vein.BoardBench.net_reply(refused, false)
+        let r = try Mqtt.connect_available("broker", 1883, "t", 60, "s")
+        assert r is .Err(.Protocol { byte: 5 })
+    }
+}
