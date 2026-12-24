@@ -1,0 +1,177 @@
+namespace vein
+
+// Filters for sensor readings, as ESPHome has them: smooth noise, drop spikes, report only
+// changes or only now and then, calibrate against a trusted reference. Integers throughout, so
+// they cost the same on a microcontroller as anywhere: give readings in the unit you keep them
+// in (millimetres, hundredths of a degree, raw ADC counts).
+//
+//   let avg = vein.MovingAverage.new(5)
+//   let mm = avg.push(vein.hcsr04_mm(4, 5)? ?? 0)
+
+/// a / b rounded to the nearest integer, halves away from zero.
+priv fn div_round(a: i64, b: i64) -> i64 {
+    if b == 0 { return 0 }
+    let half: i64 = (if b < 0 { -b } else { b }) / 2
+    if (a < 0) != (b < 0) { (a - half) / b } else { (a + half) / b }
+}
+
+priv fn abs_i64(x: i64) -> i64 {
+    if x < 0 { -x } else { x }
+}
+
+/// Puts `value` into a ring of at most `window` values; `next` is where the oldest one is.
+priv fn ring_push(mut values: Vec<i64>, mut next: u64, window: u64, value: i64) -> i64 {
+    let dropped: i64 = 0
+    if values.len() < window {
+        values.push(value)
+    } else {
+        dropped = values[next]
+        values[next] = value
+    }
+    next = (next + 1) % window
+    dropped
+}
+
+/// The average of the last `window` values (of all of them until there are that many).
+pub struct MovingAverage {
+    window: u64,
+    values: Vec<i64>,
+    next: u64,
+    sum: i64,
+}
+
+pub fn MovingAverage.new(window: u64) -> MovingAverage {
+    MovingAverage { window: std.num.max(window, 1u64), values: [], next: 0, sum: 0 }
+}
+
+/// Adds a reading and returns the average, rounded.
+pub fn MovingAverage.push(mut f: MovingAverage, value: i64) -> i64 {
+    let full: bool = f.values.len() == f.window
+    let dropped: i64 = ring_push(mut f.values, mut f.next, f.window, value)
+    if full { f.sum -= dropped }
+    f.sum += value
+    div_round(f.sum, f.values.len().to_i64())
+}
+
+/// The median of the last `window` values: one spike among them does not move it. An odd window
+/// gives one of the readings; an even one the rounded mean of the middle two.
+pub struct Median {
+    window: u64,
+    values: Vec<i64>,
+    next: u64,
+}
+
+pub fn Median.new(window: u64) -> Median {
+    Median { window: std.num.max(window, 1u64), values: [], next: 0 }
+}
+
+/// Adds a reading and returns the median of the window.
+pub fn Median.push(mut f: Median, value: i64) -> i64 {
+    let _ = ring_push(mut f.values, mut f.next, f.window, value)
+    let sorted: Vec<i64> = f.values.clone()
+    sorted.sort()
+    let n: u64 = sorted.len()
+    if n % 2 == 1 { sorted[n / 2] } else { div_round(sorted[n / 2 - 1] + sorted[n / 2], 2) }
+}
+
+/// An exponential moving average: each reading moves the output `alpha` per mille of the way
+/// towards it (1000: no smoothing; 100: a tenth of the way). The first reading starts it.
+@derive(Copy)
+pub struct Ema {
+    alpha: i64,
+    milli: i64,
+    started: bool,
+}
+
+pub fn Ema.new(alpha_per_mille: u32) -> Ema {
+    Ema { alpha: std.num.clamp(alpha_per_mille.to_i64(), 1i64, 1000i64), milli: 0, started: false }
+}
+
+/// Adds a reading and returns the smoothed value, rounded.
+pub fn Ema.push(mut f: Ema, value: i64) -> i64 {
+    if !f.started {
+        f.milli = value * 1000
+        f.started = true
+    } else {
+        f.milli += div_round((value * 1000 - f.milli) * f.alpha, 1000)
+    }
+    div_round(f.milli, 1000)
+}
+
+/// Passes a reading only when it differs by at least `threshold` from the last one it passed;
+/// the first always passes. Keeps a log or an MQTT topic quiet while nothing changes.
+@derive(Copy)
+pub struct Delta {
+    threshold: i64,
+    last: Option<i64>,
+}
+
+pub fn Delta.new(threshold: i64) -> Delta {
+    Delta { threshold: abs_i64(threshold), last: .None }
+}
+
+pub fn Delta.push(mut f: Delta, value: i64) -> Option<i64> {
+    if f.last is .Some(l) {
+        if abs_i64(value - l) < f.threshold { return .None }
+    }
+    f.last = .Some(value)
+    .Some(value)
+}
+
+/// Passes at most one reading per `every`; the first always passes.
+@derive(Copy)
+pub struct Throttle {
+    every: std.time.Duration,
+    last_ns: Option<u64>,
+}
+
+pub fn Throttle.new(every: std.time.Duration) -> Throttle {
+    Throttle { every, last_ns: .None }
+}
+
+pub fn Throttle.push(mut f: Throttle, value: i64) -> Option<i64> needs { std.sys.Clock } {
+    let now: u64 = std.sys.Clock.now()
+    if f.last_ns is .Some(t) {
+        let gap: i64 = if f.every.ns > 0 { f.every.ns } else { 0 }
+        if now < t || now - t < gap.to_u64() { return .None }
+    }
+    f.last_ns = .Some(now)
+    .Some(value)
+}
+
+/// A calibration point: what the sensor read, and the true value a reference gave.
+@derive(Copy, Show, std.Eq)
+pub struct CalPoint {
+    raw: i64,
+    value: i64,
+}
+
+/// Maps a raw reading through calibration points, straight between neighbouring points and
+/// carried on past the first and last. One point shifts by its offset; none leaves the reading
+/// as it is. The points can come in any order.
+pub fn calibrate_linear(points: [CalPoint], raw: i64) -> i64 {
+    let sorted: Vec<CalPoint> = []
+    for p in points {
+        let at: u64 = sorted.len()
+        for i in 0..sorted.len() {
+            if p.raw < sorted[i].raw {
+                at = i
+                break
+            }
+        }
+        let rest: Vec<CalPoint> = sorted.slice(at, sorted.len())
+        sorted = sorted.slice(0u64, at)
+        sorted.push(p)
+        for q in rest.view_of() { sorted.push(q) }
+    }
+    let n: u64 = sorted.len()
+    if n == 0 { return raw }
+    if n == 1 { return raw + sorted[0].value - sorted[0].raw }
+    // The segment raw falls in: the first or the last for readings outside the points.
+    let i: u64 = 0
+    while i + 2 < n && raw >= sorted[i + 1].raw { i += 1 }
+    let a: CalPoint = sorted[i]
+    let b: CalPoint = sorted[i + 1]
+    if b.raw == a.raw { return a.value + raw - a.raw }
+    a.value + div_round((raw - a.raw) * (b.value - a.value), b.raw - a.raw)
+}

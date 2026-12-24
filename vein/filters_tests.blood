@@ -1,0 +1,113 @@
+namespace vein
+
+test "moving average over the last values, all of them until the window fills" {
+    let f = MovingAverage.new(3)
+    assert f.push(10) == 10
+    assert f.push(20) == 15
+    assert f.push(30) == 20
+    assert f.push(40) == 30
+    assert f.push(-50) == 7
+}
+
+test "moving average rounds to the nearest, halves away from zero" {
+    let f = MovingAverage.new(2)
+    assert f.push(1) == 1
+    assert f.push(2) == 2
+    let g = MovingAverage.new(2)
+    assert g.push(-1) == -1
+    assert g.push(-2) == -2
+}
+
+test "a median drops a single spike" {
+    let f = Median.new(5)
+    let readings: [i64; 7] = [500i64, 502i64, 498i64, 4000i64, 501i64, 499i64, 503i64]
+    let out: Vec<i64> = []
+    for r in readings { out.push(f.push(r)) }
+    assert out[0] == 500
+    assert out[1] == 501
+    assert out[2] == 500
+    assert out[3] == 501
+    assert out[4] == 501
+    assert out[5] == 501
+    assert out[6] == 501
+}
+
+test "HC-SR04-style noise: the median holds, the average is pulled" {
+    // A sensor that misses its echo now and then reads 0, or far away.
+    let m = Median.new(3)
+    let a = MovingAverage.new(3)
+    let readings: [i64; 6] = [800i64, 805i64, 0i64, 798i64, 4000i64, 802i64]
+    let med: i64 = 0
+    let avg: i64 = 0
+    for r in readings {
+        med = m.push(r)
+        avg = a.push(r)
+    }
+    assert med == 802
+    assert avg == 1867
+}
+
+test "an even median window gives the rounded mean of the middle two" {
+    let f = Median.new(4)
+    assert f.push(1) == 1
+    assert f.push(4) == 3
+    assert f.push(2) == 2
+    assert f.push(10) == 3
+}
+
+test "the exponential average starts at the first reading and moves alpha of the way" {
+    let f = Ema.new(500)
+    assert f.push(100) == 100
+    assert f.push(200) == 150
+    assert f.push(200) == 175
+    let none = Ema.new(1000)
+    assert none.push(5) == 5
+    assert none.push(9) == 9
+}
+
+test "the exponential average gets there in the end, in integers" {
+    let f = Ema.new(100)
+    let v: i64 = f.push(0)
+    for _ in 0..200u64 { v = f.push(1000) }
+    assert v == 1000
+}
+
+test "delta passes the first reading and then only changes of at least the threshold" {
+    let f = Delta.new(5)
+    assert f.push(100) == .Some(100)
+    assert f.push(104).is_none()
+    assert f.push(96).is_none()
+    assert f.push(105) == .Some(105)
+    assert f.push(100) == .Some(100)
+}
+
+test "throttle passes at most one reading per interval" {
+    provide { BoardSim, BoardClock } {
+        let f = Throttle.new(std.time.seconds(1))
+        assert f.push(1) == .Some(1)
+        BoardHal.sleep_us(400_000)
+        assert f.push(2).is_none()
+        BoardHal.sleep_us(600_000)
+        assert f.push(3) == .Some(3)
+        BoardHal.sleep_us(999_000)
+        assert f.push(4).is_none()
+    }
+}
+
+test "linear calibration between points and beyond them, in any order" {
+    let pts: [CalPoint; 3] = [CalPoint { raw: 100, value: 102 }, CalPoint { raw: 0, value: 0 }, CalPoint { raw: 40, value: 45 }]
+    assert calibrate_linear(pts, 0) == 0
+    assert calibrate_linear(pts, 20) == 23
+    assert calibrate_linear(pts, 40) == 45
+    assert calibrate_linear(pts, 70) == 74
+    assert calibrate_linear(pts, 100) == 102
+    assert calibrate_linear(pts, 120) == 121
+    assert calibrate_linear(pts, -20) == -23
+}
+
+test "calibration with one point shifts, with none leaves the reading" {
+    let one: [CalPoint; 1] = [CalPoint { raw: 10, value: 13 }]
+    assert calibrate_linear(one, 50) == 53
+    let none: [CalPoint; 0] = []
+    assert calibrate_linear(none, 50) == 50
+}

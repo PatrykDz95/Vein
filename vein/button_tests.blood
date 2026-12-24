@@ -1,0 +1,109 @@
+namespace vein
+
+// A button from GPIO 4 to ground with a pull-up: high when idle, low while pressed. Times in
+// microseconds on the simulated board's clock.
+
+test "a press and release is a click, once the double-click time has passed" {
+    provide { BoardSim, BoardClock, Board } {
+        BoardBench.schedule(4, true, 0)
+        BoardBench.schedule(4, false, 100_000)
+        BoardBench.schedule(4, true, 250_000)
+        let b = Button.new(4)
+        assert b.next(std.time.seconds(2))? == .Some(ButtonEvent.Click)
+        let t: u64 = BoardBench.now_us()
+        assert t >= 650_000 && t < 700_000
+        assert b.next(std.time.seconds(1))?.is_none()
+    }
+}
+
+test "two quick clicks are a double click and no single click" {
+    provide { BoardSim, BoardClock, Board } {
+        BoardBench.schedule(4, true, 0)
+        BoardBench.schedule(4, false, 100_000)
+        BoardBench.schedule(4, true, 200_000)
+        BoardBench.schedule(4, false, 300_000)
+        BoardBench.schedule(4, true, 400_000)
+        let b = Button.new(4)
+        assert b.next(std.time.seconds(2))? == .Some(ButtonEvent.DoubleClick)
+        assert BoardBench.now_us() < 450_000
+        assert b.next(std.time.seconds(1))?.is_none()
+    }
+}
+
+test "a press held 800 ms is a long press, then a long release" {
+    provide { BoardSim, BoardClock, Board } {
+        BoardBench.schedule(4, true, 0)
+        BoardBench.schedule(4, false, 100_000)
+        BoardBench.schedule(4, true, 1_500_000)
+        let b = Button.new(4)
+        assert b.next(std.time.seconds(5))? == .Some(ButtonEvent.LongPress)
+        let t: u64 = BoardBench.now_us()
+        assert t >= 900_000 && t < 950_000
+        assert b.next(std.time.seconds(5))? == .Some(ButtonEvent.LongRelease)
+        assert b.next(std.time.seconds(1))?.is_none()
+    }
+}
+
+test "contact bounce and short glitches are ignored" {
+    provide { BoardSim, BoardClock, Board } {
+        BoardBench.schedule(4, true, 0)
+        // A 10 ms glitch, shorter than the 20 ms debounce: nothing.
+        BoardBench.schedule(4, false, 100_000)
+        BoardBench.schedule(4, true, 110_000)
+        // A press that bounces on the way down and on the way up: one click.
+        let bounces: [u64; 5] = [500_000u64, 503_000u64, 506_000u64, 509_000u64, 512_000u64]
+        let low: bool = false
+        for at in bounces {
+            BoardBench.schedule(4, low, at)
+            low = !low
+        }
+        BoardBench.schedule(4, true, 700_000)
+        BoardBench.schedule(4, false, 703_000)
+        BoardBench.schedule(4, true, 706_000)
+        let b = Button.new(4)
+        assert b.next(std.time.seconds(3))? == .Some(ButtonEvent.Click)
+        assert BoardBench.now_us() >= 1_100_000
+        assert b.next(std.time.seconds(1))?.is_none()
+    }
+}
+
+test "a click and then a long press give both, in order" {
+    provide { BoardSim, BoardClock, Board } {
+        BoardBench.schedule(4, true, 0)
+        BoardBench.schedule(4, false, 100_000)
+        BoardBench.schedule(4, true, 200_000)
+        BoardBench.schedule(4, false, 300_000)
+        BoardBench.schedule(4, true, 1_500_000)
+        let b = Button.new(4)
+        assert b.next(std.time.seconds(3))? == .Some(ButtonEvent.Click)
+        assert b.next(std.time.seconds(3))? == .Some(ButtonEvent.LongPress)
+        assert b.next(std.time.seconds(3))? == .Some(ButtonEvent.LongRelease)
+    }
+}
+
+test "an active-high button, and one held when the program starts" {
+    provide { BoardSim, BoardClock, Board } {
+        BoardBench.schedule(5, false, 0)
+        BoardBench.schedule(5, true, 100_000)
+        BoardBench.schedule(5, false, 200_000)
+        let b = Button.active_high(5)
+        assert b.next(std.time.seconds(2))? == .Some(ButtonEvent.Click)
+        // Held from the start: no event, not even when let go.
+        BoardBench.schedule(4, false, 0)
+        BoardBench.schedule(4, true, BoardBench.now_us() + 1_000_000)
+        let held = Button.new(4)
+        assert held.next(std.time.seconds(3))?.is_none()
+    }
+}
+
+test "the timings can be changed" {
+    provide { BoardSim, BoardClock, Board } {
+        BoardBench.schedule(4, true, 0)
+        BoardBench.schedule(4, false, 100_000)
+        BoardBench.schedule(4, true, 600_000)
+        let b = Button.new(4)
+        b.long_press = std.time.millis(300)
+        assert b.next(std.time.seconds(2))? == .Some(ButtonEvent.LongPress)
+        assert BoardBench.now_us() < 450_000
+    }
+}
