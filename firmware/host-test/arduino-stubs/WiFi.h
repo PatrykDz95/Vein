@@ -29,6 +29,7 @@ class WiFiServer {
 };
 class WiFiClass {
   public:
+    uint8_t* macAddress(uint8_t* mac);
     int status();
     bool mode(int m);
     int begin(const char* ssid, const char* pass);

@@ -15,8 +15,9 @@
 int vein_pending_kind();
 Stream* vein_pending_stream();
 void vein_pending_clear();
-// Starts taking uploads over the network, once Wi-Fi is up.
-void vein_net_started();
+// Starts taking uploads over the network once Wi-Fi is up, and announces the board over mDNS
+// as `name`.local with the service _vein._tcp.
+void vein_net_started(const char* name);
 
 // Memory: free heap now, the largest block one allocation can get (0 where unknown), and the
 // lowest free heap seen since vein_memory_reset, sampled as the program polls. A program that

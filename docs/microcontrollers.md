@@ -45,6 +45,16 @@ on the board and in tests.
 4. Upload, then open the Serial Monitor at 115200 baud. You should see
    `vein-runner 0.3.0 ready: ABI 2, ...` and the built-in program blinking the board's LED.
 
+**Without the Arduino IDE.** Each release has the runner built for every board, and so does
+each CI run (Actions, the run, Artifacts):
+
+- ESP32 boards: `vein-runner-esp32.bin` (or `-esp32c3`, `-esp32c6`, `-esp32s3-psram` for an S3
+  with octal PSRAM, such as N8R8 or N16R8) is the whole flash image. Write it at 0x0 with
+  `pip install esptool` and `esptool.py write_flash 0x0 vein-runner-esp32.bin`, or from the browser
+  with Espressif's [esptool-js](https://espressif.github.io/esptool-js/).
+- Picos: hold BOOTSEL while plugging the board in, then copy `vein-runner-pico.uf2` (or
+  `-picow`, `-pico2w`) onto the drive that appears.
+
 Programs need the runner they were built for: one that uses a function the runner lacks is
 refused when it loads, with the function's name. Reflash the runner after updating Vein.
 
@@ -136,7 +146,9 @@ upload: Wi-Fi settings saved on the board; it is connecting
 board: vein: wifi: connected, 192.168.1.57 (vein-a1b2c3.local), uploads on port 4242
 ```
 
-From then on, upload and watch without a cable. The `.local` name works on macOS and on Linux with
+From then on, upload and watch without a cable. `tools/mcu scan` lists the boards on your
+network (it needs `avahi-browse` from avahi-utils on Linux, or `dns-sd` on macOS), and
+`tools/mcu monitor PORT` only shows what a board prints. The `.local` name works on macOS and on Linux with
 Avahi (most desktops); otherwise use the address:
 
 ```sh

@@ -24,9 +24,6 @@ extern "C" {
 
 #if VEIN_HAS_WIFI
 #include <WiFi.h>
-#if defined(ESP32)
-#include <ESPmDNS.h>
-#endif
 #endif
 
 #if defined(ESP32)
@@ -129,18 +126,16 @@ static void wifi_connect(const char* ssid, const char* pass) {
         say("wifi: could not connect; programs run without a network");
         return;
     }
-    char line[96];
+    char line[112];
     String ip = WiFi.localIP().toString();
-#if defined(ESP32)
+    // vein-xxxxxx after the end of the board's MAC address, as `tools/mcu scan` shows it.
+    uint8_t mac[6] = {0, 0, 0, 0, 0, 0};
+    WiFi.macAddress(mac);
     char name[24];
-    snprintf(name, sizeof name, "vein-%06lx", (unsigned long)(ESP.getEfuseMac() & 0xFFFFFF));
-    MDNS.begin(name);
+    snprintf(name, sizeof name, "vein-%02x%02x%02x", mac[3], mac[4], mac[5]);
+    vein_net_started(name);
     snprintf(line, sizeof line, "%s (%s.local), uploads on port %d", ip.c_str(), name, VEIN_UPLOAD_PORT);
-#else
-    snprintf(line, sizeof line, "%s, uploads on port %d", ip.c_str(), VEIN_UPLOAD_PORT);
-#endif
     say("wifi: connected, ", line);
-    vein_net_started();
 #else
     (void)ssid;
     (void)pass;

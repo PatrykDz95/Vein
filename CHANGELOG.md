@@ -20,6 +20,11 @@
 - On ESP32, uploaded programs are kept in the flash partition after the app and run from there,
   mapped, taking no RAM; Wi-Fi settings move to NVS. RP2040 keeps LittleFS
 - After a crash, the runner does not start the program again by itself (no crash-restart loop)
+- `tools/mcu scan` lists boards on the network: they announce `_vein._tcp` over mDNS (ESP32 and
+  now Pico W), named `vein-xxxxxx` after their MAC address
+- `tools/mcu monitor PORT` (uploader `--monitor`): only show what a board prints
+- CI attaches the runner for each board to a published release (`vein-runner-<board>.bin` to write
+  at 0x0, `.uf2` for Picos); docs say how to flash them without the Arduino IDE
 
 ## 0.1.0 (2026-12-24)
 

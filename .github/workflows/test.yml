@@ -3,6 +3,8 @@ name: test
 on:
   push:
   pull_request:
+  release:
+    types: [published]
 
 env:
   BLOOD_TOOLCHAIN_AUTO: "1"
@@ -73,6 +75,8 @@ jobs:
             core: rp2040:rp2040
             index: https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json
     name: firmware (${{ matrix.board }})
+    permissions:
+      contents: write  # to attach the firmware files to a published release
     steps:
       - uses: actions/checkout@v5
       - uses: arduino/setup-arduino-cli@v2
@@ -87,10 +91,28 @@ jobs:
           arduino-cli core list
       - name: Compile vein-runner
         run: arduino-cli compile --fqbn "${{ matrix.fqbn }}" --output-dir build firmware/vein-runner
+      - name: Name the firmware file
+        # One file per board: a UF2 to drop on a Pico, or an ESP32's whole flash image (bootloader,
+        # partition table, app) to write at 0x0.
+        run: |
+          ls -la build
+          mkdir -p dist
+          if ls build/*.uf2 > /dev/null 2>&1; then
+            cp build/*.uf2 "dist/vein-runner-${{ matrix.board }}.uf2"
+          elif ls build/*.merged.bin > /dev/null 2>&1; then
+            cp build/*.merged.bin "dist/vein-runner-${{ matrix.board }}.bin"
+          else
+            echo "no UF2 or merged image in build/" >&2
+            exit 1
+          fi
+          ls -la dist
       - uses: actions/upload-artifact@v4
         with:
           name: vein-runner-${{ matrix.board }}
-          path: |
-            build/*.bin
-            build/*.uf2
+          path: dist/*
           if-no-files-found: error
+      - name: Attach to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" dist/* --clobber --repo "${{ github.repository }}"

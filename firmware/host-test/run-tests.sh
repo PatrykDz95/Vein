@@ -126,6 +126,19 @@ expect "$out/tcp-upload.txt" "bytes sent, the board runs the new program"
 expect "$out/tcp-upload.txt" "board: Hello from Blood!"
 expect "$out/tcp.txt" "received 65"
 
+# tools/mcu scan reads boards from avahi-browse; a stand-in prints what avahi would.
+mkdir -p "$out/fakebin"
+cat > "$out/fakebin/avahi-browse" << 'AVAHI'
+#!/bin/sh
+echo "+;eth0;IPv4;vein-a1b2c3;_vein._tcp;local"
+echo "=;eth0;IPv4;vein-a1b2c3;_vein._tcp;local;vein-a1b2c3.local;192.168.1.57;4242;\"abi=2\""
+echo "=;eth0;IPv6;vein-a1b2c3;_vein._tcp;local;vein-a1b2c3.local;fe80::1;4242;"
+AVAHI
+chmod +x "$out/fakebin/avahi-browse"
+PATH="$out/fakebin:$PATH" "$root/tools/mcu" scan 1 > "$out/scan.txt"
+expect "$out/scan.txt" "tcp:vein-a1b2c3.local	192.168.1.57 port 4242"
+[ "$(wc -l < "$out/scan.txt")" -eq 1 ] || fail "scan should list the board once, by its IPv4 address"
+
 # The firmware's C and C++ against the Arduino API as the ESP32 and Pico cores declare it.
 src="$root/firmware/vein-runner/src"
 stubs="$here/arduino-stubs"

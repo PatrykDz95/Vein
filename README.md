@@ -52,7 +52,7 @@ tools/mcu watch examples/mcuweather /dev/ttyUSB0    # and again on every save
 tools/mcu sim examples/mculamp -- --at 1500:17=1    # no board yet: a simulated one
 
 tools/mcu wifi /dev/ttyUSB0 MyWifi password         # once: the board joins your Wi-Fi
-tools/mcu run examples/mcunet tcp:vein-a1b2c3.local # from then on, no cable (name in its log)
+tools/mcu run examples/mcunet tcp:vein-a1b2c3.local # from then on, no cable (tools/mcu scan)
 ```
 
 On the simulated board in CI, with the BMP280 datasheet's example sensor values:

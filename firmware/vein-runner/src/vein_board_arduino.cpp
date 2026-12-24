@@ -26,6 +26,11 @@ static portMUX_TYPE vein_mux = portMUX_INITIALIZER_UNLOCKED;
 
 #if VEIN_HAS_WIFI
 #include <WiFi.h>
+#if defined(ESP32)
+#include <ESPmDNS.h>
+#else
+#include <LEAmDNS.h>
+#endif
 #endif
 
 #if defined(ESP32) && defined(SOC_GPIO_PIN_COUNT)
@@ -258,6 +263,9 @@ extern "C" int vb_poll(void) {
             pending_stream = &Serial;
         }
     }
+#if VEIN_HAS_WIFI && !defined(ESP32)
+    if (server_started) MDNS.update();  // LEAmDNS answers queries from here
+#endif
 #if VEIN_HAS_WIFI
     if (!pending_kind && server_started) {
         // The newest uploader wins: a connection that died without closing (Wi-Fi dropped,
@@ -288,10 +296,17 @@ void vein_pending_clear() {
     serial_magic.matched = 0;
 }
 
-void vein_net_started() {
+void vein_net_started(const char* name) {
 #if VEIN_HAS_WIFI
     upload_server.begin();
     server_started = true;
+    // `tools/mcu scan` finds boards by this: _vein._tcp, port 4242, the ABI in a TXT record.
+    if (MDNS.begin(name)) {
+        MDNS.addService("vein", "tcp", VEIN_UPLOAD_PORT);
+        MDNS.addServiceTxt("vein", "tcp", "abi", "2");
+    }
+#else
+    (void)name;
 #endif
 }
 
