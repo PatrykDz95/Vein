@@ -1,0 +1,125 @@
+namespace vein
+
+/// Pulse-width modulation: LED brightness, servo position, motor speed.
+pub service Pwm {
+    /// Starts or updates `channel` with a `period_ns` cycle that stays high for `duty_ns`.
+    fn start(channel: u32, period_ns: u64, duty_ns: u64) fails { Error };
+    /// Stops `channel`.
+    fn stop(channel: u32) fails { Error };
+}
+
+/// A hobby servo's pulse range: 50 Hz, with the pulse widths for 0 and 180 degrees.
+@derive(Copy, Show)
+pub struct Servo {
+    channel: u32,
+    min_us: u64 = 500,
+    max_us: u64 = 2500,
+}
+
+/// One servo frame lasts 20 ms (50 Hz).
+pub const SERVO_PERIOD_NS: u64 = 20_000_000
+
+/// The pulse width, in nanoseconds, that turns `servo` to `degrees` (clamped to 0..=180).
+pub fn servo_pulse_ns(servo: Servo, degrees: u32) -> u64 {
+    let d: u64 = std.num.min(degrees.to_u64(), 180)
+    (servo.min_us + (servo.max_us - servo.min_us) * d / 180) * 1000
+}
+
+/// Turns `servo` to `degrees` (0..=180).
+pub fn servo_angle(servo: Servo, degrees: u32) needs { Pwm } fails { Error } {
+    Pwm.start(servo.channel, SERVO_PERIOD_NS, servo_pulse_ns(servo, degrees))?
+}
+
+/// Sets an LED on `channel` to `percent` brightness (0..=100) at 1 kHz.
+pub fn brightness(channel: u32, percent: u32) needs { Pwm } fails { Error } {
+    let p: u64 = std.num.min(percent.to_u64(), 100)
+    Pwm.start(channel, 1_000_000, 10_000 * p)?
+}
+
+priv fn fs_err(_e: std.sys.IoError) -> Error {
+    .Io { code: 5 }
+}
+
+priv fn write_attr(dir: str, name: str, value: str) needs { std.sys.Fs } fails { Error } {
+    std.sys.write_text("$dir/$name", value) catch { e => fail fs_err(e) }
+}
+
+/// Exports `channel` on `chip` if needed, waiting up to 0.5 s for the kernel to create it.
+priv fn ensure_channel(chip: str, channel: u32) -> str needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    let dir: str = "$chip/pwm$channel"
+    if std.sys.Fs.exists(dir) ?? false { return dir }
+    write_attr(chip, "export", "$channel")?
+    for _ in 0..50u64 {
+        if std.sys.Fs.exists(dir) ?? false { return dir }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    fail .BadLine { line: channel }
+}
+
+/// Hardware PWM through Linux sysfs (`/sys/class/pwm/pwmchipN`). On a Raspberry Pi, enable
+/// it with `dtoverlay=pwm-2chan` and pass the chip folder, such as `/sys/class/pwm/pwmchip0`.
+pub layer PwmSysfs(chip: str): Pwm needs { std.sys.Fs, std.sys.Clock } {
+    fn start(channel: u32, period_ns: u64, duty_ns: u64) fails { Error } {
+        let dir: str = ensure_channel(chip, channel)?
+        write_attr(dir, "duty_cycle", "0")?
+        write_attr(dir, "period", "$period_ns")?
+        write_attr(dir, "duty_cycle", "${std.num.min(duty_ns, period_ns)}")?
+        write_attr(dir, "enable", "1")?
+    }
+    fn stop(channel: u32) fails { Error } {
+        let dir: str = "$chip/pwm$channel"
+        if !(std.sys.Fs.exists(dir) ?? false) { return }
+        write_attr(dir, "enable", "0")?
+    }
+}
+
+/// What a channel of `PwmSim` is doing.
+@derive(Copy, Show, std.Eq)
+pub struct PwmState {
+    period_ns: u64,
+    duty_ns: u64,
+    on: bool,
+}
+
+/// Test-only view of `PwmSim`.
+pub service PwmProbe {
+    fn state(channel: u32) -> Option<PwmState>;
+}
+
+priv struct PwmSimState {
+    channels: Vec<(u32, PwmState)>,
+}
+
+priv fn pwm_sim_put(mut s: PwmSimState, channel: u32, value: PwmState) {
+    for i in 0..s.channels.len() {
+        if s.channels[i].0 == channel {
+            s.channels[i] = (channel, value)
+            return
+        }
+    }
+    s.channels.push((channel, value))
+}
+
+priv fn pwm_sim_get(s: PwmSimState, channel: u32) -> Option<PwmState> {
+    for c in s.channels.view_of() {
+        if c.0 == channel { return .Some(c.1) }
+    }
+    .None
+}
+
+/// In-memory PWM for tests: remembers the last setting of every channel.
+pub layer PwmSim(): Pwm, PwmProbe {
+    let st: std.sync.Shared<std.sync.Mutex<PwmSimState>> = std.sync.Shared.new_mutex<PwmSimState>(PwmSimState { channels: [] });
+    fn start(channel: u32, period_ns: u64, duty_ns: u64) fails { Error } {
+        if duty_ns > period_ns { fail .BadLine { line: channel } }
+        std.sync.Shared.with_mutex<PwmSimState, ()>(st, |mut s: PwmSimState| { pwm_sim_put(mut s, channel, PwmState { period_ns, duty_ns, on: true }) })
+    }
+    fn stop(channel: u32) fails { Error } {
+        std.sync.Shared.with_mutex<PwmSimState, ()>(st, |mut s: PwmSimState| {
+            if pwm_sim_get(s, channel) is .Some(p) { pwm_sim_put(mut s, channel, PwmState { period_ns: p.period_ns, duty_ns: p.duty_ns, on: false }) }
+        })
+    }
+    fn state(channel: u32) -> Option<PwmState> {
+        std.sync.Shared.with_mutex<PwmSimState, Option<PwmState>>(st, |mut s: PwmSimState| -> Option<PwmState> { pwm_sim_get(s, channel) })
+    }
+}

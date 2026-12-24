@@ -1,0 +1,316 @@
+namespace vein
+
+// Linux GPIO character device, uAPI v2 (include/uapi/linux/gpio.h). Every struct here is flat,
+// so it crosses FFI as a plain pointer with no `std.Unsafe`. Request numbers and sizes were
+// checked against the kernel headers for x86-64 and arm64.
+
+/// `_IOR(0xB4, 0x01, struct gpiochip_info)`: 68-byte argument.
+pub const GPIO_GET_CHIPINFO_IOCTL: u64 = 0x8044B401
+/// `_IOWR(0xB4, 0x07, struct gpio_v2_line_request)`: 592-byte argument.
+pub const GPIO_V2_GET_LINE_IOCTL: u64 = 0xC250B407
+/// `_IOWR(0xB4, 0x0D, struct gpio_v2_line_config)`: 272-byte argument.
+pub const GPIO_V2_LINE_SET_CONFIG_IOCTL: u64 = 0xC110B40D
+/// `_IOWR(0xB4, 0x0E, struct gpio_v2_line_values)`.
+pub const GPIO_V2_LINE_GET_VALUES_IOCTL: u64 = 0xC010B40E
+/// `_IOWR(0xB4, 0x0F, struct gpio_v2_line_values)`.
+pub const GPIO_V2_LINE_SET_VALUES_IOCTL: u64 = 0xC010B40F
+
+pub const GPIO_V2_LINE_FLAG_INPUT: u64 = 4
+pub const GPIO_V2_LINE_FLAG_OUTPUT: u64 = 8
+pub const GPIO_V2_LINE_FLAG_EDGE_RISING: u64 = 16
+pub const GPIO_V2_LINE_FLAG_EDGE_FALLING: u64 = 32
+/// `GPIO_V2_LINE_ATTR_ID_OUTPUT_VALUES`.
+pub const GPIO_V2_LINE_ATTR_ID_OUTPUT_VALUES: u32 = 2
+/// `GPIO_V2_LINE_EVENT_RISING_EDGE`.
+pub const GPIO_V2_LINE_EVENT_RISING_EDGE: u32 = 1
+
+priv const POLLIN: i16 = 1
+priv const EBUSY: i32 = 16
+priv const MAX_CHIPS: u32 = 16
+
+/// Header GPIO controllers by board: Pi 5 (RP1), Pi 4, Pi 3 and earlier.
+pub const PI_CHIP_LABELS: [str; 3] = ["pinctrl-rp1", "pinctrl-bcm2711", "pinctrl-bcm2835"]
+
+@repr(C)
+pub struct ChipInfo {
+    name: [u8; 32],
+    label: [u8; 32],
+    lines: u32,
+}
+
+@repr(C)
+@derive(Copy)
+pub struct LineAttribute {
+    id: u32,
+    padding: u32,
+    value: u64,
+}
+
+@repr(C)
+@derive(Copy)
+pub struct LineConfigAttribute {
+    attr: LineAttribute,
+    mask: u64,
+}
+
+@repr(C)
+pub struct LineConfig {
+    flags: u64,
+    num_attrs: u32,
+    padding: [u32; 5],
+    attrs: [LineConfigAttribute; 10],
+}
+
+@repr(C)
+pub struct LineRequest {
+    offsets: [u32; 64],
+    consumer: [u8; 32],
+    config: LineConfig,
+    num_lines: u32,
+    event_buffer_size: u32,
+    padding: [u32; 5],
+    fd: i32,
+}
+
+@repr(C)
+@derive(Copy)
+pub struct LineValues {
+    bits: u64,
+    mask: u64,
+}
+
+@repr(C)
+@derive(Copy)
+pub struct LineEvent {
+    timestamp_ns: u64,
+    id: u32,
+    offset: u32,
+    seqno: u32,
+    line_seqno: u32,
+    padding: [u32; 6],
+}
+
+@repr(C)
+@derive(Copy)
+pub struct PollFd {
+    fd: i32,
+    events: i16,
+    revents: i16,
+}
+
+/// The kernel calls behind the `Linux` backend. Provide it next to `Linux` in `main`.
+pub extern service GpioSys {
+    fn chip_info(fd: i32, request: u64, mut info: ChipInfo) -> i32 fails { std.os.Errno } = "ioctl";
+    fn line_request(fd: i32, request: u64, mut req: LineRequest) -> i32 fails { std.os.Errno } = "ioctl";
+    fn line_config(fd: i32, request: u64, mut config: LineConfig) -> i32 fails { std.os.Errno } = "ioctl";
+    fn line_values(fd: i32, request: u64, mut values: LineValues) -> i32 fails { std.os.Errno } = "ioctl";
+    fn read_event(fd: i32, mut event: LineEvent, size: u64) -> i64 fails { std.os.Errno } = "read";
+    fn poll(mut fds: PollFd, count: u64, timeout_ms: i32) -> i32 fails { std.os.Errno } = "poll";
+    fn close(fd: i32) -> i32 fails { std.os.Errno } = "close";
+}
+
+priv fn empty_config(flags: u64) -> LineConfig {
+    let attr: LineConfigAttribute = LineConfigAttribute { attr: LineAttribute { id: 0, padding: 0, value: 0 }, mask: 0 }
+    LineConfig { flags, num_attrs: 0, padding: [0u32; 5], attrs: [attr; 10] }
+}
+
+priv fn empty_request(flags: u64) -> LineRequest {
+    LineRequest {
+        offsets: [0u32; 64],
+        consumer: [0u8; 32],
+        config: empty_config(flags),
+        num_lines: 0,
+        event_buffer_size: 0,
+        padding: [0u32; 5],
+        fd: -1,
+    }
+}
+
+priv fn io(e: std.os.Errno) -> Error {
+    .Io { code: e.code }
+}
+
+/// The text of a NUL-padded kernel name field.
+pub fn c_field(bytes: [u8]) -> str {
+    let out: str = ""
+    for b in bytes {
+        if b == 0u8 { break }
+        out.push(std.text.from_utf8_slice([b]) ?? "?")
+    }
+    out
+}
+
+/// Whether a chip label belongs to a Raspberry Pi header controller.
+pub fn is_pi_header_chip(label: str) -> bool {
+    for want in PI_CHIP_LABELS {
+        if label == want { return true }
+    }
+    false
+}
+
+/// How a line is requested from the kernel.
+@derive(Copy, Show, std.Eq)
+pub enum LineMode {
+    Input,
+    InputEdges,
+    Output { initial: bool },
+}
+
+/// Asks the chip open as `chip_fd` for line `offset` in `mode`. Returns the line's descriptor.
+pub fn request_line(chip_fd: i32, offset: u32, mode: LineMode) -> i32 needs { GpioSys } fails { std.os.Errno } {
+    let flags: u64 = match mode {
+        .Output { .. } => GPIO_V2_LINE_FLAG_OUTPUT,
+        .InputEdges => GPIO_V2_LINE_FLAG_INPUT | GPIO_V2_LINE_FLAG_EDGE_RISING | GPIO_V2_LINE_FLAG_EDGE_FALLING,
+        .Input => GPIO_V2_LINE_FLAG_INPUT,
+    }
+    let req: LineRequest = empty_request(flags)
+    req.offsets[0] = offset
+    req.num_lines = 1
+    if mode is .Output { initial } {
+        req.config.num_attrs = 1
+        req.config.attrs[0].attr.id = GPIO_V2_LINE_ATTR_ID_OUTPUT_VALUES
+        req.config.attrs[0].attr.value = if initial { 1 } else { 0 }
+        req.config.attrs[0].mask = 1
+    }
+    if mode == .InputEdges { req.event_buffer_size = 16 }
+    req.consumer[0] = 'v'
+    req.consumer[1] = 'e'
+    req.consumer[2] = 'i'
+    req.consumer[3] = 'n'
+    let _ = GpioSys.line_request(chip_fd, GPIO_V2_GET_LINE_IOCTL, mut req)?
+    req.fd
+}
+
+/// Asks the chip open as `chip_fd` for line `offset` as an output. Returns the line's descriptor.
+pub fn request_output(chip_fd: i32, offset: u32) -> i32 needs { GpioSys } fails { std.os.Errno } {
+    request_line(chip_fd, offset, .Output { initial: false })?
+}
+
+@derive(Copy)
+priv struct LineSlot {
+    line: u32,
+    fd: i32,
+    output: bool,
+    edges: bool,
+}
+
+priv struct LinuxState {
+    chip: i32,
+    lines: Vec<LineSlot>,
+}
+
+/// Opens `/dev/gpiochip0` up to `/dev/gpiochip15` and keeps the first Raspberry Pi header
+/// controller (found by label, not by number, because the number changed across Pi 5
+/// kernels). `VEIN_GPIOCHIP=/dev/gpiochipN` picks a chip by path instead.
+pub fn open_chip() -> i32 needs { std.sys.Fs, std.sys.Env, GpioSys } fails { Error } {
+    if std.sys.Env.var("VEIN_GPIOCHIP") is .Some(path) {
+        let fd = std.sys.Fs.open(path, std.sys.OpenHow.ReadWrite) catch { _ => fail .NoChip }
+        return std.os.into_raw(move fd)
+    }
+    for n in 0..MAX_CHIPS {
+        let path: str = "/dev/gpiochip$n"
+        let opened = try std.sys.Fs.open(path, std.sys.OpenHow.ReadWrite)
+        let .Ok(fd) = opened else { continue }
+        let raw: i32 = std.os.into_raw(move fd)
+        let info: ChipInfo = ChipInfo { name: [0u8; 32], label: [0u8; 32], lines: 0 }
+        let asked = try GpioSys.chip_info(raw, GPIO_GET_CHIPINFO_IOCTL, mut info)
+        if asked.is_ok() && is_pi_header_chip(c_field(info.label)) {
+            return raw
+        }
+        let _ = GpioSys.close(raw) ?? 0
+    }
+    fail .NoChip
+}
+
+priv fn find_slot(s: LinuxState, line: u32) -> Option<u64> {
+    for i in 0..s.lines.len() {
+        if s.lines[i].line == line { return .Some(i) }
+    }
+    .None
+}
+
+/// Makes sure `line` is requested in the mode the caller needs, re-requesting it when the
+/// mode changes. Returns the line's descriptor.
+priv fn ensure_line(mut s: LinuxState, line: u32, mode: LineMode) -> i32 needs { GpioSys } fails { Error } {
+    let output: bool = mode is .Output { .. }
+    let edges: bool = mode == .InputEdges
+    if find_slot(s, line) is .Some(i) {
+        let slot: LineSlot = s.lines[i]
+        if slot.output == output && (output || slot.edges || !edges) {
+            return slot.fd
+        }
+        let _ = GpioSys.close(slot.fd) ?? 0
+        let fd: i32 = request_line(s.chip, line, mode) catch { e => fail line_error(e, line) }
+        s.lines[i] = LineSlot { line, fd, output, edges }
+        return fd
+    }
+    let fd: i32 = request_line(s.chip, line, mode) catch { e => fail line_error(e, line) }
+    s.lines.push(LineSlot { line, fd, output, edges })
+    fd
+}
+
+priv fn line_error(e: std.os.Errno, line: u32) -> Error {
+    if e.code == EBUSY { .Busy { line } } else { .Io { code: e.code } }
+}
+
+priv fn linux_init() -> std.sync.Shared<std.sync.Mutex<LinuxState>> needs { std.sys.Fs, std.sys.Env, GpioSys } fails { Error } {
+    let chip: i32 = open_chip()?
+    std.sync.Shared.new_mutex<LinuxState>(LinuxState { chip, lines: [] })
+}
+
+priv fn linux_release(st: std.sync.Shared<std.sync.Mutex<LinuxState>>) needs { GpioSys } {
+    std.sync.Shared.with_mutex<LinuxState, ()>(st, |mut s: LinuxState| {
+        for slot in s.lines.view_of() { let _ = GpioSys.close(slot.fd) ?? 0 }
+        let _ = GpioSys.close(s.chip) ?? 0
+        s.lines.clear()
+    })
+}
+
+/// Raspberry Pi pins through the Linux GPIO character device. Lines are requested on first
+/// use and released when the `provide` block ends.
+pub layer Linux(): Gpio needs { std.sys.Fs, std.sys.Env, GpioSys } fails { Error } {
+    let st: std.sync.Shared<std.sync.Mutex<LinuxState>> = linux_init()?;
+    defer linux_release(st);
+    fn set(line: u32, high: bool) fails { Error } {
+        let done: Result<(), Error> = std.sync.Shared.with_mutex<LinuxState, Result<(), Error>>(st, |mut s: LinuxState| -> Result<(), Error> {
+            try {
+                let fd: i32 = ensure_line(mut s, line, .Output { initial: high })?
+                let v: LineValues = LineValues { bits: if high { 1 } else { 0 }, mask: 1 }
+                let _ = GpioSys.line_values(fd, GPIO_V2_LINE_SET_VALUES_IOCTL, mut v) catch { e => fail io(e) }
+            }
+        })
+        done?
+    }
+    fn get(line: u32) -> bool fails { Error } {
+        let got: Result<bool, Error> = std.sync.Shared.with_mutex<LinuxState, Result<bool, Error>>(st, |mut s: LinuxState| -> Result<bool, Error> {
+            try {
+                let output: bool = if find_slot(s, line) is .Some(i) { s.lines[i].output } else { false }
+                let mode: LineMode = if output { .Output { initial: false } } else { .Input }
+                let fd: i32 = ensure_line(mut s, line, mode)?
+                let v: LineValues = LineValues { bits: 0, mask: 1 }
+                let _ = GpioSys.line_values(fd, GPIO_V2_LINE_GET_VALUES_IOCTL, mut v) catch { e => fail io(e) }
+                (v.bits & 1) == 1
+            }
+        })
+        got?
+    }
+    fn wait_edge(line: u32, edge: Edge, timeout: std.time.Duration) -> Option<EdgeEvent> fails { Error } {
+        let opened: Result<i32, Error> = std.sync.Shared.with_mutex<LinuxState, Result<i32, Error>>(st, |mut s: LinuxState| -> Result<i32, Error> {
+            try { ensure_line(mut s, line, .InputEdges)? }
+        })
+        let fd: i32 = opened?
+        let ms: i64 = timeout.ns / 1_000_000
+        let deadline_ms: i32 = if ms > 2_000_000_000 { 2_000_000_000 } else if ms < 0 { 0 } else { ms.to_i32() }
+        loop {
+            let p: PollFd = PollFd { fd, events: POLLIN, revents: 0 }
+            let ready: i32 = GpioSys.poll(mut p, 1, deadline_ms) catch { e => fail io(e) }
+            if ready == 0 { return .None }
+            let ev: LineEvent = LineEvent { timestamp_ns: 0, id: 0, offset: 0, seqno: 0, line_seqno: 0, padding: [0u32; 6] }
+            let _ = GpioSys.read_event(fd, mut ev, 48) catch { e => fail io(e) }
+            let rising: bool = ev.id == GPIO_V2_LINE_EVENT_RISING_EDGE
+            if edge_matches(edge, rising) {
+                return .Some(EdgeEvent { line, rising, at_ns: ev.timestamp_ns })
+            }
+        }
+    }
+}

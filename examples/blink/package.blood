@@ -1,0 +1,6 @@
+Package {
+    name: "blink"
+    version: "0.1.0"
+    entry: "blink.main"
+    deps: [Dep { name: "vein", caps: [.Clock, .Fs, .Env], allow_ffi: true }]
+}

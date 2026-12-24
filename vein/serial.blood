@@ -1,0 +1,107 @@
+namespace vein
+
+// Serial ports on Linux through termios2, which takes any baud rate (BOTHER). Constants come
+// from the kernel's asm-generic headers, the same on x86-64 and arm64.
+
+pub const TCGETS2: u64 = 0x802C542A
+pub const TCSETS2: u64 = 0x402C542B
+priv const CBAUD: u32 = 0o010017
+priv const BOTHER: u32 = 0o010000
+priv const CSIZE: u32 = 0o60
+priv const CS8: u32 = 0o60
+priv const CSTOPB: u32 = 0o100
+priv const CREAD: u32 = 0o200
+priv const PARENB: u32 = 0o400
+priv const CLOCAL: u32 = 0o4000
+priv const CRTSCTS: u32 = 0x8000_0000
+priv const VTIME: u64 = 5
+priv const VMIN: u64 = 6
+
+@repr(C)
+@derive(Copy)
+pub struct Termios2 {
+    iflag: u32,
+    oflag: u32,
+    cflag: u32,
+    lflag: u32,
+    line: u8,
+    cc: [u8; 19],
+    ispeed: u32,
+    ospeed: u32,
+}
+
+/// The kernel calls behind `Serial`. Provide it next to `Serial` in `main`.
+pub extern service SerialSys {
+    fn get_attr(fd: i32, request: u64, mut t: Termios2) -> i32 fails { std.os.Errno } = "ioctl";
+    fn set_attr(fd: i32, request: u64, mut t: Termios2) -> i32 fails { std.os.Errno } = "ioctl";
+    fn read(fd: i32, mut buf: [u8]) -> i64 fails { std.os.Errno } = "read";
+    fn write(fd: i32, buf: [u8]) -> i64 fails { std.os.Errno } = "write";
+    fn poll(mut fds: PollFd, count: u64, timeout_ms: i32) -> i32 fails { std.os.Errno } = "poll";
+    fn close(fd: i32) -> i32 fails { std.os.Errno } = "close";
+}
+
+/// Raw 8N1 at `baud`, no flow control, reads that return whatever has arrived.
+pub fn raw_8n1(mut t: Termios2, baud: u32) {
+    t.iflag = 0
+    t.oflag = 0
+    t.lflag = 0
+    t.cflag = (t.cflag & ~(CBAUD | CSIZE | PARENB | CSTOPB | CRTSCTS)) | BOTHER | CS8 | CREAD | CLOCAL
+    t.cc[VMIN] = 0
+    t.cc[VTIME] = 0
+    t.ispeed = baud
+    t.ospeed = baud
+}
+
+priv fn ms_of(d: std.time.Duration) -> i32 {
+    let ms: i64 = d.ns / 1_000_000
+    if ms > 2_000_000_000 { 2_000_000_000 } else if ms < 0 { 0 } else { ms.to_i32() }
+}
+
+/// Opens `path` and configures it as a raw 8N1 port at `baud`. Returns the descriptor.
+pub fn open_serial(path: str, baud: u32) -> i32 needs { std.sys.Fs, SerialSys } fails { Error } {
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.ReadWrite) catch { _ => fail .Disconnected }
+    let raw: i32 = std.os.into_raw(move fd)
+    let t: Termios2 = Termios2 { iflag: 0, oflag: 0, cflag: 0, lflag: 0, line: 0, cc: [0u8; 19], ispeed: 0, ospeed: 0 }
+    let got = try SerialSys.get_attr(raw, TCGETS2, mut t)
+    if got is .Err(e) {
+        let _ = SerialSys.close(raw) ?? 0
+        fail .Io { code: e.code }
+    }
+    raw_8n1(mut t, baud)
+    let set = try SerialSys.set_attr(raw, TCSETS2, mut t)
+    if set is .Err(e) {
+        let _ = SerialSys.close(raw) ?? 0
+        fail .Io { code: e.code }
+    }
+    raw
+}
+
+priv fn serial_close(fd: i32) needs { SerialSys } {
+    let _ = SerialSys.close(fd) ?? 0
+}
+
+/// A board on a serial port, such as an ESP32 on `/dev/ttyUSB0`. ConfigurableFirmata's
+/// examples use 115200 baud; StandardFirmata uses 57600.
+pub layer Serial(path: str, baud: u32): Wire needs { std.sys.Fs, SerialSys } fails { Error } {
+    let fd: i32 = open_serial(path, baud)?;
+    defer serial_close(fd);
+    fn send(bytes: [u8]) fails { Error } {
+        let done: u64 = 0
+        loop {
+            if done >= bytes.len() { return }
+            let n: i64 = SerialSys.write(fd, bytes[done..bytes.len()]) catch { e => fail .Io { code: e.code } }
+            if n <= 0 { fail .Disconnected }
+            done += n.to_u64()
+        }
+    }
+    fn receive(mut into: std.bytes.Bytes, timeout: std.time.Duration) -> u64 fails { Error } {
+        let p: PollFd = PollFd { fd, events: 1, revents: 0 }
+        let ready: i32 = SerialSys.poll(mut p, 1, ms_of(timeout)) catch { e => fail .Io { code: e.code } }
+        if ready == 0 { return 0 }
+        let buf: [u8; 256] = [0u8; 256]
+        let n: i64 = SerialSys.read(fd, mut buf) catch { e => fail .Io { code: e.code } }
+        if n <= 0 { fail .Disconnected }
+        into.push_bytes(buf[0..n.to_u64()])
+        n.to_u64()
+    }
+}

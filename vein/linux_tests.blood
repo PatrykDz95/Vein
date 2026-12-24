@@ -1,0 +1,34 @@
+namespace vein
+
+test "Pi header controllers are recognised by label" {
+    assert vein.is_pi_header_chip("pinctrl-rp1")
+    assert vein.is_pi_header_chip("pinctrl-bcm2711")
+    assert !vein.is_pi_header_chip("gpio-brcmstb@107d508500")
+}
+
+test "kernel name fields stop at the first NUL" {
+    let raw: [u8; 6] = ['r', 'p', '1', 0u8, 'x', 'y']
+    assert vein.c_field(raw) == "rp1"
+}
+
+test "kernel structs keep the kernel's sizes" {
+    assert std.mem.size_of<vein.ChipInfo>() == 68
+    assert std.mem.size_of<vein.LineRequest>() == 592
+    assert std.mem.size_of<vein.LineConfig>() == 272
+    assert std.mem.size_of<vein.LineValues>() == 16
+    assert std.mem.size_of<vein.LineEvent>() == 48
+    assert std.mem.size_of<vein.PollFd>() == 8
+}
+
+test "without a GPIO chip the Linux layer fails NoChip instead of crashing" {
+    let got = try {
+        provide { std.sys.Host, vein.GpioSys, vein.Linux } {
+            let _ = vein.Gpio.get(17)?
+        }
+        "opened"
+    } catch {
+        vein.Error.NoChip => "no chip",
+        _ => ?,
+    }
+    assert got == "no chip"
+}

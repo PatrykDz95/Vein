@@ -1,0 +1,27 @@
+namespace lamp
+
+test "motion lights the lamp for 30 s on the simulator" {
+    provide { vein.Sim, std.sys.Clock.Test } {
+        vein.SimControl.drive(lamp.PIR, true)
+        assert lamp.cycle()?
+        let h = vein.SimControl.history()
+        assert h.len() == 2
+        assert h[1].at_ns - h[0].at_ns == std.time.seconds(30).ns.to_u64()
+    }
+}
+
+test "motion lights the lamp on a Firmata board too" {
+    provide { std.sys.Clock.Test, vein.FakeBoard, vein.Firmata } {
+        assert !vein.Gpio.get(lamp.PIR)?
+        vein.BoardProbe.press(17, true)
+        assert lamp.cycle()?
+        assert !vein.BoardProbe.level(18)
+    }
+}
+
+test "no motion for a minute: the lamp stays dark" {
+    provide { vein.Sim, std.sys.Clock.Test } {
+        assert !lamp.cycle()?
+        assert vein.SimControl.writes() == 0
+    }
+}

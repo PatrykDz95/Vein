@@ -1,0 +1,6 @@
+namespace vein
+
+/// Full-duplex SPI through a small C shim (see `spi_shim.c`).
+pub extern service SpiSys {
+    fn transfer(fd: i32, tx: [u8], mut rx: [u8], speed_hz: u32, bits: u8) -> i32 fails { std.os.Errno } = "blood_vein_spi_transfer";
+}

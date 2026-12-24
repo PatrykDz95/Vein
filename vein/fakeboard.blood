@@ -1,0 +1,110 @@
+namespace vein
+
+/// Test-only control over `FakeBoard`: press its inputs and read what the host told it to do.
+pub service BoardProbe {
+    /// Sets input `pin` the way a button or sensor would; reported to the host if it asked.
+    fn press(pin: u8, high: bool);
+    /// The level the host drove output `pin` to.
+    fn level(pin: u8) -> bool;
+    /// The mode the host set on `pin` (`MODE_*`), or `0xFF` if it never did.
+    fn mode(pin: u8) -> u8;
+    /// The last analog value the host wrote to `pin` (PWM duty or servo degrees).
+    fn analog(pin: u8) -> u16;
+}
+
+priv struct FakeState {
+    parser: Parser,
+    modes: Vec<u8>,
+    levels: Vec<bool>,
+    analog: Vec<u16>,
+    reporting: Vec<bool>,
+    outbox: Vec<u8>,
+}
+
+priv fn fake_init() -> std.sync.Shared<std.sync.Mutex<FakeState>> {
+    // A real board announces its protocol version when it boots.
+    std.sync.Shared.new_mutex<FakeState>(FakeState {
+        parser: Parser.new(),
+        modes: Vec.filled<u8>(FIRMATA_PINS, 0xFF),
+        levels: Vec.filled<bool>(FIRMATA_PINS, false),
+        analog: Vec.filled<u16>(FIRMATA_PINS, 0),
+        reporting: Vec.filled<bool>(16, false),
+        outbox: encode(.Version { major: 2, minor: 6 }),
+    })
+}
+
+priv fn port_bits(s: FakeState, port: u64) -> u16 {
+    let bits: u16 = 0
+    for i in 0..8u64 {
+        if s.levels[port * 8 + i] { bits = bits | (1u16 << i.to_u16()) }
+    }
+    bits
+}
+
+priv fn queue(mut s: FakeState, msg: Msg) {
+    for b in encode(msg).view_of() { s.outbox.push(b) }
+}
+
+priv fn fake_handle(mut s: FakeState, msg: Msg) {
+    match msg {
+        .PinMode { pin, mode } => s.modes[pin.to_u64()] = mode,
+        .SetDigital { pin, high } => s.levels[pin.to_u64()] = high,
+        .Analog { pin, value } => s.analog[pin.to_u64()] = value,
+        .ReportDigital { port, on } => {
+            let p: u64 = port.to_u64()
+            s.reporting[p] = on
+            if on { queue(mut s, .Digital { port, bits: port_bits(s, p) }) }
+        },
+        .Sysex { command, data } => {
+            if command == FIRMATA_REPORT_FIRMWARE { queue(mut s, .Version { major: 2, minor: 6 }) }
+            if command == FIRMATA_EXTENDED_ANALOG && data.len() >= 3 {
+                s.analog[data[0].to_u64()] = (data[1] & 0x7F).to_u16() | ((data[2] & 0x7F).to_u16() << 7)
+            }
+        },
+        _ => (),
+    }
+}
+
+/// A Firmata board in memory, for testing the `Firmata` backend without hardware. It speaks
+/// the board side of the protocol: pin modes, digital writes and reports, analog writes and
+/// the version handshake. An empty `receive` sleeps on `std.sys.Clock`, so timeouts work with
+/// `std.sys.Clock.Test`.
+pub layer FakeBoard(): Wire, BoardProbe needs { std.sys.Clock } {
+    let st: std.sync.Shared<std.sync.Mutex<FakeState>> = fake_init();
+    fn send(bytes: [u8]) fails { Error } {
+        std.sync.Shared.with_mutex<FakeState, ()>(st, |mut s: FakeState| {
+            for b in bytes {
+                if s.parser.feed(b) is .Some(msg) { fake_handle(mut s, msg) }
+            }
+        })
+    }
+    fn receive(mut into: std.bytes.Bytes, timeout: std.time.Duration) -> u64 fails { Error } {
+        let got: Vec<u8> = std.sync.Shared.with_mutex<FakeState, Vec<u8>>(st, |mut s: FakeState| -> Vec<u8> {
+            std.mem.take(mut s.outbox)
+        })
+        if got.is_empty() {
+            std.sys.Clock.sleep(timeout)
+            return 0
+        }
+        into.push_bytes(got.view_of())
+        got.len()
+    }
+    fn press(pin: u8, high: bool) {
+        std.sync.Shared.with_mutex<FakeState, ()>(st, |mut s: FakeState| {
+            let i: u64 = pin.to_u64()
+            if s.levels[i] == high { return }
+            s.levels[i] = high
+            let port: u64 = i / 8
+            if s.reporting[port] { queue(mut s, .Digital { port: port.to_u8(), bits: port_bits(s, port) }) }
+        })
+    }
+    fn level(pin: u8) -> bool {
+        std.sync.Shared.with_mutex<FakeState, bool>(st, |mut s: FakeState| -> bool { s.levels[pin.to_u64()] })
+    }
+    fn mode(pin: u8) -> u8 {
+        std.sync.Shared.with_mutex<FakeState, u8>(st, |mut s: FakeState| -> u8 { s.modes[pin.to_u64()] })
+    }
+    fn analog(pin: u8) -> u16 {
+        std.sync.Shared.with_mutex<FakeState, u16>(st, |mut s: FakeState| -> u16 { s.analog[pin.to_u64()] })
+    }
+}

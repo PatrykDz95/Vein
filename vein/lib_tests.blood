@@ -1,0 +1,98 @@
+namespace vein
+
+test "the lamp turns on after motion and off after the hold, in no real time" {
+    provide { vein.Sim, std.sys.Clock.Fixed } {
+        vein.SimControl.drive(17, true)
+        let switched = vein.lamp_step(17, 18, std.time.seconds(30))?
+        assert switched
+        assert !vein.Gpio.get(18)?
+        assert vein.SimControl.writes() == 2
+    }
+}
+
+test "the lamp stays off without motion" {
+    provide { vein.Sim, std.sys.Clock.Fixed } {
+        let switched = vein.lamp_step(17, 18, std.time.seconds(30))?
+        assert !switched
+        assert vein.SimControl.writes() == 0
+    }
+}
+
+test "a line the simulated chip lacks fails BadLine" {
+    provide { vein.Sim, std.sys.Clock.Fixed } {
+        let got = try { vein.Gpio.set(99, true)?; 0u32 } catch { vein.Error.BadLine { line } => line, _ => ? }
+        assert got == 99
+    }
+}
+
+test "the line request struct has the kernel's 592-byte layout" {
+    assert std.mem.size_of<vein.LineRequest>() == 592
+    assert std.mem.size_of<vein.LineConfig>() == 272
+}
+
+test "the GPIO ioctl reaches the kernel: /dev/null answers ENOTTY" {
+    provide { std.sys.Host, vein.GpioSys } {
+        let fd = std.sys.Fs.open("/dev/null", std.sys.OpenHow.Read)?
+        let raw = fd.borrow().raw_fd()
+        let code = try { let _ = vein.request_output(raw, 0)?; 0i32 } catch { std.os.Errno { code } => code }
+        std.sys.Fs.close_quiet(move fd)
+        assert code == std.os.ENOTTY
+    }
+}
+
+test "the SPI shim reaches the kernel: /dev/null answers ENOTTY" {
+    provide { std.sys.Host, vein.SpiSys } {
+        let fd = std.sys.Fs.open("/dev/null", std.sys.OpenHow.Read)?
+        let raw = fd.borrow().raw_fd()
+        let tx: [u8; 2] = [0x9Fu8, 0u8]
+        let rx: [u8; 2] = [0u8; 2]
+        let code = try { let _ = vein.SpiSys.transfer(raw, tx, mut rx, 1_000_000, 8)?; 0i32 } catch { std.os.Errno { code } => code }
+        std.sys.Fs.close_quiet(move fd)
+        assert code == std.os.ENOTTY
+    }
+}
+
+test "the light stays on exactly 30 s of virtual time" {
+    provide { vein.Sim, std.sys.Clock.Test } {
+        std.sys.Clock.Test.advance(std.time.seconds(5))
+        vein.SimControl.drive(17, true)
+        assert vein.lamp_step(17, 18, std.time.seconds(30))?
+        let h = vein.SimControl.history()
+        assert h.len() == 2
+        assert h[0].high && !h[1].high
+        assert h[1].at_ns - h[0].at_ns == std.time.seconds(30).ns.to_u64()
+    }
+}
+
+test "a press seen by wait_edge toggles the LED" {
+    provide { vein.Sim, std.sys.Clock.Test } {
+        vein.SimControl.drive(17, true)
+        let e = vein.toggle_on_press(17, 18, std.time.seconds(5))?
+        assert e is .Some(_)
+        assert vein.Gpio.get(18)?
+    }
+}
+
+test "no press: wait_edge times out after exactly the timeout" {
+    provide { vein.Sim, std.sys.Clock.Test } {
+        let before = std.sys.Clock.now()
+        let e = vein.toggle_on_press(17, 18, std.time.seconds(5))?
+        assert e is .None
+        assert std.sys.Clock.now() - before == std.time.seconds(5).ns.to_u64()
+        assert !vein.Gpio.get(18)?
+    }
+}
+
+test "releasing a button is a falling edge, not a press" {
+    provide { vein.Sim, std.sys.Clock.Test } {
+        vein.SimControl.drive(17, true)
+        let _ = vein.Gpio.wait_edge(17, vein.Edge.Rising, std.time.seconds(1))?
+        vein.SimControl.drive(17, false)
+        let press = vein.Gpio.wait_edge(17, vein.Edge.Rising, std.time.seconds(1))?
+        assert press is .None
+        vein.SimControl.drive(17, true)
+        vein.SimControl.drive(17, false)
+        let fall = vein.Gpio.wait_edge(17, vein.Edge.Falling, std.time.seconds(1))?
+        assert fall is .Some(_)
+    }
+}

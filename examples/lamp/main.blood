@@ -1,0 +1,45 @@
+namespace lamp
+
+/// The motion sensor's line (GPIO 17, physical pin 11 on a Pi).
+pub const PIR: u32 = 17
+/// The light's line (GPIO 18, physical pin 12 on a Pi).
+pub const LED: u32 = 18
+
+/// One cycle: wait up to a minute for motion, then light up for 30 seconds.
+/// Returns whether it lit up.
+pub fn cycle() -> bool needs { vein.Gpio, std.sys.Clock } fails { vein.Error } {
+    let .Some(_) = vein.Gpio.wait_edge(PIR, vein.Edge.Rising, std.time.seconds(60))? else { return false }
+    vein.lamp_step(PIR, LED, std.time.seconds(30))?
+}
+
+/// Repeats `cycle` until something fails.
+priv fn run_forever() needs { vein.Gpio, std.sys.Clock } fails { vein.Error } {
+    let running: bool = true
+    loop {
+        if !running { break }
+        let _ = cycle()?
+    }
+}
+
+/// Runs the motion lamp. `lamp` or `lamp pi` uses the Raspberry Pi's own pins;
+/// `lamp esp32 /dev/ttyUSB0` drives an ESP32 running ConfigurableFirmata over USB.
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    try {
+        provide { std.sys.Host } {
+            let args = std.os.args()
+            let target: str = args.get_cloned(0) ?? "pi"
+            if target == "esp32" {
+                let port: str = args.get_cloned(1) ?? "/dev/ttyUSB0"
+                provide { vein.SerialSys, vein.Serial(port, 115200), vein.Firmata } { run_forever()? }
+            } else {
+                provide { vein.GpioSys, vein.Linux } { run_forever()? }
+            }
+        }
+        0u8
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("lamp: $e")
+            1u8
+        },
+    }
+}

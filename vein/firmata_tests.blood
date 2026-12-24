@@ -1,0 +1,113 @@
+namespace vein
+
+test "messages survive an encode and parse round trip" {
+    let msgs: Vec<vein.Msg> = [
+        vein.Msg.Digital { port: 2, bits: 0b1010_0101 },
+        vein.Msg.Analog { pin: 3, value: 1023 },
+        vein.Msg.Version { major: 2, minor: 6 },
+        vein.Msg.ReportDigital { port: 1, on: true },
+        vein.Msg.PinMode { pin: 13, mode: vein.MODE_OUTPUT },
+        vein.Msg.SetDigital { pin: 13, high: true },
+        vein.Msg.Sysex { command: vein.FIRMATA_REPORT_FIRMWARE, data: [1, 2, 3] },
+    ]
+    for m in msgs.view_of() {
+        let p = vein.Parser.new()
+        let got: Option<vein.Msg> = .None
+        for b in vein.encode(m.clone()).view_of() {
+            if p.feed(b) is .Some(x) { got = .Some(x) }
+        }
+        assert got == .Some(m.clone())
+    }
+}
+
+test "the parser joins a stream mid-message and skips the junk" {
+    let p = vein.Parser.new()
+    let stream: Vec<u8> = [0x05, 0x7F, 0x91, 0x01, 0x00]
+    let got: Vec<vein.Msg> = []
+    for b in stream.view_of() {
+        if p.feed(b) is .Some(x) { got.push(x) }
+    }
+    assert got.len() == 1
+    assert got[0] == vein.Msg.Digital { port: 1, bits: 1 }
+}
+
+test "set drives a board pin: mode OUTPUT, then the level" {
+    provide { std.sys.Clock.Test, vein.FakeBoard, vein.Firmata } {
+        vein.Gpio.set(13, true)?
+        assert vein.BoardProbe.mode(13) == vein.MODE_OUTPUT
+        assert vein.BoardProbe.level(13)
+        vein.Gpio.set(13, false)?
+        assert !vein.BoardProbe.level(13)
+    }
+}
+
+test "get turns on reporting and reads the board's input" {
+    provide { std.sys.Clock.Test, vein.FakeBoard, vein.Firmata } {
+        vein.BoardProbe.press(4, true)
+        assert vein.Gpio.get(4)?
+        assert vein.BoardProbe.mode(4) == vein.MODE_INPUT
+        vein.BoardProbe.press(4, false)
+        assert !vein.Gpio.get(4)?
+    }
+}
+
+test "the same lamp logic runs over Firmata" {
+    provide { std.sys.Clock.Test, vein.FakeBoard, vein.Firmata } {
+        vein.BoardProbe.press(17, true)
+        assert vein.lamp_step(17, 18, std.time.seconds(30))?
+        assert !vein.BoardProbe.level(18)
+        assert vein.BoardProbe.mode(18) == vein.MODE_OUTPUT
+    }
+}
+
+test "a press on the board arrives as an edge" {
+    provide { std.sys.Clock.Test, vein.FakeBoard, vein.Firmata } {
+        assert !vein.Gpio.get(2)?
+        vein.BoardProbe.press(2, true)
+        let e = vein.Gpio.wait_edge(2, vein.Edge.Rising, std.time.seconds(1))?
+        assert e is .Some(_)
+        let none = vein.Gpio.wait_edge(2, vein.Edge.Rising, std.time.seconds(1))?
+        assert none is .None
+    }
+}
+
+test "a 20 ms period becomes servo mode with degrees" {
+    provide { std.sys.Clock.Test, vein.FakeBoard, vein.Firmata } {
+        vein.servo_angle(vein.Servo { channel: 9 }, 90)?
+        assert vein.BoardProbe.mode(9) == vein.MODE_SERVO
+        assert vein.BoardProbe.analog(9) == 90
+        vein.brightness(10, 50)?
+        assert vein.BoardProbe.mode(10) == vein.MODE_PWM
+        assert vein.BoardProbe.analog(10) == 127
+    }
+}
+
+test "pins past 127 fail BadLine" {
+    provide { std.sys.Clock.Test, vein.FakeBoard, vein.Firmata } {
+        let got = try { vein.Gpio.set(200, true)?; 0u32 } catch { vein.Error.BadLine { line } => line, _ => ? }
+        assert got == 200
+    }
+}
+
+test "termios2 keeps the kernel's 44-byte layout" {
+    assert std.mem.size_of<vein.Termios2>() == 44
+}
+
+test "raw 8N1 sets an arbitrary baud through BOTHER" {
+    let t = vein.Termios2 { iflag: 1, oflag: 1, cflag: 0o010017, lflag: 1, line: 0, cc: [3u8; 19], ispeed: 0, ospeed: 0 }
+    vein.raw_8n1(mut t, 115200)
+    assert t.ispeed == 115200 && t.ospeed == 115200
+    assert (t.cflag & 0o010017) == 0o010000
+    assert t.iflag == 0 && t.lflag == 0
+}
+
+test "a file that is no serial port fails with ENOTTY" {
+    let got = try {
+        provide { std.sys.Host, vein.SerialSys, vein.Serial("/dev/null", 115200) } { () }
+        0i32
+    } catch {
+        vein.Error.Io { code } => code,
+        _ => ?,
+    }
+    assert got == std.os.ENOTTY
+}

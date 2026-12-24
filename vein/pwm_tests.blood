@@ -1,0 +1,46 @@
+namespace vein
+
+test "servo angles map to 0.5 to 2.5 ms pulses" {
+    let s = vein.Servo { channel: 0 }
+    assert vein.servo_pulse_ns(s, 0) == 500_000
+    assert vein.servo_pulse_ns(s, 90) == 1_500_000
+    assert vein.servo_pulse_ns(s, 180) == 2_500_000
+    assert vein.servo_pulse_ns(s, 999) == 2_500_000
+}
+
+test "a servo on the simulator sits at 50 Hz with the right pulse" {
+    provide { vein.PwmSim } {
+        vein.servo_angle(vein.Servo { channel: 1 }, 90)?
+        let .Some(p) = vein.PwmProbe.state(1) else { assert false; return }
+        assert p.period_ns == 20_000_000
+        assert p.duty_ns == 1_500_000
+        assert p.on
+    }
+}
+
+test "the sysfs backend writes the kernel's PWM files" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/sys/class/pwm/pwmchip0/pwm0")?
+        provide { vein.PwmSysfs("/sys/class/pwm/pwmchip0") } {
+            vein.brightness(0, 25)?
+        }
+        assert std.sys.Fs.read_text("/sys/class/pwm/pwmchip0/pwm0/period")? == "1000000"
+        assert std.sys.Fs.read_text("/sys/class/pwm/pwmchip0/pwm0/duty_cycle")? == "250000"
+        assert std.sys.Fs.read_text("/sys/class/pwm/pwmchip0/pwm0/enable")? == "1"
+    }
+}
+
+test "the sysfs backend exports a missing channel and gives up cleanly" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/sys/class/pwm/pwmchip0")?
+        let got = try {
+            provide { vein.PwmSysfs("/sys/class/pwm/pwmchip0") } { vein.brightness(1, 50)? }
+            "set"
+        } catch {
+            vein.Error.BadLine { line } => "no channel $line",
+            _ => ?,
+        }
+        assert got == "no channel 1"
+        assert std.sys.Fs.read_text("/sys/class/pwm/pwmchip0/export")? == "1"
+    }
+}

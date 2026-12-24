@@ -1,0 +1,369 @@
+namespace vein
+
+// Firmata protocol (github.com/firmata/protocol): the board side runs ConfigurableFirmata on an
+// ESP32, Arduino or Raspberry Pi Pico; this side drives it over any `Wire`.
+
+/// A byte stream to a board: a serial port, a TCP socket, or `FakeBoard` in tests.
+pub service Wire {
+    /// Sends every byte of `bytes`.
+    fn send(bytes: [u8]) fails { Error };
+    /// Appends what arrives within `timeout` to `into`; returns how many bytes arrived (0 on timeout).
+    fn receive(mut into: std.bytes.Bytes, timeout: std.time.Duration) -> u64 fails { Error };
+}
+
+pub const FIRMATA_DIGITAL: u8 = 0x90
+pub const FIRMATA_ANALOG: u8 = 0xE0
+pub const FIRMATA_REPORT_ANALOG: u8 = 0xC0
+pub const FIRMATA_REPORT_DIGITAL: u8 = 0xD0
+pub const FIRMATA_SET_PIN_MODE: u8 = 0xF4
+pub const FIRMATA_SET_DIGITAL: u8 = 0xF5
+pub const FIRMATA_VERSION: u8 = 0xF9
+pub const FIRMATA_RESET: u8 = 0xFF
+pub const FIRMATA_SYSEX_START: u8 = 0xF0
+pub const FIRMATA_SYSEX_END: u8 = 0xF7
+pub const FIRMATA_REPORT_FIRMWARE: u8 = 0x79
+pub const FIRMATA_EXTENDED_ANALOG: u8 = 0x6F
+
+pub const MODE_INPUT: u8 = 0
+pub const MODE_OUTPUT: u8 = 1
+pub const MODE_PWM: u8 = 3
+pub const MODE_SERVO: u8 = 4
+pub const MODE_PULLUP: u8 = 11
+priv const MODE_UNKNOWN: u8 = 0xFF
+
+/// Firmata addresses 128 pins in 16 ports of 8.
+pub const FIRMATA_PINS: u64 = 128
+priv const FIRMATA_PORTS: u64 = 16
+priv const MAX_SYSEX: u64 = 1024
+
+/// One decoded Firmata message, in either direction.
+@derive(Show, std.Eq)
+pub enum Msg {
+    Digital { port: u8, bits: u16 },
+    Analog { pin: u8, value: u16 },
+    Version { major: u8, minor: u8 },
+    ReportDigital { port: u8, on: bool },
+    ReportAnalog { pin: u8, on: bool },
+    PinMode { pin: u8, mode: u8 },
+    SetDigital { pin: u8, high: bool },
+    Sysex { command: u8, data: Vec<u8> },
+    Reset,
+}
+
+/// Turns a Firmata byte stream into messages, one byte at a time. Data bytes before any
+/// command byte are dropped, so a parser can join a stream mid-message.
+pub struct Parser {
+    buf: Vec<u8>,
+    need: u64,
+    in_sysex: bool,
+}
+
+pub fn Parser.new() -> Parser {
+    Parser { buf: [], need: 0, in_sysex: false }
+}
+
+priv fn command_length(cmd: u8) -> u64 {
+    let high: u8 = cmd & 0xF0
+    if high == FIRMATA_DIGITAL || high == FIRMATA_ANALOG { return 3 }
+    if high == FIRMATA_REPORT_ANALOG || high == FIRMATA_REPORT_DIGITAL { return 2 }
+    if cmd == FIRMATA_SET_PIN_MODE || cmd == FIRMATA_SET_DIGITAL || cmd == FIRMATA_VERSION { return 3 }
+    0
+}
+
+priv fn seven(lsb: u8, msb: u8) -> u16 {
+    (lsb & 0x7F).to_u16() | ((msb & 0x7F).to_u16() << 7)
+}
+
+priv fn decode(buf: [u8]) -> Option<Msg> {
+    let cmd: u8 = buf[0]
+    let high: u8 = cmd & 0xF0
+    let low: u8 = cmd & 0x0F
+    if high == FIRMATA_DIGITAL { return .Some(.Digital { port: low, bits: seven(buf[1], buf[2]) }) }
+    if high == FIRMATA_ANALOG { return .Some(.Analog { pin: low, value: seven(buf[1], buf[2]) }) }
+    if high == FIRMATA_REPORT_DIGITAL { return .Some(.ReportDigital { port: low, on: buf[1] != 0 }) }
+    if high == FIRMATA_REPORT_ANALOG { return .Some(.ReportAnalog { pin: low, on: buf[1] != 0 }) }
+    if cmd == FIRMATA_SET_PIN_MODE { return .Some(.PinMode { pin: buf[1], mode: buf[2] }) }
+    if cmd == FIRMATA_SET_DIGITAL { return .Some(.SetDigital { pin: buf[1], high: buf[2] != 0 }) }
+    if cmd == FIRMATA_VERSION { return .Some(.Version { major: buf[1], minor: buf[2] }) }
+    .None
+}
+
+/// Feeds one byte; returns a message when `byte` completes one.
+pub fn Parser.feed(mut p: Parser, byte: u8) -> Option<Msg> {
+    if p.in_sysex {
+        if byte == FIRMATA_SYSEX_END {
+            p.in_sysex = false
+            if p.buf.is_empty() { return .None }
+            let command: u8 = p.buf[0]
+            let data: Vec<u8> = p.buf.slice(1, p.buf.len())
+            p.buf.clear()
+            return .Some(.Sysex { command, data })
+        }
+        if byte >= 0x80 {
+            p.in_sysex = false
+            p.buf.clear()
+        } else {
+            if p.buf.len() < MAX_SYSEX { p.buf.push(byte) }
+            return .None
+        }
+    }
+    if byte >= 0x80 {
+        p.buf.clear()
+        if byte == FIRMATA_SYSEX_START {
+            p.in_sysex = true
+            p.need = 0
+            return .None
+        }
+        if byte == FIRMATA_RESET { return .Some(.Reset) }
+        p.need = command_length(byte)
+        if p.need > 0 { p.buf.push(byte) }
+        return .None
+    }
+    if p.buf.is_empty() { return .None }
+    p.buf.push(byte)
+    if p.buf.len() < p.need { return .None }
+    let msg: Option<Msg> = decode(p.buf.view_of())
+    p.buf.clear()
+    msg
+}
+
+/// Encodes `msg` the way it goes on the wire.
+pub fn encode(msg: Msg) -> Vec<u8> {
+    match msg {
+        .Digital { port, bits } => [FIRMATA_DIGITAL | (port & 0x0F), (bits & 0x7F).to_u8(), ((bits >> 7) & 0x7F).to_u8()],
+        .Analog { pin, value } => {
+            if pin < 16 {
+                [FIRMATA_ANALOG | pin, (value & 0x7F).to_u8(), ((value >> 7) & 0x7F).to_u8()]
+            } else {
+                [FIRMATA_SYSEX_START, FIRMATA_EXTENDED_ANALOG, pin & 0x7F, (value & 0x7F).to_u8(), ((value >> 7) & 0x7F).to_u8(), FIRMATA_SYSEX_END]
+            }
+        },
+        .Version { major, minor } => [FIRMATA_VERSION, major, minor],
+        .ReportDigital { port, on } => [FIRMATA_REPORT_DIGITAL | (port & 0x0F), if on { 1u8 } else { 0u8 }],
+        .ReportAnalog { pin, on } => [FIRMATA_REPORT_ANALOG | (pin & 0x0F), if on { 1u8 } else { 0u8 }],
+        .PinMode { pin, mode } => [FIRMATA_SET_PIN_MODE, pin & 0x7F, mode],
+        .SetDigital { pin, high } => [FIRMATA_SET_DIGITAL, pin & 0x7F, if high { 1u8 } else { 0u8 }],
+        .Sysex { command, data } => {
+            let out: Vec<u8> = [FIRMATA_SYSEX_START, command]
+            for b in data.view_of() { out.push(b & 0x7F) }
+            out.push(FIRMATA_SYSEX_END)
+            out
+        },
+        .Reset => [FIRMATA_RESET],
+    }
+}
+
+priv fn is_input_mode(mode: u8) -> bool {
+    mode == MODE_INPUT || mode == MODE_PULLUP
+}
+
+priv fn port_bit(bits: u16, i: u64) -> bool {
+    ((bits >> i.to_u16()) & 1) == 1
+}
+
+priv struct BoardState {
+    parser: Parser,
+    modes: Vec<u8>,
+    ports: Vec<u16>,
+    reporting: Vec<bool>,
+    seen: Vec<bool>,
+    edges: Vec<EdgeEvent>,
+    ready: bool,
+}
+
+priv fn board_init() -> std.sync.Shared<std.sync.Mutex<BoardState>> {
+    std.sync.Shared.new_mutex<BoardState>(BoardState {
+        parser: Parser.new(),
+        modes: Vec.filled<u8>(FIRMATA_PINS, MODE_UNKNOWN),
+        ports: Vec.filled<u16>(FIRMATA_PORTS, 0),
+        reporting: Vec.filled<bool>(FIRMATA_PORTS, false),
+        seen: Vec.filled<bool>(FIRMATA_PORTS, false),
+        edges: [],
+        ready: false,
+    })
+}
+
+priv fn check_pin(pin: u32) fails { Error } {
+    if pin.to_u64() >= FIRMATA_PINS { fail .BadLine { line: pin } }
+}
+
+/// Applies one message from the board to the cached state, queueing edges on input pins.
+priv fn absorb(mut s: BoardState, msg: Msg, at_ns: u64) {
+    match msg {
+        .Digital { port, bits } => {
+            let p: u64 = port.to_u64()
+            if p >= FIRMATA_PORTS { return }
+            let old: u16 = s.ports[p]
+            for i in 0..8u64 {
+                let pin: u64 = p * 8 + i
+                let was: bool = port_bit(old, i)
+                let now: bool = port_bit(bits, i)
+                if s.seen[p] && was != now && is_input_mode(s.modes[pin]) {
+                    s.edges.push(EdgeEvent { line: pin.to_u32(), rising: now, at_ns })
+                }
+            }
+            s.ports[p] = bits
+            s.seen[p] = true
+        },
+        .Version { .. } => s.ready = true,
+        _ => (),
+    }
+}
+
+/// Reads what the board sent within `timeout` and applies it. Returns how many messages arrived.
+priv fn pump(mut s: BoardState, timeout: std.time.Duration) -> u64 needs { Wire, std.sys.Clock } fails { Error } {
+    let incoming: std.bytes.Bytes = std.bytes.Bytes.new()
+    let n: u64 = Wire.receive(mut incoming, timeout)?
+    if n == 0 { return 0 }
+    let at: u64 = std.sys.Clock.now()
+    let count: u64 = 0
+    for b in incoming.view_of() {
+        if s.parser.feed(b) is .Some(msg) {
+            absorb(mut s, msg, at)
+            count += 1
+        }
+    }
+    count
+}
+
+/// Pumps until `done(s)` holds or `limit` passes on `std.sys.Clock`.
+priv fn pump_until_ready(mut s: BoardState, limit: std.time.Duration) -> bool needs { Wire, std.sys.Clock } fails { Error } {
+    let start: u64 = std.sys.Clock.now()
+    let budget: u64 = limit.ns.to_u64()
+    loop {
+        if s.ready { return true }
+        if std.sys.Clock.now() - start >= budget { return false }
+        let _ = pump(mut s, std.time.millis(50))?
+    }
+}
+
+priv fn pump_until_seen(mut s: BoardState, port: u64, limit: std.time.Duration) -> bool needs { Wire, std.sys.Clock } fails { Error } {
+    let start: u64 = std.sys.Clock.now()
+    let budget: u64 = limit.ns.to_u64()
+    loop {
+        if s.seen[port] { return true }
+        if std.sys.Clock.now() - start >= budget { return false }
+        let _ = pump(mut s, std.time.millis(50))?
+    }
+}
+
+/// Waits for the board's version message, asking for it if it did not come on its own.
+priv fn ensure_ready(mut s: BoardState) needs { Wire, std.sys.Clock } fails { Error } {
+    if s.ready { return }
+    if pump_until_ready(mut s, std.time.millis(200))? { return }
+    Wire.send(encode(.Sysex { command: FIRMATA_REPORT_FIRMWARE, data: [] }).view_of())?
+    if !pump_until_ready(mut s, std.time.seconds(5))? { fail .Disconnected }
+}
+
+priv fn ensure_mode(mut s: BoardState, pin: u32, mode: u8) needs { Wire } fails { Error } {
+    let i: u64 = pin.to_u64()
+    if s.modes[i] == mode { return }
+    Wire.send(encode(.PinMode { pin: pin.to_u8(), mode }).view_of())?
+    s.modes[i] = mode
+}
+
+priv fn ensure_reporting(mut s: BoardState, pin: u32) needs { Wire, std.sys.Clock } fails { Error } {
+    let port: u64 = pin.to_u64() / 8
+    if s.reporting[port] { return }
+    Wire.send(encode(.ReportDigital { port: port.to_u8(), on: true }).view_of())?
+    s.reporting[port] = true
+    if !pump_until_seen(mut s, port, std.time.seconds(1))? { fail .Disconnected }
+}
+
+priv fn take_board_edge(mut s: BoardState, line: u32, edge: Edge) -> Option<EdgeEvent> {
+    let kept: Vec<EdgeEvent> = []
+    let found: Option<EdgeEvent> = .None
+    for e in s.edges.view_of() {
+        if found.is_none() && e.line == line && edge_matches(edge, e.rising) {
+            found = .Some(e)
+        } else {
+            kept.push(e)
+        }
+    }
+    s.edges = kept
+    found
+}
+
+priv fn firmata_get(mut s: BoardState, line: u32) -> bool needs { Wire, std.sys.Clock } fails { Error } {
+    check_pin(line)?
+    ensure_ready(mut s)?
+    if !is_input_mode(s.modes[line.to_u64()]) { ensure_mode(mut s, line, MODE_INPUT)? }
+    ensure_reporting(mut s, line)?
+    let _ = pump(mut s, std.time.Duration { ns: 0 })?
+    port_bit(s.ports[line.to_u64() / 8], line.to_u64() % 8)
+}
+
+priv fn firmata_set(mut s: BoardState, line: u32, high: bool) needs { Wire, std.sys.Clock } fails { Error } {
+    check_pin(line)?
+    ensure_ready(mut s)?
+    ensure_mode(mut s, line, MODE_OUTPUT)?
+    Wire.send(encode(.SetDigital { pin: line.to_u8(), high }).view_of())?
+    let port: u64 = line.to_u64() / 8
+    let bit: u16 = 1u16 << (line.to_u64() % 8).to_u16()
+    s.ports[port] = if high { s.ports[port] | bit } else { s.ports[port] & ~bit }
+}
+
+priv fn firmata_wait(mut s: BoardState, line: u32, edge: Edge, timeout: std.time.Duration) -> Option<EdgeEvent> needs { Wire, std.sys.Clock } fails { Error } {
+    check_pin(line)?
+    ensure_ready(mut s)?
+    if !is_input_mode(s.modes[line.to_u64()]) { ensure_mode(mut s, line, MODE_INPUT)? }
+    ensure_reporting(mut s, line)?
+    let start: u64 = std.sys.Clock.now()
+    let budget: u64 = timeout.ns.to_u64()
+    loop {
+        if take_board_edge(mut s, line, edge) is .Some(e) { return .Some(e) }
+        let spent: u64 = std.sys.Clock.now() - start
+        if spent >= budget { return .None }
+        let left: u64 = budget - spent
+        let _ = pump(mut s, std.time.nanos(std.num.min(left, 50_000_000)))?
+    }
+}
+
+/// Servo degrees for a pulse width, assuming the common 0.5 to 2.5 ms range.
+priv fn degrees_for(duty_ns: u64) -> u16 {
+    let us: u64 = duty_ns / 1000
+    if us <= 500 { return 0 }
+    if us >= 2500 { return 180 }
+    ((us - 500) * 180 / 2000).to_u16()
+}
+
+priv fn firmata_pwm(mut s: BoardState, pin: u32, period_ns: u64, duty_ns: u64) needs { Wire, std.sys.Clock } fails { Error } {
+    check_pin(pin)?
+    if period_ns == 0 || duty_ns > period_ns { fail .BadLine { line: pin } }
+    ensure_ready(mut s)?
+    if period_ns == SERVO_PERIOD_NS {
+        ensure_mode(mut s, pin, MODE_SERVO)?
+        Wire.send(encode(.Analog { pin: pin.to_u8(), value: degrees_for(duty_ns) }).view_of())?
+        return
+    }
+    ensure_mode(mut s, pin, MODE_PWM)?
+    let value: u16 = (duty_ns * 255 / period_ns).to_u16()
+    Wire.send(encode(.Analog { pin: pin.to_u8(), value }).view_of())?
+}
+
+/// Pins and PWM of a board running ConfigurableFirmata, over whatever `Wire` the caller
+/// provides: `Serial` for USB, or `FakeBoard` in tests. A 20 ms PWM period means a servo, and
+/// the board's servo mode takes over.
+pub layer Firmata(): Gpio, Pwm needs { Wire, std.sys.Clock } {
+    let st: std.sync.Shared<std.sync.Mutex<BoardState>> = board_init();
+    fn set(line: u32, high: bool) fails { Error } {
+        let r: Result<(), Error> = std.sync.Shared.with_mutex<BoardState, Result<(), Error>>(st, |mut s: BoardState| -> Result<(), Error> { try { firmata_set(mut s, line, high)? } })
+        r?
+    }
+    fn get(line: u32) -> bool fails { Error } {
+        let r: Result<bool, Error> = std.sync.Shared.with_mutex<BoardState, Result<bool, Error>>(st, |mut s: BoardState| -> Result<bool, Error> { try { firmata_get(mut s, line)? } })
+        r?
+    }
+    fn wait_edge(line: u32, edge: Edge, timeout: std.time.Duration) -> Option<EdgeEvent> fails { Error } {
+        let r: Result<Option<EdgeEvent>, Error> = std.sync.Shared.with_mutex<BoardState, Result<Option<EdgeEvent>, Error>>(st, |mut s: BoardState| -> Result<Option<EdgeEvent>, Error> { try { firmata_wait(mut s, line, edge, timeout)? } })
+        r?
+    }
+    fn start(channel: u32, period_ns: u64, duty_ns: u64) fails { Error } {
+        let r: Result<(), Error> = std.sync.Shared.with_mutex<BoardState, Result<(), Error>>(st, |mut s: BoardState| -> Result<(), Error> { try { firmata_pwm(mut s, channel, period_ns, duty_ns)? } })
+        r?
+    }
+    fn stop(channel: u32) fails { Error } {
+        let r: Result<(), Error> = std.sync.Shared.with_mutex<BoardState, Result<(), Error>>(st, |mut s: BoardState| -> Result<(), Error> { try { firmata_pwm(mut s, channel, 1_000_000, 0)? } })
+        r?
+    }
+}

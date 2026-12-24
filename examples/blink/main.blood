@@ -1,0 +1,25 @@
+namespace blink
+
+/// Blinks an LED on GPIO 18 (physical pin 12) ten times on a Raspberry Pi.
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    try {
+        provide { std.sys.Host, vein.GpioSys, vein.Linux } {
+            for _ in 0..10u64 {
+                vein.Gpio.set(18, true)?
+                std.sys.Clock.sleep(std.time.millis(250))
+                vein.Gpio.set(18, false)?
+                std.sys.Clock.sleep(std.time.millis(250))
+            }
+        }
+        0u8
+    } catch {
+        vein.Error.NoChip => {
+            std.sys.Stdio.eprintln("blink: no Raspberry Pi GPIO chip found; set VEIN_GPIOCHIP=/dev/gpiochipN")
+            1u8
+        },
+        e => {
+            std.sys.Stdio.eprintln("blink: $e")
+            1u8
+        },
+    }
+}

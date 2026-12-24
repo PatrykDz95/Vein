@@ -1,0 +1,156 @@
+namespace vein
+
+/// A pin operation that failed: a line the board does not have, a line another program holds,
+/// an OS error code, or a board that stopped answering.
+@derive(Copy, Show, std.Eq)
+pub enum Error {
+    BadLine { line: u32 },
+    Busy { line: u32 },
+    Io { code: i32 },
+    NoChip,
+    Protocol { byte: u8 },
+    Disconnected,
+}
+
+/// Which change of level `Gpio.wait_edge` waits for.
+@derive(Copy, Show, std.Eq)
+pub enum Edge {
+    Rising,
+    Falling,
+    Both,
+}
+
+/// One change of level on an input line, stamped in nanoseconds on the backend's clock.
+@derive(Copy, Show, std.Eq)
+pub struct EdgeEvent {
+    line: u32,
+    rising: bool,
+    at_ns: u64,
+}
+
+/// Digital pins: drive and read logic levels by line number. The same code runs on a
+/// Raspberry Pi (`Linux`), on an ESP32 or Arduino through `Firmata`, or on `Sim` in tests.
+pub service Gpio {
+    /// Drives `line` high or low, making it an output first if it is not one.
+    fn set(line: u32, high: bool) fails { Error };
+    /// Reads `line`, making it an input first if it is not one.
+    fn get(line: u32) -> bool fails { Error };
+    /// Waits up to `timeout` for `edge` on input `line`; `.None` when the time runs out.
+    fn wait_edge(line: u32, edge: Edge, timeout: std.time.Duration) -> Option<EdgeEvent> fails { Error };
+}
+
+/// Test-only control over simulated pins: drive an input as if wired to a button or sensor,
+/// and read back what the code under test wrote.
+pub service SimControl {
+    /// Sets an input's level; a change queues an edge for `Gpio.wait_edge`.
+    fn drive(line: u32, high: bool);
+    /// How many writes the code under test made.
+    fn writes() -> u64;
+    /// Every write so far, oldest first, stamped with `std.sys.Clock.now()`.
+    fn history() -> Vec<Write>;
+}
+
+/// One simulated write: when, which line, which level.
+@derive(Copy, Show)
+pub struct Write {
+    at_ns: u64,
+    line: u32,
+    high: bool,
+}
+
+/// How many lines the simulator has.
+pub const SIM_LINES: u64 = 64
+
+priv struct SimState {
+    levels: Vec<bool>,
+    writes: u64,
+    log: Vec<Write>,
+    edges: Vec<EdgeEvent>,
+}
+
+priv fn sim_init() -> std.sync.Shared<std.sync.Mutex<SimState>> {
+    std.sync.Shared.new_mutex<SimState>(SimState { levels: Vec.filled<bool>(SIM_LINES, false), writes: 0, log: [], edges: [] })
+}
+
+priv fn edge_matches(edge: Edge, rising: bool) -> bool {
+    match edge {
+        .Rising => rising,
+        .Falling => !rising,
+        .Both => true,
+    }
+}
+
+/// Removes and returns the oldest queued edge on `line` that matches `edge`.
+priv fn take_edge(mut m: SimState, line: u32, edge: Edge) -> Option<EdgeEvent> {
+    let kept: Vec<EdgeEvent> = []
+    let found: Option<EdgeEvent> = .None
+    for e in m.edges.view_of() {
+        if found.is_none() && e.line == line && edge_matches(edge, e.rising) {
+            found = .Some(e)
+        } else {
+            kept.push(e)
+        }
+    }
+    m.edges = kept
+    found
+}
+
+/// In-memory pins for tests: 64 lines, all low at start. Writes are stamped with
+/// `std.sys.Clock`, so with `std.sys.Clock.Test` a test can check exact timings.
+pub layer Sim(): Gpio, SimControl needs { std.sys.Clock } {
+    let st: std.sync.Shared<std.sync.Mutex<SimState>> = sim_init();
+    fn set(line: u32, high: bool) fails { Error } {
+        if line.to_u64() >= SIM_LINES { fail .BadLine { line } }
+        let at: u64 = std.sys.Clock.now()
+        std.sync.Shared.with_mutex<SimState, ()>(st, |mut m: SimState| {
+            m.levels[line.to_u64()] = high
+            m.writes += 1
+            m.log.push(Write { at_ns: at, line, high })
+        })
+    }
+    fn get(line: u32) -> bool fails { Error } {
+        if line.to_u64() >= SIM_LINES { fail .BadLine { line } }
+        std.sync.Shared.with_mutex<SimState, bool>(st, |mut m: SimState| -> bool { m.levels[line.to_u64()] })
+    }
+    fn wait_edge(line: u32, edge: Edge, timeout: std.time.Duration) -> Option<EdgeEvent> fails { Error } {
+        if line.to_u64() >= SIM_LINES { fail .BadLine { line } }
+        let got: Option<EdgeEvent> = std.sync.Shared.with_mutex<SimState, Option<EdgeEvent>>(st, |mut m: SimState| -> Option<EdgeEvent> { take_edge(mut m, line, edge) })
+        if got.is_none() { std.sys.Clock.sleep(timeout) }
+        got
+    }
+    fn drive(line: u32, high: bool) {
+        if line.to_u64() >= SIM_LINES { return }
+        let at: u64 = std.sys.Clock.now()
+        std.sync.Shared.with_mutex<SimState, ()>(st, |mut m: SimState| {
+            if m.levels[line.to_u64()] != high {
+                m.edges.push(EdgeEvent { line, rising: high, at_ns: at })
+            }
+            m.levels[line.to_u64()] = high
+        })
+    }
+    fn writes() -> u64 {
+        std.sync.Shared.with_mutex<SimState, u64>(st, |mut m: SimState| -> u64 { m.writes })
+    }
+    fn history() -> Vec<Write> {
+        std.sync.Shared.with_mutex<SimState, Vec<Write>>(st, |mut m: SimState| -> Vec<Write> { m.log.clone() })
+    }
+}
+
+/// The demo's logic: when the motion sensor on `pir` goes high, turn on `led`, keep it on for
+/// `hold`, then turn it off. Returns whether it switched the light on.
+pub fn lamp_step(pir: u32, led: u32, hold: std.time.Duration) -> bool needs { Gpio, std.sys.Clock } fails { Error } {
+    if !Gpio.get(pir)? { return false }
+    Gpio.set(led, true)?
+    std.sys.Clock.sleep(hold)
+    Gpio.set(led, false)?
+    true
+}
+
+/// Waits up to `timeout` for a press (rising edge) on `button`, then toggles `led` once.
+/// Returns the edge it saw, or `.None` when nobody pressed in time.
+pub fn toggle_on_press(button: u32, led: u32, timeout: std.time.Duration) -> Option<EdgeEvent> needs { Gpio } fails { Error } {
+    let .Some(e) = Gpio.wait_edge(button, .Rising, timeout)? else { return .None }
+    let on: bool = Gpio.get(led)?
+    Gpio.set(led, !on)?
+    .Some(e)
+}
