@@ -19,6 +19,9 @@ pub const GPIO_V2_LINE_FLAG_INPUT: u64 = 4
 pub const GPIO_V2_LINE_FLAG_OUTPUT: u64 = 8
 pub const GPIO_V2_LINE_FLAG_EDGE_RISING: u64 = 16
 pub const GPIO_V2_LINE_FLAG_EDGE_FALLING: u64 = 32
+pub const GPIO_V2_LINE_FLAG_BIAS_PULL_UP: u64 = 256
+pub const GPIO_V2_LINE_FLAG_BIAS_PULL_DOWN: u64 = 512
+pub const GPIO_V2_LINE_FLAG_BIAS_DISABLED: u64 = 1024
 /// `GPIO_V2_LINE_ATTR_ID_OUTPUT_VALUES`.
 pub const GPIO_V2_LINE_ATTR_ID_OUTPUT_VALUES: u32 = 2
 /// `GPIO_V2_LINE_EVENT_RISING_EDGE`.
@@ -156,14 +159,33 @@ pub enum LineMode {
     Output { initial: bool },
 }
 
+/// The bias flag for a pull; `.None` asks for no bias at all.
+pub fn bias_flag(pull: Pull) -> u64 {
+    match pull {
+        .None => GPIO_V2_LINE_FLAG_BIAS_DISABLED,
+        .Up => GPIO_V2_LINE_FLAG_BIAS_PULL_UP,
+        .Down => GPIO_V2_LINE_FLAG_BIAS_PULL_DOWN,
+    }
+}
+
+/// The request flags for `mode`; `bias` (from `bias_flag`, or 0 to leave the line's bias as it
+/// is) applies to inputs only.
+pub fn line_flags(mode: LineMode, bias: u64) -> u64 {
+    match mode {
+        .Output { .. } => GPIO_V2_LINE_FLAG_OUTPUT,
+        .InputEdges => GPIO_V2_LINE_FLAG_INPUT | GPIO_V2_LINE_FLAG_EDGE_RISING | GPIO_V2_LINE_FLAG_EDGE_FALLING | bias,
+        .Input => GPIO_V2_LINE_FLAG_INPUT | bias,
+    }
+}
+
 /// Asks the chip open as `chip_fd` for line `offset` in `mode`. Returns the line's descriptor.
 pub fn request_line(chip_fd: i32, offset: u32, mode: LineMode) -> i32 needs { GpioSys } fails { std.os.Errno } {
-    let flags: u64 = match mode {
-        .Output { .. } => GPIO_V2_LINE_FLAG_OUTPUT,
-        .InputEdges => GPIO_V2_LINE_FLAG_INPUT | GPIO_V2_LINE_FLAG_EDGE_RISING | GPIO_V2_LINE_FLAG_EDGE_FALLING,
-        .Input => GPIO_V2_LINE_FLAG_INPUT,
-    }
-    let req: LineRequest = empty_request(flags)
+    request_line_biased(chip_fd, offset, mode, 0)?
+}
+
+/// `request_line` with a bias flag for inputs (see `line_flags`).
+pub fn request_line_biased(chip_fd: i32, offset: u32, mode: LineMode, bias: u64) -> i32 needs { GpioSys } fails { std.os.Errno } {
+    let req: LineRequest = empty_request(line_flags(mode, bias))
     req.offsets[0] = offset
     req.num_lines = 1
     if mode is .Output { initial } {
@@ -192,6 +214,8 @@ priv struct LineSlot {
     fd: i32,
     output: bool,
     edges: bool,
+    /// The bias flag `input` asked for, kept when the line is requested again; 0 for none asked.
+    bias: u64,
 }
 
 priv struct LinuxState {
@@ -240,13 +264,28 @@ priv fn ensure_line(mut s: LinuxState, line: u32, mode: LineMode) -> i32 needs {
             return slot.fd
         }
         let _ = GpioSys.close(slot.fd) ?? 0
-        let fd: i32 = request_line(s.chip, line, mode) catch { e => fail line_error(e, line) }
-        s.lines[i] = LineSlot { line, fd, output, edges }
+        let fd: i32 = request_line_biased(s.chip, line, mode, slot.bias) catch { e => fail line_error(e, line) }
+        s.lines[i] = LineSlot { line, fd, output, edges, bias: slot.bias }
         return fd
     }
     let fd: i32 = request_line(s.chip, line, mode) catch { e => fail line_error(e, line) }
-    s.lines.push(LineSlot { line, fd, output, edges })
+    s.lines.push(LineSlot { line, fd, output, edges, bias: 0 })
     fd
+}
+
+/// Requests `line` as an input with `bias`, keeping edge detection if it had it.
+priv fn ensure_bias(mut s: LinuxState, line: u32, bias: u64) needs { GpioSys } fails { Error } {
+    if find_slot(s, line) is .Some(i) {
+        let slot: LineSlot = s.lines[i]
+        if !slot.output && slot.bias == bias { return }
+        let mode: LineMode = if slot.edges && !slot.output { .InputEdges } else { .Input }
+        let _ = GpioSys.close(slot.fd) ?? 0
+        let fd: i32 = request_line_biased(s.chip, line, mode, bias) catch { e => fail line_error(e, line) }
+        s.lines[i] = LineSlot { line, fd, output: false, edges: mode == .InputEdges, bias }
+        return
+    }
+    let fd: i32 = request_line_biased(s.chip, line, .Input, bias) catch { e => fail line_error(e, line) }
+    s.lines.push(LineSlot { line, fd, output: false, edges: false, bias })
 }
 
 priv fn line_error(e: std.os.Errno, line: u32) -> Error {
@@ -293,6 +332,12 @@ pub layer Linux(): Gpio needs { std.sys.Fs, std.sys.Env, GpioSys } fails { Error
             }
         })
         got?
+    }
+    fn input(line: u32, pull: Pull) fails { Error } {
+        let done: Result<(), Error> = std.sync.Shared.with_mutex<LinuxState, Result<(), Error>>(st, |mut s: LinuxState| -> Result<(), Error> {
+            try { ensure_bias(mut s, line, bias_flag(pull))? }
+        })
+        done?
     }
     fn wait_edge(line: u32, edge: Edge, timeout: std.time.Duration) -> Option<EdgeEvent> fails { Error } {
         let opened: Result<i32, Error> = std.sync.Shared.with_mutex<LinuxState, Result<i32, Error>>(st, |mut s: LinuxState| -> Result<i32, Error> {

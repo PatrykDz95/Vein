@@ -4,13 +4,15 @@ namespace vein
 // from a double click and a long press. Poll it often (every few milliseconds), or wait on it
 // with `next`:
 //
-//   let b = vein.Button.new(4)      // a button from GPIO 4 to ground, with a pull-up
+//   let b = vein.Button.new(4)      // a button from GPIO 4 to ground
 //   match b.next(std.time.seconds(60))? {
 //       .Some(.Click) => ..., .Some(.DoubleClick) => ..., .Some(.LongPress) => ..., _ => {},
 //   }
 //
-// Wiring: a button to ground needs a pull-up resistor (10 kOhm to 3.3 V), or one to 3.3 V a
-// pull-down and `Button.active_high`; `vein.Gpio` sets no internal pulls.
+// Wiring: a button from the pin to ground; the board's internal pull-up keeps it high while
+// open. For a button to 3.3 V use `Button.active_high`, which turns on the pull-down instead.
+// Where the board has no such pull (Firmata has no pull-down), or with `pull` set to false, fit
+// a resistor yourself: 10 kOhm to 3.3 V, or to ground for active-high.
 
 /// What a button did.
 @derive(Copy, Show, std.Eq)
@@ -43,6 +45,8 @@ pub struct Button {
     double_click: std.time.Duration,
     /// How long a press must last to be a long press.
     long_press: std.time.Duration,
+    /// Turn on the board's internal pull (up, or down for active-high) at the first poll.
+    pull: bool,
     started: bool,
     raw: bool,
     raw_since: u64,
@@ -62,6 +66,7 @@ pub fn Button.new(pin: u32) -> Button {
         debounce: std.time.millis(20),
         double_click: std.time.millis(400),
         long_press: std.time.millis(800),
+        pull: true,
         started: false,
         raw: false,
         raw_since: 0,
@@ -91,6 +96,12 @@ pub fn Button.poll(mut b: Button) -> Option<ButtonEvent> needs { Gpio, std.sys.C
     if b.pending is .Some(e) {
         b.pending = .None
         return .Some(e)
+    }
+    if !b.started && b.pull {
+        let pulled: Result<(), Error> = try Gpio.input(b.pin, if b.active_low { Pull.Up } else { Pull.Down })
+        if pulled is .Err(e) {
+            if e != .Unsupported { fail e }
+        }
     }
     let now: u64 = std.sys.Clock.now()
     let level: bool = Gpio.get(b.pin)?

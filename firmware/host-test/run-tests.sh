@@ -128,7 +128,7 @@ VEIN_WATCH_SECONDS=2 "$root/tools/mcu" run "$root/examples/mcublink" tcp:127.0.0
 wait "$sim" || true
 expect "$out/tcp-upload.txt" "bytes sent, the board runs the new program"
 expect "$out/tcp-upload.txt" "board: Hello from Blood!"
-expect "$out/tcp.txt" "received 65"
+expect "$out/tcp.txt" "received $(wc -c < "$root/examples/mcublink/.vein/mcublink.wasm" | tr -d ' ') bytes"
 
 # tools/mcu scan reads boards from avahi-browse; a stand-in prints what avahi would.
 mkdir -p "$out/fakebin"

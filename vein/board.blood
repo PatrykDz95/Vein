@@ -9,7 +9,8 @@ namespace vein
 /// What the firmware does for the program: the hardware calls, in Blood's types. Shareable,
 /// because `BoardClock` builds Blood's own clock on it.
 pub shareable service BoardHal {
-    /// Arduino pin modes: 0 input, 1 output, 2 input with pull-up, 3 input with pull-down.
+    /// Arduino pin modes: 0 input, 1 output, 2 input with pull-up, 3 input with pull-down;
+    /// -38 for a pull-down on a board without one.
     fn pin_mode(pin: u32, mode: u32) -> i32;
     fn digital_write(pin: u32, high: u32) -> i32;
     /// 0 or 1; negative for a pin the board does not have.
@@ -153,6 +154,8 @@ pub const BOARD_PINS: u64 = 128
 priv const MODE_NONE: u32 = 0xFF
 priv const BOARD_INPUT: u32 = 0
 priv const BOARD_OUTPUT: u32 = 1
+priv const BOARD_INPUT_PULLUP: u32 = 2
+priv const BOARD_INPUT_PULLDOWN: u32 = 3
 
 priv struct McuState {
     modes: Vec<u32>,
@@ -169,7 +172,19 @@ priv fn board_mode(st: std.sync.Shared<std.sync.Mutex<McuState>>, pin: u32, mode
         s.modes[i] = mode
         true
     })
-    if changed && BoardHal.pin_mode(pin, mode) < 0 { fail .BadLine { line: pin } }
+    if !changed { return }
+    let code: i32 = BoardHal.pin_mode(pin, mode)
+    if code < 0 {
+        std.sync.Shared.with_mutex<McuState, ()>(st, |mut s: McuState| { s.modes[pin.to_u64()] = MODE_NONE })
+        if code == -38 { fail .Unsupported }
+        fail .BadLine { line: pin }
+    }
+}
+
+/// Makes `pin` an input unless it already is one (with whatever pull it was given).
+priv fn board_input(st: std.sync.Shared<std.sync.Mutex<McuState>>, pin: u32) needs { BoardHal } fails { Error } {
+    let mode: u32 = std.sync.Shared.with_mutex<McuState, u32>(st, |mut s: McuState| -> u32 { s.modes[pin.to_u64()] })
+    if mode == MODE_NONE || mode == BOARD_OUTPUT { board_mode(st, pin, BOARD_INPUT)? }
 }
 
 priv fn edge_code(edge: Edge) -> u32 {
@@ -195,10 +210,15 @@ priv fn board_code(code: i32) -> Error {
     .Io { code: -code }
 }
 
+/// Arduino Wire's status codes, as the errors `LinuxI2c` gives for the same thing: no
+/// acknowledge on the address (2) or on data (3) is `NoAck`, a bus held too long (5) is
+/// ETIMEDOUT, too much data (1) EMSGSIZE, anything else EIO.
 priv fn i2c_status(addr: u8, status: i32) fails { Error } {
     if status == 0 { return }
-    if status == 2 { fail .NoAck { addr } }
-    fail .Io { code: status }
+    if status == 2 || status == 3 { fail .NoAck { addr } }
+    if status == 5 { fail .Io { code: 110 } }
+    if status == 1 { fail .Io { code: 90 } }
+    fail .Io { code: 5 }
 }
 
 /// Everything the board the program runs on can do, over `BoardHal`: pins, PWM, I2C, ADC,
@@ -214,16 +234,18 @@ pub layer Board(): Gpio, Pwm, I2c, Adc, Pulse, Dht, LedStrip, OneWire, Net needs
     }
     fn get(line: u32) -> bool fails { Error } {
         board_pin(line)?
-        let mode: u32 = std.sync.Shared.with_mutex<McuState, u32>(st, |mut s: McuState| -> u32 { s.modes[line.to_u64()] })
-        if mode == MODE_NONE || mode == BOARD_OUTPUT { board_mode(st, line, BOARD_INPUT)? }
+        board_input(st, line)?
         let v: i32 = BoardHal.digital_read(line)
         if v < 0 { fail .BadLine { line } }
         v != 0
     }
+    fn input(line: u32, pull: Pull) fails { Error } {
+        board_pin(line)?
+        board_mode(st, line, match pull { .None => BOARD_INPUT, .Up => BOARD_INPUT_PULLUP, .Down => BOARD_INPUT_PULLDOWN })?
+    }
     fn wait_edge(line: u32, edge: Edge, timeout: std.time.Duration) -> Option<EdgeEvent> fails { Error } {
         board_pin(line)?
-        let mode: u32 = std.sync.Shared.with_mutex<McuState, u32>(st, |mut s: McuState| -> u32 { s.modes[line.to_u64()] })
-        if mode == MODE_NONE || mode == BOARD_OUTPUT { board_mode(st, line, BOARD_INPUT)? }
+        board_input(st, line)?
         let got: i32 = BoardHal.wait_edge(line, edge_code(edge), timeout_ms(timeout))
         if got < 0 { return .None }
         .Some(EdgeEvent { line, rising: got == 1, at_ns: BoardHal.micros() * 1000 })
@@ -262,7 +284,7 @@ pub layer Board(): Gpio, Pwm, I2c, Adc, Pulse, Dht, LedStrip, OneWire, Net needs
     fn bits() -> u32 { BoardHal.analog_bits() }
     fn measure(pin: u32, high: bool, timeout: std.time.Duration) -> Option<u64> fails { Error } {
         board_pin(pin)?
-        board_mode(st, pin, BOARD_INPUT)?
+        board_input(st, pin)?
         let us: i64 = if timeout.ns <= 0 { 0 } else { std.num.min((timeout.ns + 999) / 1000, 4_000_000_000) }
         let got: i64 = BoardHal.pulse_in(pin, if high { 1u32 } else { 0u32 }, us.to_u32())
         if got == -38 { fail .Unsupported }

@@ -38,6 +38,15 @@ pub enum Edge {
     Both,
 }
 
+/// An input's internal resistor: none, to the supply (`Up`: an open input reads high, as for a
+/// button to ground) or to ground (`Down`).
+@derive(Copy, Show, std.Eq)
+pub enum Pull {
+    None,
+    Up,
+    Down,
+}
+
 /// One change of level on an input line, stamped in nanoseconds on the backend's clock.
 @derive(Copy, Show, std.Eq)
 pub struct EdgeEvent {
@@ -53,6 +62,9 @@ pub service Gpio {
     fn set(line: u32, high: bool) fails { Error };
     /// Reads `line`, making it an input first if it is not one.
     fn get(line: u32) -> bool fails { Error };
+    /// Makes `line` an input with `pull` (`None` turns the board's pull off); `get` and
+    /// `wait_edge` keep it. Fails `Unsupported` where the hardware has no such pull.
+    fn input(line: u32, pull: Pull) fails { Error };
     /// Waits up to `timeout` for `edge` on input `line`; `.None` when the time runs out.
     fn wait_edge(line: u32, edge: Edge, timeout: std.time.Duration) -> Option<EdgeEvent> fails { Error };
 }
@@ -66,6 +78,10 @@ pub service SimControl {
     fn writes() -> u64;
     /// Every write so far, oldest first, stamped with `std.sys.Clock.now()`.
     fn history() -> Vec<Write>;
+    /// The pull the code under test asked for on `line`.
+    fn pull_of(line: u32) -> Pull;
+    /// While `held`, `line` belongs to someone else: every operation on it fails `Busy`.
+    fn hold(line: u32, held: bool);
 }
 
 /// One simulated write: when, which line, which level.
@@ -84,10 +100,28 @@ priv struct SimState {
     writes: u64,
     log: Vec<Write>,
     edges: Vec<EdgeEvent>,
+    pulls: Vec<Pull>,
+    driven: Vec<bool>,
+    held: Vec<bool>,
 }
 
 priv fn sim_init() -> std.sync.Shared<std.sync.Mutex<SimState>> {
-    std.sync.Shared.new_mutex<SimState>(SimState { levels: Vec.filled<bool>(SIM_LINES, false), writes: 0, log: [], edges: [] })
+    std.sync.Shared.new_mutex<SimState>(SimState {
+        levels: Vec.filled<bool>(SIM_LINES, false),
+        writes: 0,
+        log: [],
+        edges: [],
+        pulls: Vec.filled<Pull>(SIM_LINES, Pull.None),
+        driven: Vec.filled<bool>(SIM_LINES, false),
+        held: Vec.filled<bool>(SIM_LINES, false),
+    })
+}
+
+/// Fails `BadLine` past the last line and `Busy` on a held one.
+priv fn sim_line(st: std.sync.Shared<std.sync.Mutex<SimState>>, line: u32) fails { Error } {
+    if line.to_u64() >= SIM_LINES { fail .BadLine { line } }
+    let held: bool = std.sync.Shared.with_mutex<SimState, bool>(st, |mut m: SimState| -> bool { m.held[line.to_u64()] })
+    if held { fail .Busy { line } }
 }
 
 priv fn edge_matches(edge: Edge, rising: bool) -> bool {
@@ -114,11 +148,12 @@ priv fn take_edge(mut m: SimState, line: u32, edge: Edge) -> Option<EdgeEvent> {
 }
 
 /// In-memory pins for tests: 64 lines, all low at start. Writes are stamped with
-/// `std.sys.Clock`, so with `std.sys.Clock.Test` a test can check exact timings.
+/// `std.sys.Clock`, so with `std.sys.Clock.Test` a test can check exact timings. An input with
+/// a pull that the test has not driven reads the pulled level.
 pub layer Sim(): Gpio, SimControl needs { std.sys.Clock } {
     let st: std.sync.Shared<std.sync.Mutex<SimState>> = sim_init();
     fn set(line: u32, high: bool) fails { Error } {
-        if line.to_u64() >= SIM_LINES { fail .BadLine { line } }
+        sim_line(st, line)?
         let at: u64 = std.sys.Clock.now()
         std.sync.Shared.with_mutex<SimState, ()>(st, |mut m: SimState| {
             m.levels[line.to_u64()] = high
@@ -127,11 +162,22 @@ pub layer Sim(): Gpio, SimControl needs { std.sys.Clock } {
         })
     }
     fn get(line: u32) -> bool fails { Error } {
-        if line.to_u64() >= SIM_LINES { fail .BadLine { line } }
+        sim_line(st, line)?
         std.sync.Shared.with_mutex<SimState, bool>(st, |mut m: SimState| -> bool { m.levels[line.to_u64()] })
     }
+    fn input(line: u32, pull: Pull) fails { Error } {
+        sim_line(st, line)?
+        std.sync.Shared.with_mutex<SimState, ()>(st, |mut m: SimState| {
+            let i: u64 = line.to_u64()
+            m.pulls[i] = pull
+            if !m.driven[i] {
+                if pull == .Up { m.levels[i] = true }
+                if pull == .Down { m.levels[i] = false }
+            }
+        })
+    }
     fn wait_edge(line: u32, edge: Edge, timeout: std.time.Duration) -> Option<EdgeEvent> fails { Error } {
-        if line.to_u64() >= SIM_LINES { fail .BadLine { line } }
+        sim_line(st, line)?
         let got: Option<EdgeEvent> = std.sync.Shared.with_mutex<SimState, Option<EdgeEvent>>(st, |mut m: SimState| -> Option<EdgeEvent> { take_edge(mut m, line, edge) })
         if got.is_none() { std.sys.Clock.sleep(timeout) }
         got
@@ -144,6 +190,7 @@ pub layer Sim(): Gpio, SimControl needs { std.sys.Clock } {
                 m.edges.push(EdgeEvent { line, rising: high, at_ns: at })
             }
             m.levels[line.to_u64()] = high
+            m.driven[line.to_u64()] = true
         })
     }
     fn writes() -> u64 {
@@ -151,6 +198,14 @@ pub layer Sim(): Gpio, SimControl needs { std.sys.Clock } {
     }
     fn history() -> Vec<Write> {
         std.sync.Shared.with_mutex<SimState, Vec<Write>>(st, |mut m: SimState| -> Vec<Write> { m.log.clone() })
+    }
+    fn pull_of(line: u32) -> Pull {
+        if line.to_u64() >= SIM_LINES { return .None }
+        std.sync.Shared.with_mutex<SimState, Pull>(st, |mut m: SimState| -> Pull { m.pulls[line.to_u64()] })
+    }
+    fn hold(line: u32, held: bool) {
+        if line.to_u64() >= SIM_LINES { return }
+        std.sync.Shared.with_mutex<SimState, ()>(st, |mut m: SimState| { m.held[line.to_u64()] = held })
     }
 }
 

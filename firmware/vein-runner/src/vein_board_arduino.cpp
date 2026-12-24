@@ -68,6 +68,8 @@ extern "C" int32_t vb_pin_mode(uint32_t pin, uint32_t mode) {
         case 2: pinMode(pin, INPUT_PULLUP); break;
 #if defined(ESP32) || defined(ARDUINO_ARCH_RP2040)
         case 3: pinMode(pin, INPUT_PULLDOWN); break;
+#else
+        case 3: return VEIN_UNSUPPORTED;  // no pull-down on this board: vein.Error.Unsupported
 #endif
         default: pinMode(pin, INPUT); break;
     }

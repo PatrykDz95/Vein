@@ -56,6 +56,8 @@ pub service SpiBench {
     fn sent() -> Vec<u8>;
     /// How many transfers there were.
     fn transfers() -> u64;
+    /// Fault: transfers fail (EIO) after `n` more succeed.
+    fn fail_after(n: u64);
 }
 
 priv struct SpiSimState {
@@ -63,13 +65,20 @@ priv struct SpiSimState {
     next: u64,
     sent: Vec<u8>,
     count: u64,
+    budget: i64,
 }
 
 /// A device in memory: answers from the `SpiBench.respond` queue, zeros once it runs dry.
 pub layer SpiSim(): Spi, SpiBench {
-    let st: std.sync.Shared<std.sync.Mutex<SpiSimState>> = std.sync.Shared.new_mutex<SpiSimState>(SpiSimState { replies: [], next: 0, sent: [], count: 0 });
+    let st: std.sync.Shared<std.sync.Mutex<SpiSimState>> = std.sync.Shared.new_mutex<SpiSimState>(SpiSimState { replies: [], next: 0, sent: [], count: 0, budget: -1 });
     fn transfer(tx: [u8], mut rx: [u8]) fails { Error } {
         if tx.len() != rx.len() { fail .Io { code: EINVAL } }
+        let failing: bool = std.sync.Shared.with_mutex<SpiSimState, bool>(st, |mut s: SpiSimState| -> bool {
+            if s.budget == 0 { return true }
+            if s.budget > 0 { s.budget -= 1 }
+            false
+        })
+        if failing { fail .Io { code: 5 } }
         let got: Vec<u8> = std.sync.Shared.with_mutex<SpiSimState, Vec<u8>>(st, |mut s: SpiSimState| -> Vec<u8> {
             let out: Vec<u8> = []
             for b in tx {
@@ -96,6 +105,9 @@ pub layer SpiSim(): Spi, SpiBench {
     }
     fn transfers() -> u64 {
         std.sync.Shared.with_mutex<SpiSimState, u64>(st, |mut s: SpiSimState| -> u64 { s.count })
+    }
+    fn fail_after(n: u64) {
+        std.sync.Shared.with_mutex<SpiSimState, ()>(st, |mut s: SpiSimState| { s.budget = n.to_i64() })
     }
 }
 

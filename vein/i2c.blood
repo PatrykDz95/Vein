@@ -67,6 +67,43 @@ pub service I2cBench {
     fn transactions() -> u64;
     /// The bytes of every write that reached the device at `addr`, one entry per transaction.
     fn writes_to(addr: u8) -> Vec<Vec<u8>>;
+    /// Fault: the device at `addr` acknowledges `n` more transactions, then stops answering
+    /// (`NoAck`), as if it came loose.
+    fn fail_after(addr: u8, n: u64);
+    /// Fault: while `held`, something holds the bus: every transaction times out (ETIMEDOUT).
+    fn hold_bus(held: bool);
+}
+
+/// What a transaction on a held bus fails with: ETIMEDOUT, as Linux and the board report it.
+pub const I2C_HELD: Error = Error.Io { code: 110 }
+
+/// Transactions an I2C device has left before it stops answering.
+@derive(Copy)
+priv struct I2cBudget {
+    addr: u8,
+    left: u64,
+}
+
+/// Whether the device at `addr` still answers, using up one transaction of its budget.
+priv fn budget_take(mut budgets: Vec<I2cBudget>, addr: u8) -> bool {
+    for i in 0..budgets.len() {
+        if budgets[i].addr == addr {
+            if budgets[i].left == 0 { return false }
+            budgets[i].left -= 1
+            return true
+        }
+    }
+    true
+}
+
+priv fn budget_set(mut budgets: Vec<I2cBudget>, addr: u8, n: u64) {
+    for i in 0..budgets.len() {
+        if budgets[i].addr == addr {
+            budgets[i].left = n
+            return
+        }
+    }
+    budgets.push(I2cBudget { addr, left: n })
 }
 
 priv struct SimDevice {
@@ -79,6 +116,20 @@ priv struct I2cSimState {
     devices: Vec<SimDevice>,
     count: u64,
     log: Vec<I2cLogged>,
+    budgets: Vec<I2cBudget>,
+    held: bool,
+}
+
+/// The device at `addr`, if it is attached and still answering.
+priv fn sim_device(mut s: I2cSimState, addr: u8) -> Option<u64> {
+    let .Some(i) = find_device(s.devices, addr) else { return .None }
+    if !budget_take(mut s.budgets, addr) { return .None }
+    .Some(i)
+}
+
+priv fn bus_held(st: std.sync.Shared<std.sync.Mutex<I2cSimState>>) fails { Error } {
+    let held: bool = std.sync.Shared.with_mutex<I2cSimState, bool>(st, |mut s: I2cSimState| -> bool { s.held })
+    if held { fail I2C_HELD }
 }
 
 priv struct I2cLogged {
@@ -132,11 +183,12 @@ priv fn copy_into(mut into: [u8], bytes: Vec<u8>) {
 /// Devices in memory. Start with `I2cBench.attach`; a missing address fails `NoAck`, like a
 /// real bus with nothing on it.
 pub layer I2cSim(): I2c, I2cBench {
-    let st: std.sync.Shared<std.sync.Mutex<I2cSimState>> = std.sync.Shared.new_mutex<I2cSimState>(I2cSimState { devices: [], count: 0, log: [] });
+    let st: std.sync.Shared<std.sync.Mutex<I2cSimState>> = std.sync.Shared.new_mutex<I2cSimState>(I2cSimState { devices: [], count: 0, log: [], budgets: [], held: false });
     fn write(addr: u8, bytes: [u8]) fails { Error } {
         check_addr(addr)?
+        bus_held(st)?
         let ok: bool = std.sync.Shared.with_mutex<I2cSimState, bool>(st, |mut s: I2cSimState| -> bool {
-            let .Some(i) = find_device(s.devices, addr) else { return false }
+            let .Some(i) = sim_device(mut s, addr) else { return false }
             device_write(mut s.devices[i], bytes)
             s.log.push(I2cLogged { addr, bytes: bytes_of(bytes) })
             s.count += 1
@@ -146,9 +198,10 @@ pub layer I2cSim(): I2c, I2cBench {
     }
     fn read(addr: u8, mut into: [u8]) fails { Error } {
         check_addr(addr)?
+        bus_held(st)?
         let n: u64 = into.len()
         let got: Option<Vec<u8>> = std.sync.Shared.with_mutex<I2cSimState, Option<Vec<u8>>>(st, |mut s: I2cSimState| -> Option<Vec<u8>> {
-            let .Some(i) = find_device(s.devices, addr) else { return .None }
+            let .Some(i) = sim_device(mut s, addr) else { return .None }
             s.count += 1
             .Some(device_read(mut s.devices[i], n))
         })
@@ -157,9 +210,10 @@ pub layer I2cSim(): I2c, I2cBench {
     }
     fn write_read(addr: u8, tx: [u8], mut rx: [u8]) fails { Error } {
         check_addr(addr)?
+        bus_held(st)?
         let n: u64 = rx.len()
         let got: Option<Vec<u8>> = std.sync.Shared.with_mutex<I2cSimState, Option<Vec<u8>>>(st, |mut s: I2cSimState| -> Option<Vec<u8>> {
-            let .Some(i) = find_device(s.devices, addr) else { return .None }
+            let .Some(i) = sim_device(mut s, addr) else { return .None }
             device_write(mut s.devices[i], tx)
             s.log.push(I2cLogged { addr, bytes: bytes_of(tx) })
             s.count += 1
@@ -198,6 +252,12 @@ pub layer I2cSim(): I2c, I2cBench {
             }
             out
         })
+    }
+    fn fail_after(addr: u8, n: u64) {
+        std.sync.Shared.with_mutex<I2cSimState, ()>(st, |mut s: I2cSimState| { budget_set(mut s.budgets, addr, n) })
+    }
+    fn hold_bus(held: bool) {
+        std.sync.Shared.with_mutex<I2cSimState, ()>(st, |mut s: I2cSimState| { s.held = held })
     }
 }
 

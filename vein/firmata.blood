@@ -346,6 +346,14 @@ priv fn firmata_get(mut s: BoardState, line: u32) -> bool needs { Wire, std.sys.
     port_bit(s.ports[line.to_u64() / 8], line.to_u64() % 8)
 }
 
+/// Firmata has a pull-up mode (PIN_MODE_PULLUP) but no pull-down.
+priv fn firmata_input(mut s: BoardState, line: u32, pull: Pull) needs { Wire, std.sys.Clock } fails { Error } {
+    check_pin(line)?
+    if pull == .Down { fail .Unsupported }
+    ensure_ready(mut s)?
+    ensure_mode(mut s, line, if pull == .Up { MODE_PULLUP } else { MODE_INPUT })?
+}
+
 priv fn firmata_set(mut s: BoardState, line: u32, high: bool) needs { Wire, std.sys.Clock } fails { Error } {
     check_pin(line)?
     ensure_ready(mut s)?
@@ -481,6 +489,10 @@ pub layer Firmata(): Gpio, Pwm, I2c needs { Wire, std.sys.Clock } {
     }
     fn wait_edge(line: u32, edge: Edge, timeout: std.time.Duration) -> Option<EdgeEvent> fails { Error } {
         let r: Result<Option<EdgeEvent>, Error> = std.sync.Shared.with_mutex<BoardState, Result<Option<EdgeEvent>, Error>>(st, |mut s: BoardState| -> Result<Option<EdgeEvent>, Error> { try { firmata_wait(mut s, line, edge, timeout)? } })
+        r?
+    }
+    fn input(line: u32, pull: Pull) fails { Error } {
+        let r: Result<(), Error> = std.sync.Shared.with_mutex<BoardState, Result<(), Error>>(st, |mut s: BoardState| -> Result<(), Error> { try { firmata_input(mut s, line, pull)? } })
         r?
     }
     fn start(channel: u32, period_ns: u64, duty_ns: u64) fails { Error } {
