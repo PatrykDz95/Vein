@@ -117,7 +117,9 @@ For readings and inputs, on any backend:
   from a double click and a long press (`b.next(timeout)?` or `b.poll()?`).
 
 And for the network, over `vein.Net`: an **MQTT 3.1.1** client (`vein.Mqtt.connect`, `publish`,
-`subscribe`, `poll`; QoS 0) and **HTTP/1.0** `vein.http_get` and `vein.http_post`. Plain TCP only:
+`subscribe`, `poll`; QoS 0, last will) and **HTTP/1.0** `vein.http_get` and `vein.http_post`.
+**Home Assistant** finds Vein sensors by itself: `m.announce(...)` publishes MQTT discovery
+configs, and `vein.Mqtt.connect_available` keeps the device's online/offline state. Plain TCP only:
 no TLS yet, so keep them on your own network (a local broker such as Mosquitto or Home Assistant's).
 
 Also: a Firmata protocol parser and encoder (`vein.Parser`, `vein.encode`). SPI and I2C transfers

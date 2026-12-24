@@ -172,7 +172,9 @@ pub fn report(reading: str) needs { vein.Net, std.sys.Clock, vein.BoardHal } fai
 }
 ```
 
-`examples/mcunet` publishes BME280 readings to a broker every 10 seconds. A program can test
+`examples/mcunet` publishes BME280 readings to a broker every 10 seconds, and announces them to
+Home Assistant (MQTT discovery), so with HA's Mosquitto add-on the board shows up as a device with
+three sensors and an online/offline state, with nothing to configure in HA. A program can test
 these against `vein.BoardSim`, which records what was sent and replays what you queue with
 `net_reply`; on your computer the same code runs with `vein.HostNet`.
 

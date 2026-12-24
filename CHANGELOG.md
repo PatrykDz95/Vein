@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Home Assistant MQTT discovery (`vein/homeassistant.blood`): `HaDevice`, `HaSensor`,
+  `ha_config_topic`, `ha_sensor_config`, `Mqtt.announce`; `Mqtt.connect_available` sets a last
+  will ("offline", retained) and publishes "online"
+- MQTT last will: `MqttWill`, `Mqtt.connect_with_will`; a refused MQTT connection is now closed
+  instead of leaked
+- `examples/mcunet` announces its sensors to Home Assistant; the fake broker in the board tests
+  shows retained messages and wills
 - Reading filters (`vein/filters.blood`): `MovingAverage`, `Median`, `Ema`, `Delta`, `Throttle` and
   `calibrate_linear`, on whole numbers
 - `vein.Button` (`vein/button.blood`): debounce, click, double click, long press and release, as
