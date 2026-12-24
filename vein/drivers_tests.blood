@@ -1,0 +1,47 @@
+namespace vein
+
+test "MPU6050 decodes 1 g, 1 °/s and 36.53 °C" {
+    let b: [u8; 14] = [0x40u8, 0x00u8, 0u8, 0u8, 0xC0u8, 0x00u8, 0u8, 0u8, 0u8, 131u8, 0u8, 0u8, 0u8, 0u8]
+    let r = vein.mpu6050_decode(b)
+    assert r.ax_mg == 1000 && r.az_mg == -1000 && r.gx_mdps == 1000 && r.centi_celsius == 3653
+}
+
+test "MPU6050 wakes up and reads over I2C" {
+    provide { vein.I2cSim } {
+        vein.I2cBench.attach(0x68, 256)
+        vein.I2cBench.poke(0x68, 0x75, 0x68)
+        vein.I2cBench.poke(0x68, 0x6B, 0x40)
+        vein.I2cBench.poke(0x68, 0x3B, 0x40)
+        vein.mpu6050_open(0x68)?
+        assert vein.I2cBench.peek(0x68, 0x6B) == 0
+        assert vein.mpu6050_read(0x68)?.ax_mg == 1000
+    }
+}
+
+test "BH1750: 300 counts is 250 lx" {
+    provide { vein.I2cSim } {
+        vein.I2cBench.attach(0x23, 256)
+        vein.I2cBench.poke(0x23, 0x10, 0x01)
+        vein.I2cBench.poke(0x23, 0x11, 0x2C)
+        vein.bh1750_open(0x23)?
+        assert vein.bh1750_lux(0x23)? == 250
+    }
+}
+
+test "PCA9685 prescaler for 50 Hz and 1 kHz" {
+    assert vein.pca9685_prescale(50) == 121
+    assert vein.pca9685_prescale(1000) == 5
+}
+
+test "a servo on a PCA9685 channel through vein.Pwm" {
+    provide { vein.I2cSim, std.sys.Clock.Test } {
+        vein.I2cBench.attach(0x40, 256)
+        provide { vein.Pca9685Pwm(0x40) } {
+            vein.servo_angle(vein.Servo { channel: 3, min_us: 500, max_us: 2500 }, 90)?
+        }
+        assert vein.I2cBench.peek(0x40, 0xFE) == 121
+        // channel 3: 1.5 ms of 20 ms is 307 of 4096
+        assert vein.I2cBench.peek(0x40, 0x06 + 12 + 2) == 0x33
+        assert vein.I2cBench.peek(0x40, 0x06 + 12 + 3) == 0x01
+    }
+}

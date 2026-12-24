@@ -28,6 +28,22 @@ pub service BoardBench {
     fn logs() -> Vec<str>;
     /// The board's clock.
     fn now_us() -> u64;
+    /// What `pulse_in` measures on `pin` (microseconds; negative for no pulse).
+    fn set_pulse(pin: u32, us: i64);
+    /// The frame every DHT read returns; an empty one means no sensor answers.
+    fn set_dht(frame: [u8]);
+    /// The last colours sent to the strip on `pin`.
+    fn strip_of(pin: u32) -> Vec<u8>;
+    /// Puts a DS18B20 reading `centi_celsius` on `pin`'s 1-Wire bus.
+    fn attach_ds18b20(pin: u32, centi_celsius: i32);
+    /// Queues bytes the network peer sends; with `then_close`, the peer closes once they are read.
+    fn net_reply(bytes: [u8], then_close: bool);
+    /// Every byte the program sent over the network.
+    fn net_sent() -> Vec<u8>;
+    /// "host:port" of every connection the program opened.
+    fn net_hosts() -> Vec<str>;
+    /// Takes the board off the network (connects fail `NoNetwork`) or puts it back.
+    fn set_online(on: bool);
 }
 
 /// One digital write on the simulated board.
@@ -65,6 +81,18 @@ priv struct BoardSimState {
     spi_next: u64,
     spi_sent: Vec<u8>,
     lines: Vec<str>,
+    pulses: Vec<i64>,
+    dht_frame: Vec<u8>,
+    strips: Vec<Vec<u8>>,
+    ow_pin: u32,
+    ow_pad: Vec<u8>,
+    ow_state: u32,
+    ow_cursor: u64,
+    net_queue: Vec<u8>,
+    net_close: bool,
+    net_out: Vec<u8>,
+    net_log: Vec<str>,
+    online: bool,
 }
 
 priv fn board_sim_init() -> std.sync.Shared<std.sync.Mutex<BoardSimState>> {
@@ -81,6 +109,18 @@ priv fn board_sim_init() -> std.sync.Shared<std.sync.Mutex<BoardSimState>> {
         spi_next: 0,
         spi_sent: [],
         lines: [],
+        pulses: Vec.filled<i64>(BOARD_PINS, -1),
+        dht_frame: [],
+        strips: [],
+        ow_pin: 0xFFFF,
+        ow_pad: [],
+        ow_state: 0,
+        ow_cursor: 0,
+        net_queue: [],
+        net_close: false,
+        net_out: [],
+        net_log: [],
+        online: true,
     })
 }
 
@@ -124,6 +164,30 @@ priv fn sim_wait_edge(mut s: BoardSimState, pin: u32, edge: u32, timeout_ms: u32
         if now != was {
             if (now && edge != 1) || (!now && edge != 0) { return if now { 1 } else { 0 } }
             was = now
+        }
+    }
+}
+
+/// A DS18B20 scratchpad holding `centi_celsius` at 12-bit resolution, CRC included.
+pub fn ds18b20_scratchpad(centi_celsius: i32) -> Vec<u8> {
+    let raw: i32 = centi_celsius * 16 / 100
+    let r: u16 = raw.to_i16().to_u16()
+    let pad: Vec<u8> = [(r & 0xFF).to_u8(), (r >> 8).to_u8(), 0x4Bu8, 0x46u8, 0x7Fu8, 0xFFu8, 0x0Cu8, 0x10u8]
+    pad.push(dallas_crc8(pad.view_of()))
+    pad
+}
+
+// 1-Wire states of the simulated DS18B20: 0 idle, 1 expecting a ROM command, 2 a function
+// command, 3 reading the scratchpad.
+priv fn ow_byte(mut s: BoardSimState, b: u8) {
+    if s.ow_state == 1 {
+        s.ow_state = if b == 0xCC { 2 } else { 0 }
+    } else if s.ow_state == 2 {
+        if b == 0xBE {
+            s.ow_state = 3
+            s.ow_cursor = 0
+        } else {
+            s.ow_state = 0
         }
     }
 }
@@ -214,6 +278,99 @@ pub layer BoardSim(): BoardHal, BoardBench {
         std.sync.Shared.with_mutex<BoardSimState, ()>(st, |mut s: BoardSimState| { s.lines.push(line) })
     }
     fn led_pin() -> i32 { 2 }
+    fn pulse_in(pin: u32, level: u32, timeout_us: u32) -> i64 {
+        if pin.to_u64() >= BOARD_PINS { return -1 }
+        std.sync.Shared.with_mutex<BoardSimState, i64>(st, |mut s: BoardSimState| -> i64 {
+            let us: i64 = s.pulses[pin.to_u64()]
+            s.now_us += if us < 0 { timeout_us.to_u64() } else { us.to_u64() }
+            us
+        })
+    }
+    fn dht(pin: u32, model: u32, mut frame: [u8]) -> i32 {
+        let f: Vec<u8> = std.sync.Shared.with_mutex<BoardSimState, Vec<u8>>(st, |mut s: BoardSimState| -> Vec<u8> {
+            s.now_us += 25_000
+            s.dht_frame.clone()
+        })
+        if f.len() < 5 || frame.len() < 5 { return -1 }
+        for i in 0..5u64 { frame[i] = f[i] }
+        0
+    }
+    fn ws2812(pin: u32, grb: [u8]) -> i32 {
+        if pin.to_u64() >= BOARD_PINS { return -1 }
+        let data: Vec<u8> = bytes_of(grb)
+        std.sync.Shared.with_mutex<BoardSimState, i32>(st, |mut s: BoardSimState| -> i32 {
+            while s.strips.len() <= pin.to_u64() { s.strips.push([]) }
+            s.strips[pin.to_u64()] = data
+            0
+        })
+    }
+    fn ow_reset(pin: u32) -> i32 {
+        std.sync.Shared.with_mutex<BoardSimState, i32>(st, |mut s: BoardSimState| -> i32 {
+            if pin != s.ow_pin { return 0 }
+            s.ow_state = 1
+            1
+        })
+    }
+    fn ow_write(pin: u32, bytes: [u8], power: u32) -> i32 {
+        std.sync.Shared.with_mutex<BoardSimState, i32>(st, |mut s: BoardSimState| -> i32 {
+            if pin == s.ow_pin {
+                for b in bytes { ow_byte(mut s, b) }
+            }
+            0
+        })
+    }
+    fn ow_read(pin: u32, mut bytes: [u8]) -> i32 {
+        let n: u64 = bytes.len()
+        let got: Vec<u8> = std.sync.Shared.with_mutex<BoardSimState, Vec<u8>>(st, |mut s: BoardSimState| -> Vec<u8> {
+            let out: Vec<u8> = []
+            for _ in 0..n {
+                if pin == s.ow_pin && s.ow_state == 3 && s.ow_cursor < s.ow_pad.len() {
+                    out.push(s.ow_pad[s.ow_cursor])
+                    s.ow_cursor += 1
+                } else {
+                    out.push(0xFFu8)
+                }
+            }
+            out
+        })
+        copy_into(mut bytes, got)
+        0
+    }
+    fn tcp_connect(host: [u8], port: u32, timeout_ms: u32) -> i32 {
+        let name: str = std.bytes.to_str(host) ?? "?"
+        std.sync.Shared.with_mutex<BoardSimState, i32>(st, |mut s: BoardSimState| -> i32 {
+            if !s.online { return -2 }
+            s.net_log.push("$name:$port")
+            s.net_log.len().to_i32()
+        })
+    }
+    fn tcp_send(conn: u32, bytes: [u8]) -> i32 {
+        std.sync.Shared.with_mutex<BoardSimState, i32>(st, |mut s: BoardSimState| -> i32 {
+            for b in bytes { s.net_out.push(b) }
+            0
+        })
+    }
+    fn tcp_recv(conn: u32, mut into: [u8], timeout_ms: u32) -> i32 {
+        let cap: u64 = into.len()
+        let got: Option<Vec<u8>> = std.sync.Shared.with_mutex<BoardSimState, Option<Vec<u8>>>(st, |mut s: BoardSimState| -> Option<Vec<u8>> {
+            if s.net_queue.is_empty() {
+                if s.net_close { return .None }
+                s.now_us += timeout_ms.to_u64() * 1000
+                return .Some([])
+            }
+            let n: u64 = std.num.min(cap, s.net_queue.len())
+            let out: Vec<u8> = s.net_queue.slice(0, n)
+            s.net_queue = s.net_queue.slice(n, s.net_queue.len())
+            .Some(out)
+        })
+        let .Some(bytes) = got else { return -4 }
+        for i in 0..bytes.len() { into[i] = bytes[i] }
+        bytes.len().to_i32()
+    }
+    fn tcp_close(conn: u32) {}
+    fn net_status() -> i32 {
+        std.sync.Shared.with_mutex<BoardSimState, i32>(st, |mut s: BoardSimState| -> i32 { if s.online { 1 } else { 0 } })
+    }
     fn schedule(pin: u32, high: bool, at_us: u64) {
         if pin.to_u64() >= BOARD_PINS { return }
         std.sync.Shared.with_mutex<BoardSimState, ()>(st, |mut s: BoardSimState| {
@@ -272,5 +429,40 @@ pub layer BoardSim(): BoardHal, BoardBench {
     }
     fn now_us() -> u64 {
         std.sync.Shared.with_mutex<BoardSimState, u64>(st, |mut s: BoardSimState| -> u64 { s.now_us })
+    }
+    fn set_pulse(pin: u32, us: i64) {
+        if pin.to_u64() >= BOARD_PINS { return }
+        std.sync.Shared.with_mutex<BoardSimState, ()>(st, |mut s: BoardSimState| { s.pulses[pin.to_u64()] = us })
+    }
+    fn set_dht(frame: [u8]) {
+        let f: Vec<u8> = bytes_of(frame)
+        std.sync.Shared.with_mutex<BoardSimState, ()>(st, |mut s: BoardSimState| { s.dht_frame = f })
+    }
+    fn strip_of(pin: u32) -> Vec<u8> {
+        std.sync.Shared.with_mutex<BoardSimState, Vec<u8>>(st, |mut s: BoardSimState| -> Vec<u8> {
+            if pin.to_u64() < s.strips.len() { s.strips[pin.to_u64()].clone() } else { [] }
+        })
+    }
+    fn attach_ds18b20(pin: u32, centi_celsius: i32) {
+        let pad: Vec<u8> = ds18b20_scratchpad(centi_celsius)
+        std.sync.Shared.with_mutex<BoardSimState, ()>(st, |mut s: BoardSimState| {
+            s.ow_pin = pin
+            s.ow_pad = pad
+        })
+    }
+    fn net_reply(bytes: [u8], then_close: bool) {
+        std.sync.Shared.with_mutex<BoardSimState, ()>(st, |mut s: BoardSimState| {
+            for b in bytes { s.net_queue.push(b) }
+            s.net_close = then_close
+        })
+    }
+    fn net_sent() -> Vec<u8> {
+        std.sync.Shared.with_mutex<BoardSimState, Vec<u8>>(st, |mut s: BoardSimState| -> Vec<u8> { s.net_out.clone() })
+    }
+    fn net_hosts() -> Vec<str> {
+        std.sync.Shared.with_mutex<BoardSimState, Vec<str>>(st, |mut s: BoardSimState| -> Vec<str> { s.net_log.clone() })
+    }
+    fn set_online(on: bool) {
+        std.sync.Shared.with_mutex<BoardSimState, ()>(st, |mut s: BoardSimState| { s.online = on })
     }
 }

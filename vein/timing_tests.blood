@@ -1,0 +1,91 @@
+namespace vein
+
+test "HC-SR04: a 5831 µs echo is one metre, after a 10 µs trigger" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        vein.BoardBench.set_pulse(5, 5831)
+        assert vein.hcsr04_mm(4, 5)? == .Some(1000)
+        let w = vein.BoardBench.writes()
+        assert w.len() == 3 && !w[0].high && w[1].high && !w[2].high
+        assert w[2].at_us - w[1].at_us == 10
+    }
+}
+
+test "HC-SR04: no echo is None" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        assert vein.hcsr04_mm(4, 5)?.is_none()
+    }
+}
+
+test "DHT22 frames decode, negative temperatures included" {
+    let f: [u8; 5] = [0x02u8, 0x29u8, 0x00u8, 0xE1u8, 0x0Cu8]
+    assert vein.dht_decode(vein.DhtModel.Dht22, f)? == vein.DhtReading { deci_celsius: 225, deci_percent: 553 }
+    let cold: [u8; 5] = [0x02u8, 0x29u8, 0x80u8, 0x65u8, 0x10u8]
+    assert vein.dht_decode(vein.DhtModel.Dht22, cold)?.deci_celsius == -101
+    let dht11: [u8; 5] = [55u8, 0u8, 22u8, 5u8, 82u8]
+    assert vein.dht_decode(vein.DhtModel.Dht11, dht11)? == vein.DhtReading { deci_celsius: 225, deci_percent: 550 }
+}
+
+test "a DHT frame with a bad checksum fails Protocol" {
+    let f: [u8; 5] = [0x02u8, 0x29u8, 0x00u8, 0xE1u8, 0x0Du8]
+    let sum = try { let _ = vein.dht_decode(vein.DhtModel.Dht22, f)?; 0u8 } catch { vein.Error.Protocol { byte } => byte, _ => ? }
+    assert sum == 0x0D
+}
+
+test "dht_read on the board, and a missing sensor" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        let missing = try { let _ = vein.dht_read(15, vein.DhtModel.Dht22)?; false } catch { vein.Error.NoAck { addr: _ } => true, _ => ? }
+        assert missing
+        let f: [u8; 5] = [0x02u8, 0x29u8, 0x00u8, 0xE1u8, 0x0Cu8]
+        vein.BoardBench.set_dht(f)
+        assert vein.dht_read(15, vein.DhtModel.Dht22)?.deci_celsius == 225
+    }
+}
+
+test "Dallas CRC-8 matches Maxim's application note example" {
+    let rom: [u8; 7] = [0x02u8, 0x1Cu8, 0xB8u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8]
+    assert vein.dallas_crc8(rom) == 0xA2
+}
+
+test "DS18B20 over 1-Wire: convert, wait, read the scratchpad" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        vein.BoardBench.attach_ds18b20(4, 2500)
+        assert vein.ds18b20_read(4)? == 2500
+        assert vein.BoardBench.now_us() >= 750_000
+        vein.BoardBench.attach_ds18b20(4, -1050)
+        assert vein.ds18b20_read(4)? == -1050
+    }
+}
+
+test "DS18B20: nothing on the bus fails NoAck" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        let missing = try { let _ = vein.ds18b20_read(4)?; false } catch { vein.Error.NoAck { addr: _ } => true, _ => ? }
+        assert missing
+    }
+}
+
+test "a corrupted scratchpad fails its CRC" {
+    let pad = vein.ds18b20_scratchpad(2500)
+    pad[0] = pad[0] ^ 1
+    let bad = try { let _ = vein.ds18b20_decode(pad.view_of())?; false } catch { vein.Error.Protocol { byte: _ } => true, _ => ? }
+    assert bad
+}
+
+test "a WS2812 strip sends green, red, blue per LED, scaled by brightness" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        let s = vein.Strip.new(12, 3)
+        s.set(0, 255, 0, 0)
+        s.set(2, 0, 0, 255)
+        s.show()?
+        let g = vein.BoardBench.strip_of(12)
+        assert g.len() == 9 && g[0] == 0 && g[1] == 255 && g[8] == 255
+        s.brightness = 51
+        s.fill(255, 255, 255)
+        s.show()?
+        assert vein.BoardBench.strip_of(12)[4] == 51
+    }
+}
+
+test "the colour wheel starts at red" {
+    let c = vein.wheel(0)
+    assert c[0] == 255 && c[1] == 0 && c[2] == 0
+}

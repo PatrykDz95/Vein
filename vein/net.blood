@@ -1,0 +1,385 @@
+namespace vein
+
+// TCP for programs, and the clients built on it in Blood: MQTT 3.1.1 and plain HTTP/1.0. The
+// same code runs on an ESP32 or Pico W (through `vein.Board` and the firmware's Wi-Fi), on a
+// Raspberry Pi or a computer (`vein.HostNet`), and in tests (`vein.BoardSim`). No TLS: this is for
+// brokers and services on your own network.
+
+/// TCP connections by handle.
+pub service Net {
+    /// Connects to `host` (a name or an IPv4 address) on `port`; returns a handle.
+    fn connect(host: str, port: u16, timeout: std.time.Duration) -> u32 fails { Error };
+    fn send(conn: u32, bytes: [u8]) fails { Error };
+    /// Appends what arrives within `timeout` to `into`; 0 on timeout. Fails `Disconnected` once
+    /// the other side has closed and everything has been read.
+    fn receive(conn: u32, mut into: std.bytes.Bytes, timeout: std.time.Duration) -> u64 fails { Error };
+    fn close(conn: u32);
+}
+
+// ---- on a computer or a Raspberry Pi ----
+
+priv fn host_addr(host: str, port: u16) -> std.sys.SocketAddr needs { std.sys.Dns } fails { Error } {
+    let parsed = try std.sys.IpAddr.parse_bytes(host)
+    if parsed is .Ok(ip) { return std.sys.SocketAddr.from_ip(ip, port) }
+    let found: Vec<str> = std.sys.Dns.resolve(host) catch { _ => fail .UnknownHost }
+    if found.is_empty() { fail .UnknownHost }
+    let ip = std.sys.IpAddr.parse_bytes(found[0]) catch { _ => fail .UnknownHost }
+    std.sys.SocketAddr.from_ip(ip, port)
+}
+
+/// Opens a non-blocking TCP connection and returns its descriptor as a plain integer.
+pub fn tcp_open(host: str, port: u16) -> i32 needs { std.sys.Net, std.sys.Dns } fails { Error } {
+    let addr = host_addr(host, port)?
+    let fd = std.sys.Net.connect(addr, .None) catch { e => fail .Io { code: io_code(e) } }
+    let nb = try std.sys.Net.set_nonblocking(fd, true)
+    let raw: i32 = std.os.into_raw(move fd)
+    if nb is .Err(e) {
+        tcp_close_raw(raw)
+        fail .Io { code: io_code(e) }
+    }
+    raw
+}
+
+pub fn tcp_close_raw(raw: i32) needs { std.sys.Net } {
+    std.sys.Net.close_quiet(move std.os.from_raw(raw))
+}
+
+pub fn tcp_send_raw(raw: i32, bytes: [u8]) needs { std.sys.Net } fails { Error } {
+    let fd = std.os.from_raw(raw)
+    let sent = try std.sys.Net.send(fd, bytes)
+    let _ = std.os.into_raw(move fd)
+    if sent is .Err(e) {
+        if e.kind is .BrokenPipe { fail .Disconnected }
+        fail .Io { code: io_code(e) }
+    }
+}
+
+/// Reads what arrives within `timeout`; 0 on timeout, `Disconnected` at the end of the stream.
+pub fn tcp_receive_raw(raw: i32, mut into: std.bytes.Bytes, timeout: std.time.Duration) -> u64 needs { std.sys.Net, std.sys.Clock } fails { Error } {
+    let start: u64 = std.sys.Clock.now()
+    loop {
+        let fd = std.os.from_raw(raw)
+        let got = try std.sys.Net.recv_upto(fd, mut into, 4096)
+        let _ = std.os.into_raw(move fd)
+        match got {
+            .Ok(n) => {
+                if n == 0 { fail .Disconnected }
+                return n
+            },
+            .Err(e) => {
+                if !(e.kind is .WouldBlock) { fail .Io { code: io_code(e) } }
+            },
+        }
+        if std.sys.Clock.now() - start >= timeout.ns.to_u64() { return 0 }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}
+
+priv struct HostNetState {
+    fds: Vec<i32>,
+}
+
+priv fn host_fd(st: std.sync.Shared<std.sync.Mutex<HostNetState>>, conn: u32) -> i32 fails { Error } {
+    let raw: i32 = std.sync.Shared.with_mutex<HostNetState, i32>(st, |mut s: HostNetState| -> i32 {
+        let i: u64 = conn.to_u64()
+        if i == 0 || i > s.fds.len() { -1 } else { s.fds[i - 1] }
+    })
+    if raw < 0 { fail .Disconnected }
+    raw
+}
+
+/// `vein.Net` over the operating system's sockets, for a Raspberry Pi, a computer or tests
+/// against real servers. Connections still open when it goes out of scope are closed.
+pub layer HostNet(): Net needs { std.sys.Net, std.sys.Dns, std.sys.Clock } {
+    let st: std.sync.Shared<std.sync.Mutex<HostNetState>> = std.sync.Shared.new_mutex<HostNetState>(HostNetState { fds: [] });
+    defer host_net_close_all(st);
+    fn connect(host: str, port: u16, timeout: std.time.Duration) -> u32 fails { Error } {
+        let raw: i32 = tcp_open(host, port)?
+        std.sync.Shared.with_mutex<HostNetState, u32>(st, |mut s: HostNetState| -> u32 {
+            s.fds.push(raw)
+            s.fds.len().to_u32()
+        })
+    }
+    fn send(conn: u32, bytes: [u8]) fails { Error } {
+        tcp_send_raw(host_fd(st, conn)?, bytes)?
+    }
+    fn receive(conn: u32, mut into: std.bytes.Bytes, timeout: std.time.Duration) -> u64 fails { Error } {
+        tcp_receive_raw(host_fd(st, conn)?, mut into, timeout)?
+    }
+    fn close(conn: u32) {
+        let raw: i32 = std.sync.Shared.with_mutex<HostNetState, i32>(st, |mut s: HostNetState| -> i32 {
+            let i: u64 = conn.to_u64()
+            if i == 0 || i > s.fds.len() { return -1 }
+            let r: i32 = s.fds[i - 1]
+            s.fds[i - 1] = -1
+            r
+        })
+        if raw >= 0 { tcp_close_raw(raw) }
+    }
+}
+
+priv fn host_net_close_all(st: std.sync.Shared<std.sync.Mutex<HostNetState>>) needs { std.sys.Net } {
+    let open: Vec<i32> = std.sync.Shared.with_mutex<HostNetState, Vec<i32>>(st, |mut s: HostNetState| -> Vec<i32> { std.mem.take(mut s.fds) })
+    for raw in open.view_of() {
+        if raw >= 0 { tcp_close_raw(raw) }
+    }
+}
+
+/// A TCP connection as `vein.Wire`: uploads to vein-runner over Wi-Fi, or Firmata over the
+/// network.
+pub layer Tcp(host: str, port: u16): Wire needs { std.sys.Net, std.sys.Dns, std.sys.Clock } fails { Error } {
+    let raw: i32 = tcp_open(host, port)?;
+    defer tcp_close_raw(raw);
+    fn send(bytes: [u8]) fails { Error } {
+        tcp_send_raw(raw, bytes)?
+    }
+    fn receive(mut into: std.bytes.Bytes, timeout: std.time.Duration) -> u64 fails { Error } {
+        tcp_receive_raw(raw, mut into, timeout)?
+    }
+}
+
+// ---- reading replies ----
+
+// ---- MQTT 3.1.1 ----
+
+/// One message from a subscription.
+pub struct MqttMessage {
+    topic: str,
+    payload: Vec<u8>,
+}
+
+/// A connection to an MQTT broker: QoS 0 publish and subscribe, keep-alive pings.
+pub struct Mqtt {
+    conn: u32,
+    next_id: u16,
+    inbox: Vec<u8>,
+}
+
+priv fn put_str(mut out: Vec<u8>, s: [u8]) {
+    out.push((s.len() >> 8).to_u8())
+    out.push((s.len() & 0xFF).to_u8())
+    for b in s { out.push(b) }
+}
+
+/// A packet: fixed header byte, remaining length (1-4 bytes, 7 bits each), body.
+pub fn mqtt_packet(kind: u8, body: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = [kind]
+    let n: u64 = body.len()
+    loop {
+        let digit: u8 = (n % 128).to_u8()
+        n = n / 128
+        out.push(if n > 0 { digit | 0x80 } else { digit })
+        if n == 0 { break }
+    }
+    for b in body { out.push(b) }
+    out
+}
+
+/// The CONNECT packet: protocol "MQTT" level 4, clean session.
+pub fn mqtt_connect_packet(client_id: str, keepalive_s: u16) -> Vec<u8> {
+    let body: Vec<u8> = []
+    put_str(mut body, "MQTT")
+    body.push(4)
+    body.push(0x02)
+    body.push((keepalive_s >> 8).to_u8())
+    body.push((keepalive_s & 0xFF).to_u8())
+    put_str(mut body, client_id)
+    mqtt_packet(0x10, body.view_of())
+}
+
+pub fn mqtt_publish_packet(topic: str, payload: [u8], retain: bool) -> Vec<u8> {
+    let body: Vec<u8> = []
+    put_str(mut body, topic)
+    for b in payload { body.push(b) }
+    mqtt_packet(if retain { 0x31u8 } else { 0x30u8 }, body.view_of())
+}
+
+/// One whole packet at the front of `buf`: (first byte, body start, total length).
+priv fn mqtt_frame(buf: Vec<u8>) -> Option<[u64; 3]> {
+    if buf.len() < 2 { return .None }
+    let len: u64 = 0
+    let mult: u64 = 1
+    let i: u64 = 1
+    loop {
+        if i >= buf.len() || i > 4 { return .None }
+        let d: u64 = buf[i].to_u64()
+        len += (d & 0x7F) * mult
+        mult *= 128
+        i += 1
+        if (d & 0x80) == 0 { break }
+    }
+    if buf.len() < i + len { return .None }
+    .Some([buf[0].to_u64(), i, i + len])
+}
+
+/// Waits for one whole packet and removes it from the inbox: (first byte, body).
+priv fn mqtt_next(mut m: Mqtt, timeout: std.time.Duration) -> Option<MqttFrame> needs { Net, std.sys.Clock } fails { Error } {
+    let start: u64 = std.sys.Clock.now()
+    loop {
+        if mqtt_frame(m.inbox) is .Some(f) {
+            let body: Vec<u8> = m.inbox.slice(f[1], f[2])
+            m.inbox = m.inbox.slice(f[2], m.inbox.len())
+            return .Some(MqttFrame { kind: f[0].to_u8(), body })
+        }
+        let spent: u64 = std.sys.Clock.now() - start
+        if spent >= timeout.ns.to_u64() { return .None }
+        let chunk: std.bytes.Bytes = std.bytes.Bytes.new()
+        let _ = Net.receive(m.conn, mut chunk, std.time.nanos(std.num.min(timeout.ns.to_u64() - spent, 50_000_000)))?
+        for b in chunk.view_of() { m.inbox.push(b) }
+    }
+}
+
+priv struct MqttFrame {
+    kind: u8,
+    body: Vec<u8>,
+}
+
+/// Connects to the broker at `host`:`port` (1883 usually) as `client_id`. Fails `Protocol` with
+/// the broker's return code when it refuses.
+pub fn Mqtt.connect(host: str, port: u16, client_id: str, keepalive_s: u16) -> Mqtt needs { Net, std.sys.Clock } fails { Error } {
+    let conn: u32 = Net.connect(host, port, std.time.seconds(5))?
+    let m: Mqtt = Mqtt { conn, next_id: 1, inbox: [] }
+    Net.send(conn, mqtt_connect_packet(client_id, keepalive_s).view_of())?
+    let .Some(ack) = mqtt_next(mut m, std.time.seconds(5))? else { fail .Disconnected }
+    if (ack.kind & 0xF0) != 0x20 || ack.body.len() < 2 { fail .Protocol { byte: ack.kind } }
+    if ack.body[1] != 0 { fail .Protocol { byte: ack.body[1] } }
+    m
+}
+
+/// Publishes `payload` on `topic` at QoS 0.
+pub fn Mqtt.publish(m: Mqtt, topic: str, payload: [u8], retain: bool) needs { Net } fails { Error } {
+    Net.send(m.conn, mqtt_publish_packet(topic, payload, retain).view_of())?
+}
+
+/// Subscribes to `topic` (wildcards allowed) at QoS 0 and waits for the broker's SUBACK.
+pub fn Mqtt.subscribe(mut m: Mqtt, topic: str) needs { Net, std.sys.Clock } fails { Error } {
+    let body: Vec<u8> = [(m.next_id >> 8).to_u8(), (m.next_id & 0xFF).to_u8()]
+    m.next_id = if m.next_id == 0xFFFF { 1 } else { m.next_id + 1 }
+    put_str(mut body, topic)
+    body.push(0)
+    Net.send(m.conn, mqtt_packet(0x82, body.view_of()).view_of())?
+    let start: u64 = std.sys.Clock.now()
+    loop {
+        let .Some(f) = mqtt_next(mut m, std.time.seconds(5))? else { fail .Disconnected }
+        if (f.kind & 0xF0) == 0x90 { return }
+        if std.sys.Clock.now() - start > std.time.seconds(5).ns.to_u64() { fail .Disconnected }
+    }
+}
+
+/// The next message from a subscription within `timeout`, or `.None`.
+pub fn Mqtt.poll(mut m: Mqtt, timeout: std.time.Duration) -> Option<MqttMessage> needs { Net, std.sys.Clock } fails { Error } {
+    let start: u64 = std.sys.Clock.now()
+    loop {
+        let spent: u64 = std.sys.Clock.now() - start
+        if spent >= timeout.ns.to_u64() { return .None }
+        let .Some(f) = mqtt_next(mut m, std.time.nanos(timeout.ns.to_u64() - spent))? else { return .None }
+        if (f.kind & 0xF0) == 0x30 && f.body.len() >= 2 {
+            let tlen: u64 = (f.body[0].to_u64() << 8) | f.body[1].to_u64()
+            if f.body.len() < 2 + tlen { fail .Protocol { byte: f.kind } }
+            let topic: str = std.bytes.to_str(f.body.slice(2, 2 + tlen).view_of()) ?? ""
+            let skip: u64 = if (f.kind & 0x06) != 0 { 2 } else { 0 }
+            return .Some(MqttMessage { topic, payload: f.body.slice(std.num.min(2 + tlen + skip, f.body.len()), f.body.len()) })
+        }
+    }
+}
+
+/// Keeps the connection alive; call it more often than the keep-alive interval.
+pub fn Mqtt.ping(m: Mqtt) needs { Net } fails { Error } {
+    let ping: [u8; 2] = [0xC0u8, 0x00u8]
+    Net.send(m.conn, ping)?
+}
+
+/// Says goodbye and closes the connection (closed even when the goodbye fails).
+pub fn Mqtt.disconnect(m: Mqtt) needs { Net } fails { Error } {
+    let bye: [u8; 2] = [0xE0u8, 0x00u8]
+    let sent = try Net.send(m.conn, bye)
+    Net.close(m.conn)
+    if sent is .Err(e) { fail e }
+}
+
+// ---- HTTP/1.0 ----
+
+/// An HTTP response: status code and body.
+pub struct HttpResponse {
+    status: u16,
+    body: Vec<u8>,
+}
+
+pub fn HttpResponse.text(r: HttpResponse) -> str {
+    std.bytes.to_str(r.body.view_of()) ?? ""
+}
+
+/// Where an HTTP request goes and what it carries.
+pub struct HttpRequest {
+    method: str,
+    host: str,
+    port: u16,
+    path: str,
+    content_type: str,
+}
+
+/// The request bytes: request line, Host, Connection: close, and the body if any.
+pub fn http_request_bytes(req: HttpRequest, body: [u8]) -> Vec<u8> {
+    let head: str = "${req.method} ${req.path} HTTP/1.0\r\nHost: ${req.host}\r\nUser-Agent: vein\r\nConnection: close\r\n"
+    if body.len() > 0 { head = "${head}Content-Type: ${req.content_type}\r\nContent-Length: ${body.len()}\r\n" }
+    head = "$head\r\n"
+    let out: Vec<u8> = bytes_of(head)
+    for b in body { out.push(b) }
+    out
+}
+
+/// Parses a whole response: "HTTP/1.x NNN ...", headers, a blank line, the body.
+pub fn http_parse(raw: [u8]) -> HttpResponse fails { Error } {
+    if raw.len() < 12 || raw[0] != 0x48 { fail .Protocol { byte: if raw.len() > 0 { raw[0] } else { 0u8 } } }
+    let status: u16 = 0
+    for i in 9..12u64 {
+        let d: u8 = raw[i]
+        if d < 0x30 || d > 0x39 { fail .Protocol { byte: d } }
+        status = status * 10 + (d - 0x30).to_u16()
+    }
+    let start: u64 = raw.len()
+    for i in 0..raw.len() {
+        if start == raw.len() && i + 3 < raw.len() && raw[i] == 0x0D && raw[i + 1] == 0x0A && raw[i + 2] == 0x0D && raw[i + 3] == 0x0A { start = i + 4 }
+    }
+    let body: Vec<u8> = []
+    for i in start..raw.len() { body.push(raw[i]) }
+    HttpResponse { status, body }
+}
+
+/// One HTTP request to a plain-HTTP server; reads until the server closes or `timeout` passes.
+pub fn http_request(req: HttpRequest, body: [u8], timeout: std.time.Duration) -> HttpResponse needs { Net, std.sys.Clock } fails { Error } {
+    let conn: u32 = Net.connect(req.host, req.port, timeout)?
+    let sent = try Net.send(conn, http_request_bytes(req, body).view_of())
+    if sent is .Err(e) {
+        Net.close(conn)
+        fail e
+    }
+    let raw: Vec<u8> = []
+    let start: u64 = std.sys.Clock.now()
+    let open: bool = true
+    while open && std.sys.Clock.now() - start < timeout.ns.to_u64() {
+        let chunk: std.bytes.Bytes = std.bytes.Bytes.new()
+        let got = try Net.receive(conn, mut chunk, std.time.millis(100))
+        match got {
+            .Ok(_) => { for b in chunk.view_of() { raw.push(b) } },
+            .Err(e) => {
+                if e is .Disconnected { open = false } else {
+                    Net.close(conn)
+                    fail e
+                }
+            },
+        }
+    }
+    Net.close(conn)
+    http_parse(raw.view_of())?
+}
+
+pub fn http_get(host: str, port: u16, path: str) -> HttpResponse needs { Net, std.sys.Clock } fails { Error } {
+    let none: [u8; 0] = []
+    http_request(HttpRequest { method: "GET", host: host.clone(), port, path: path.clone(), content_type: "" }, none, std.time.seconds(10))?
+}
+
+/// POSTs `body`, labelled `content_type` (such as "application/json").
+pub fn http_post(host: str, port: u16, path: str, content_type: str, body: [u8]) -> HttpResponse needs { Net, std.sys.Clock } fails { Error } {
+    http_request(HttpRequest { method: "POST", host: host.clone(), port, path: path.clone(), content_type: content_type.clone() }, body, std.time.seconds(10))?
+}

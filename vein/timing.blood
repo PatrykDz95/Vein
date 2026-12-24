@@ -1,0 +1,180 @@
+namespace vein
+
+// Devices that need microsecond timing: the firmware does the timing-critical part, Blood the
+// rest. Pulse measurement (HC-SR04), DHT11/DHT22 frames, WS2812 LED strips and the 1-Wire bus
+// (DS18B20).
+
+/// Measures pulses on a pin, as Arduino's `pulseIn`.
+pub service Pulse {
+    /// Waits up to `timeout` for a pulse at level `high` and returns its length in
+    /// microseconds; `.None` when none came.
+    fn measure(pin: u32, high: bool, timeout: std.time.Duration) -> Option<u64> fails { Error };
+}
+
+/// DHT11 or DHT22 (AM2302) temperature and humidity sensors.
+@derive(Copy, Show, std.Eq)
+pub enum DhtModel {
+    Dht11,
+    Dht22,
+}
+
+/// Reads one raw 5-byte DHT frame; the firmware times the bits.
+pub service Dht {
+    fn frame(pin: u32, model: DhtModel, mut into: [u8]) fails { Error };
+}
+
+/// WS2812 / NeoPixel strips: sends colours, 3 bytes per LED in green, red, blue order.
+pub service LedStrip {
+    fn show(pin: u32, grb: [u8]) fails { Error };
+}
+
+/// The Dallas 1-Wire bus on one pin, with an external 4.7 kΩ pull-up.
+pub service OneWire {
+    /// A reset pulse; true when a device answers with a presence pulse.
+    fn bus_reset(pin: u32) -> bool fails { Error };
+    /// Writes `bytes`, least significant bit first; with `power`, drives the bus high afterwards
+    /// for parasite-powered devices.
+    fn bus_write(pin: u32, bytes: [u8], power: bool) fails { Error };
+    fn bus_read(pin: u32, mut into: [u8]) fails { Error };
+}
+
+// ---- HC-SR04 ultrasonic distance ----
+
+/// Distance in millimetres from an HC-SR04 on `trig` and `echo`, or `.None` when nothing echoes
+/// within about 5 m. Speed of sound 343 m/s (20 °C).
+pub fn hcsr04_mm(trig: u32, echo: u32) -> Option<u32> needs { Gpio, Pulse, std.sys.Clock } fails { Error } {
+    Gpio.set(trig, false)?
+    std.sys.Clock.sleep(std.time.nanos(2_000))
+    Gpio.set(trig, true)?
+    std.sys.Clock.sleep(std.time.nanos(10_000))
+    Gpio.set(trig, false)?
+    let .Some(us) = Pulse.measure(echo, true, std.time.millis(30))? else { return .None }
+    .Some((us * 343 / 2000).to_u32())
+}
+
+// ---- DHT11 / DHT22 ----
+
+/// One DHT reading: 225 is 22.5 °C, 553 is 55.3 %.
+@derive(Copy, Show, std.Eq)
+pub struct DhtReading {
+    deci_celsius: i32,
+    deci_percent: u32,
+}
+
+/// Decodes a DHT frame, checking its checksum (`Protocol` with the bad sum when it fails).
+pub fn dht_decode(model: DhtModel, f: [u8]) -> DhtReading fails { Error } {
+    if f.len() < 5 { fail .Protocol { byte: 0 } }
+    let sum: u8 = ((f[0].to_u32() + f[1].to_u32() + f[2].to_u32() + f[3].to_u32()) & 0xFF).to_u8()
+    if sum != f[4] { fail .Protocol { byte: f[4] } }
+    match model {
+        .Dht11 => DhtReading { deci_celsius: f[2].to_i32() * 10 + f[3].to_i32(), deci_percent: f[0].to_u32() * 10 + f[1].to_u32() },
+        .Dht22 => {
+            let raw_t: i32 = ((f[2] & 0x7F).to_i32() << 8) | f[3].to_i32()
+            let t: i32 = if (f[2] & 0x80) != 0 { -raw_t } else { raw_t }
+            DhtReading { deci_celsius: t, deci_percent: (f[0].to_u32() << 8) | f[1].to_u32() }
+        },
+    }
+}
+
+/// Reads a DHT sensor on `pin`. Wait at least 2 s between reads (1 s for a DHT11).
+pub fn dht_read(pin: u32, model: DhtModel) -> DhtReading needs { Dht } fails { Error } {
+    let f: [u8; 5] = [0u8; 5]
+    Dht.frame(pin, model, mut f)?
+    dht_decode(model, f)?
+}
+
+// ---- DS18B20 ----
+
+/// Dallas/Maxim CRC-8 (polynomial 0x31, reflected), as 1-Wire devices check their data.
+pub fn dallas_crc8(bytes: [u8]) -> u8 {
+    let crc: u8 = 0
+    for b in bytes {
+        let x: u8 = b
+        for _ in 0..8u64 {
+            let mix: u8 = (crc ^ x) & 1
+            crc = crc >> 1
+            if mix != 0 { crc = crc ^ 0x8C }
+            x = x >> 1
+        }
+    }
+    crc
+}
+
+/// Temperature from a DS18B20 scratchpad: 2508 is 25.08 °C (12-bit, 1/16 °C steps, truncated).
+pub fn ds18b20_decode(pad: [u8]) -> i64 fails { Error } {
+    if pad.len() < 9 { fail .Protocol { byte: 0 } }
+    let crc: u8 = dallas_crc8(pad[0u64..8u64])
+    if crc != pad[8] { fail .Protocol { byte: pad[8] } }
+    let raw: i64 = (pad[0].to_u16() | (pad[1].to_u16() << 8)).to_i16().to_i64()
+    raw * 100 / 16
+}
+
+/// Reads the only DS18B20 on `pin`'s 1-Wire bus: starts a conversion, waits 750 ms, reads the
+/// scratchpad. Fails `NoAck` (address 0) when nothing answers the reset.
+pub fn ds18b20_read(pin: u32) -> i64 needs { OneWire, std.sys.Clock } fails { Error } {
+    if !OneWire.bus_reset(pin)? { fail .NoAck { addr: 0 } }
+    let convert: [u8; 2] = [0xCCu8, 0x44u8]
+    OneWire.bus_write(pin, convert, true)?
+    std.sys.Clock.sleep(std.time.millis(750))
+    if !OneWire.bus_reset(pin)? { fail .NoAck { addr: 0 } }
+    let read: [u8; 2] = [0xCCu8, 0xBEu8]
+    OneWire.bus_write(pin, read, false)?
+    let pad: [u8; 9] = [0u8; 9]
+    OneWire.bus_read(pin, mut pad)?
+    ds18b20_decode(pad)?
+}
+
+// ---- WS2812 strips ----
+
+/// A WS2812 strip: colours in memory, sent with `show`. `brightness` scales every colour
+/// (255 is full).
+pub struct Strip {
+    pin: u32,
+    grb: Vec<u8>,
+    brightness: u8,
+}
+
+pub fn Strip.new(pin: u32, count: u64) -> Strip {
+    Strip { pin, grb: Vec.filled<u8>(count * 3, 0u8), brightness: 255 }
+}
+
+pub fn Strip.len(s: Strip) -> u64 { s.grb.len() / 3 }
+
+/// Sets LED `i` to red, green, blue; past the end does nothing.
+pub fn Strip.set(mut s: Strip, i: u64, r: u8, g: u8, b: u8) {
+    if i * 3 + 2 >= s.grb.len() { return }
+    s.grb[i * 3] = g
+    s.grb[i * 3 + 1] = r
+    s.grb[i * 3 + 2] = b
+}
+
+pub fn Strip.fill(mut s: Strip, r: u8, g: u8, b: u8) {
+    for i in 0..s.len() { s.set(i, r, g, b) }
+}
+
+pub fn Strip.clear(mut s: Strip) {
+    for c in mut s.grb { c = 0 }
+}
+
+/// Sends the colours to the strip.
+pub fn Strip.show(s: Strip) needs { LedStrip } fails { Error } {
+    if s.brightness == 255 {
+        LedStrip.show(s.pin, s.grb.view_of())?
+        return
+    }
+    let scaled: Vec<u8> = []
+    for c in s.grb.view_of() { scaled.push((c.to_u32() * s.brightness.to_u32() / 255).to_u8()) }
+    LedStrip.show(s.pin, scaled.view_of())?
+}
+
+/// A colour wheel for rainbows: 0-255 around red, green and blue.
+pub fn wheel(pos: u8) -> [u8; 3] {
+    let p: u32 = pos.to_u32()
+    if p < 85 { return [(255 - p * 3).to_u8(), (p * 3).to_u8(), 0u8] }
+    if p < 170 {
+        let q: u32 = p - 85
+        return [0u8, (255 - q * 3).to_u8(), (q * 3).to_u8()]
+    }
+    let q: u32 = p - 170
+    [(q * 3).to_u8(), 0u8, (255 - q * 3).to_u8()]
+}

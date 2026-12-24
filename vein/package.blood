@@ -1,7 +1,7 @@
 Package {
     name: "vein"
     version: "0.1.0"
-    caps: [.Clock, .Fs, .Env]
+    caps: [.Clock, .Fs, .Env, .Net]
     ffi: Ffi {
         symbols: ["ioctl", "read", "write", "poll", "close", "blood_vein_spi_*", "blood_vein_i2c_*", "vein_board_*"]
         linux: Link { c_sources: ["spi_shim.c", "i2c_shim.c"] }

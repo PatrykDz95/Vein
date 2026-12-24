@@ -1,0 +1,141 @@
+namespace vein
+
+// More I2C drivers: MPU6050 (accelerometer and gyroscope), BH1750 (light) and PCA9685 (16 PWM
+// channels, for servos and LEDs), which also works as a `vein.Pwm` backend.
+
+// ---- MPU6050 ----
+
+pub const MPU6050_ADDR: u8 = 0x68
+priv const MPU_PWR_MGMT_1: u8 = 0x6B
+priv const MPU_WHO_AM_I: u8 = 0x75
+priv const MPU_DATA: u8 = 0x3B
+
+/// One MPU6050 reading at the default ranges (±2 g, ±250 °/s): acceleration in thousandths of g,
+/// rotation in thousandths of a degree per second, temperature in hundredths of °C.
+@derive(Copy, Show, std.Eq)
+pub struct MotionReading {
+    ax_mg: i32,
+    ay_mg: i32,
+    az_mg: i32,
+    gx_mdps: i32,
+    gy_mdps: i32,
+    gz_mdps: i32,
+    centi_celsius: i32,
+}
+
+priv fn be_i16(b: [u8], i: u64) -> i32 {
+    ((b[i].to_u16() << 8) | b[i + 1].to_u16()).to_i16().to_i32()
+}
+
+/// Wakes the MPU6050 at `addr` (0x68, or 0x69 with AD0 high). Fails `WrongChip` when something
+/// else answers.
+pub fn mpu6050_open(addr: u8) needs { I2c } fails { Error } {
+    let id: u8 = read_reg(addr, MPU_WHO_AM_I)?
+    if id != 0x68 && id != 0x98 { fail .WrongChip { addr, id } }
+    write_reg(addr, MPU_PWR_MGMT_1, 0x00)?
+}
+
+/// Decodes the 14 data registers from 0x3B.
+pub fn mpu6050_decode(b: [u8]) -> MotionReading {
+    MotionReading {
+        ax_mg: be_i16(b, 0) * 1000 / 16384,
+        ay_mg: be_i16(b, 2) * 1000 / 16384,
+        az_mg: be_i16(b, 4) * 1000 / 16384,
+        centi_celsius: be_i16(b, 6) * 100 / 340 + 3653,
+        gx_mdps: be_i16(b, 8) * 1000 / 131,
+        gy_mdps: be_i16(b, 10) * 1000 / 131,
+        gz_mdps: be_i16(b, 12) * 1000 / 131,
+    }
+}
+
+pub fn mpu6050_read(addr: u8) -> MotionReading needs { I2c } fails { Error } {
+    let b: [u8; 14] = [0u8; 14]
+    read_regs(addr, MPU_DATA, mut b)?
+    mpu6050_decode(b)
+}
+
+// ---- BH1750 ----
+
+pub const BH1750_ADDR: u8 = 0x23
+
+/// Powers the BH1750 on in continuous high-resolution mode (1 lx steps, a reading every 120 ms).
+pub fn bh1750_open(addr: u8) needs { I2c } fails { Error } {
+    let on: [u8; 1] = [0x01u8]
+    I2c.write(addr, on)?
+    let mode: [u8; 1] = [0x10u8]
+    I2c.write(addr, mode)?
+}
+
+/// Illuminance in lux, from the last measurement.
+pub fn bh1750_lux(addr: u8) -> u32 needs { I2c } fails { Error } {
+    let b: [u8; 2] = [0u8; 2]
+    I2c.read(addr, mut b)?
+    ((b[0].to_u32() << 8) | b[1].to_u32()) * 10 / 12
+}
+
+// ---- PCA9685 ----
+
+pub const PCA9685_ADDR: u8 = 0x40
+priv const PCA_MODE1: u8 = 0x00
+priv const PCA_PRESCALE: u8 = 0xFE
+priv const PCA_LED0: u8 = 0x06
+/// The PCA9685's internal oscillator.
+pub const PCA9685_CLOCK_HZ: u64 = 25_000_000
+
+/// The prescaler for `freq_hz` (24-1526 Hz): round(25 MHz / (4096 × freq)) - 1.
+pub fn pca9685_prescale(freq_hz: u32) -> u8 {
+    let f: u64 = std.num.clamp(freq_hz.to_u64(), 24, 1526)
+    let p: u64 = (PCA9685_CLOCK_HZ * 10 / (4096 * f) + 5) / 10
+    std.num.clamp(p - 1, 3, 255).to_u8()
+}
+
+/// Sets every channel's PWM frequency (the chip has one for all 16), and turns on register
+/// auto-increment.
+pub fn pca9685_frequency(addr: u8, freq_hz: u32) needs { I2c, std.sys.Clock } fails { Error } {
+    let old: u8 = read_reg(addr, PCA_MODE1)?
+    write_reg(addr, PCA_MODE1, (old & 0x7F) | 0x10)?
+    write_reg(addr, PCA_PRESCALE, pca9685_prescale(freq_hz))?
+    write_reg(addr, PCA_MODE1, old & 0xEF)?
+    std.sys.Clock.sleep(std.time.millis(5))
+    write_reg(addr, PCA_MODE1, (old & 0xEF) | 0xA0)?
+}
+
+/// Channel `ch` (0-15) on for `on` of 4096 steps per period; 4096 is fully on, 0 fully off.
+pub fn pca9685_set(addr: u8, ch: u32, on: u32) needs { I2c } fails { Error } {
+    if ch > 15 { fail .BadLine { line: ch } }
+    let reg: u8 = PCA_LED0 + (ch * 4).to_u8()
+    let tx: [u8; 5] = if on >= 4096 {
+        [reg, 0x00u8, 0x10u8, 0x00u8, 0x00u8]
+    } else if on == 0 {
+        [reg, 0x00u8, 0x00u8, 0x00u8, 0x10u8]
+    } else {
+        [reg, 0x00u8, 0x00u8, (on & 0xFF).to_u8(), ((on >> 8) & 0x0F).to_u8()]
+    }
+    I2c.write(addr, tx)?
+}
+
+@derive(Copy)
+priv struct PcaState {
+    freq_hz: u32,
+}
+
+/// The PCA9685 at `addr` as `vein.Pwm`: channel numbers are its outputs 0-15, so `servo_angle`
+/// and `brightness` drive them. The chip has one frequency: the last `start` sets it for all.
+/// Provide it inside the layer that gives `vein.I2c`.
+pub layer Pca9685Pwm(addr: u8): Pwm needs { I2c, std.sys.Clock } {
+    let st: std.sync.Shared<std.sync.Mutex<PcaState>> = std.sync.Shared.new_mutex<PcaState>(PcaState { freq_hz: 0 });
+    fn start(channel: u32, period_ns: u64, duty_ns: u64) fails { Error } {
+        if channel > 15 || period_ns == 0 || duty_ns > period_ns { fail .BadLine { line: channel } }
+        let freq: u32 = std.num.max(1_000_000_000 / period_ns, 1).to_u32()
+        let old: u32 = std.sync.Shared.with_mutex<PcaState, u32>(st, |mut s: PcaState| -> u32 {
+            let was: u32 = s.freq_hz
+            s.freq_hz = freq
+            was
+        })
+        if old != freq { pca9685_frequency(addr, freq)? }
+        pca9685_set(addr, channel, (duty_ns * 4096 / period_ns).to_u32())?
+    }
+    fn stop(channel: u32) fails { Error } {
+        pca9685_set(addr, channel, 0)?
+    }
+}

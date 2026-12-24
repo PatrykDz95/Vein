@@ -2,5 +2,5 @@ Package {
     name: "upload"
     version: "0.1.0"
     entry: "upload.main"
-    deps: [Dep { name: "vein", caps: [.Clock, .Fs, .Env], allow_ffi: true }]
+    deps: [Dep { name: "vein", caps: [.Clock, .Fs, .Env, .Net], allow_ffi: true }]
 }

@@ -1,0 +1,99 @@
+namespace vein
+
+test "MQTT CONNECT is laid out as the 3.1.1 spec says" {
+    let p = vein.mqtt_connect_packet("vein", 60)
+    let want: [u8; 18] = [0x10u8, 16u8, 0u8, 4u8, 0x4Du8, 0x51u8, 0x54u8, 0x54u8, 4u8, 2u8, 0u8, 60u8, 0u8, 4u8, 0x76u8, 0x65u8, 0x69u8, 0x6Eu8]
+    assert p.len() == 18
+    for i in 0..18u64 { assert p[i] == want[i] }
+}
+
+test "MQTT remaining length takes two bytes past 127" {
+    let body: Vec<u8> = Vec.filled<u8>(321, 0u8)
+    let p = vein.mqtt_packet(0x30, body.view_of())
+    assert p[1] == 0xC1 && p[2] == 0x02 && p.len() == 324
+}
+
+test "MQTT connect, publish, subscribe and receive on the board" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        let connack: [u8; 4] = [0x20u8, 2u8, 0u8, 0u8]
+        vein.BoardBench.net_reply(connack, false)
+        let m = vein.Mqtt.connect("broker.local", 1883, "vein", 60)?
+        assert vein.BoardBench.net_hosts()[0] == "broker.local:1883"
+        m.publish("home/temp", b"22.5", false)?
+        let sent = vein.BoardBench.net_sent()
+        // CONNECT is 18 bytes; the PUBLISH follows it
+        assert sent[18] == 0x30 && sent[19] == 2 + 9 + 4
+        let suback: [u8; 5] = [0x90u8, 3u8, 0u8, 1u8, 0u8]
+        vein.BoardBench.net_reply(suback, false)
+        m.subscribe("home/cmd")?
+        let msg: [u8; 13] = [0x30u8, 11u8, 0u8, 5u8, 0x74u8, 0x6Fu8, 0x70u8, 0x69u8, 0x63u8, 0x6Fu8, 0x6Eu8, 0x2Eu8, 0x2Eu8]
+        vein.BoardBench.net_reply(msg, false)
+        let got = m.poll(std.time.seconds(1))?
+        assert got is .Some(x) && x.topic == "topic" && x.payload.len() == 4
+        assert m.poll(std.time.millis(200))?.is_none()
+    }
+}
+
+test "a broker that refuses fails Protocol with its return code" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        let refused: [u8; 4] = [0x20u8, 2u8, 0u8, 5u8]
+        vein.BoardBench.net_reply(refused, false)
+        let rc = try { let _ = vein.Mqtt.connect("broker.local", 1883, "vein", 60)?; 0u8 } catch { vein.Error.Protocol { byte } => byte, _ => ? }
+        assert rc == 5
+    }
+}
+
+test "without Wi-Fi, connecting fails NoNetwork" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        vein.BoardBench.set_online(false)
+        assert !vein.board_online()
+        let off = try { let _ = vein.Mqtt.connect("broker.local", 1883, "vein", 60)?; false } catch { vein.Error.NoNetwork => true, _ => ? }
+        assert off
+    }
+}
+
+test "HTTP: the request, and a response read until the server closes" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        vein.BoardBench.net_reply(b"HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\n\r\nhello", true)
+        let r = vein.http_get("example.local", 80, "/api")?
+        assert r.status == 200 && r.text() == "hello"
+        let req: str = std.bytes.to_str(vein.BoardBench.net_sent().view_of()) ?? ""
+        assert req.starts_with("GET /api HTTP/1.0\r\nHost: example.local\r\n")
+    }
+}
+
+test "HTTP POST carries Content-Length" {
+    let b = vein.http_request_bytes(vein.HttpRequest { method: "POST", host: "h", port: 80, path: "/x", content_type: "application/json" }, b"{}")
+    let text: str = std.bytes.to_str(b.view_of()) ?? ""
+    assert text.contains("Content-Length: 2\r\n") && text.ends_with("\r\n\r\n{}")
+}
+
+test "a response that is not HTTP fails Protocol" {
+    let bad = try { let _ = vein.http_parse(b"SSH-2.0-OpenSSH")?; false } catch { vein.Error.Protocol { byte: _ } => true, _ => ? }
+    assert bad
+}
+
+test "HostNet talks TCP through the operating system" {
+    provide { std.sys.Host } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port: u16 = std.sys.Net.local_port(listener)?
+        provide { vein.HostNet } {
+            let conn = vein.Net.connect("127.0.0.1", port, std.time.seconds(2))?
+            let server = std.sys.Net.accept(listener)?
+            defer std.sys.Net.close_quiet(move server)
+            std.sys.Net.send(server, b"hello")?
+            let got: std.bytes.Bytes = std.bytes.Bytes.new()
+            let n = vein.Net.receive(conn, mut got, std.time.seconds(2))?
+            assert n == 5
+            vein.Net.send(conn, b"ping")?
+            let back: std.bytes.Bytes = std.bytes.Bytes.new()
+            let m = std.sys.Net.recv_upto(server, mut back, 16)?
+            assert m == 4
+            std.sys.Net.shutdown_write(server)?
+            let closed = try { let _ = vein.Net.receive(conn, mut got, std.time.seconds(2))?; false } catch { vein.Error.Disconnected => true, _ => ? }
+            assert closed
+            vein.Net.close(conn)
+        }
+    }
+}

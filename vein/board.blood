@@ -35,6 +35,27 @@ pub shareable service BoardHal {
     fn log(text: [u8]);
     /// The pin of the board's built-in LED, or -1 when it has none.
     fn led_pin() -> i32;
+    /// The length in microseconds of the next pulse at `level` (1 high, 0 low), or -1 when none
+    /// came within `timeout_us`.
+    fn pulse_in(pin: u32, level: u32, timeout_us: u32) -> i64;
+    /// Reads a DHT frame (model 11 or 22) into `frame`: 0, or -1 when the sensor did not answer.
+    fn dht(pin: u32, model: u32, mut frame: [u8]) -> i32;
+    /// Sends WS2812 colours (green, red, blue per LED).
+    fn ws2812(pin: u32, grb: [u8]) -> i32;
+    /// 1-Wire reset: 1 when a device answered, 0 when none did.
+    fn ow_reset(pin: u32) -> i32;
+    fn ow_write(pin: u32, bytes: [u8], power: u32) -> i32;
+    fn ow_read(pin: u32, mut bytes: [u8]) -> i32;
+    /// Opens a TCP connection: a handle, or -2 without a network, -3 for a name that does not
+    /// resolve, another negative errno otherwise.
+    fn tcp_connect(host: [u8], port: u32, timeout_ms: u32) -> i32;
+    /// 0, or -4 when the connection is closed.
+    fn tcp_send(conn: u32, bytes: [u8]) -> i32;
+    /// Bytes read, 0 on timeout, -4 once closed and drained.
+    fn tcp_recv(conn: u32, mut into: [u8], timeout_ms: u32) -> i32;
+    fn tcp_close(conn: u32);
+    /// 1 when the board is on a network.
+    fn net_status() -> i32;
 }
 
 /// The same calls as WebAssembly imports from the firmware (module `env`, names `vein_board_*`).
@@ -53,6 +74,17 @@ pub shareable extern service BoardSys {
     fn sleep_us(us: u64) = "vein_board_sleep_us";
     fn log(text: [u8]) = "vein_board_log";
     fn led_pin() -> i32 = "vein_board_led_pin";
+    fn pulse_in(pin: u32, level: u32, timeout_us: u32) -> i64 = "vein_board_pulse_in";
+    fn dht(pin: u32, model: u32, mut frame: [u8]) -> i32 = "vein_board_dht";
+    fn ws2812(pin: u32, grb: [u8]) -> i32 = "vein_board_ws2812";
+    fn ow_reset(pin: u32) -> i32 = "vein_board_ow_reset";
+    fn ow_write(pin: u32, bytes: [u8], power: u32) -> i32 = "vein_board_ow_write";
+    fn ow_read(pin: u32, mut bytes: [u8]) -> i32 = "vein_board_ow_read";
+    fn tcp_connect(host: [u8], port: u32, timeout_ms: u32) -> i32 = "vein_board_tcp_connect";
+    fn tcp_send(conn: u32, bytes: [u8]) -> i32 = "vein_board_tcp_send";
+    fn tcp_recv(conn: u32, mut into: [u8], timeout_ms: u32) -> i32 = "vein_board_tcp_recv";
+    fn tcp_close(conn: u32) = "vein_board_tcp_close";
+    fn net_status() -> i32 = "vein_board_net_status";
 }
 
 /// `BoardHal` from the firmware's imports: what a program on the board provides.
@@ -70,6 +102,17 @@ pub layer BoardImports(): BoardHal needs { BoardSys } {
     fn sleep_us(us: u64) { BoardSys.sleep_us(us) }
     fn log(text: [u8]) { BoardSys.log(text) }
     fn led_pin() -> i32 { BoardSys.led_pin() }
+    fn pulse_in(pin: u32, level: u32, timeout_us: u32) -> i64 { BoardSys.pulse_in(pin, level, timeout_us) }
+    fn dht(pin: u32, model: u32, mut frame: [u8]) -> i32 { BoardSys.dht(pin, model, mut frame) }
+    fn ws2812(pin: u32, grb: [u8]) -> i32 { BoardSys.ws2812(pin, grb) }
+    fn ow_reset(pin: u32) -> i32 { BoardSys.ow_reset(pin) }
+    fn ow_write(pin: u32, bytes: [u8], power: u32) -> i32 { BoardSys.ow_write(pin, bytes, power) }
+    fn ow_read(pin: u32, mut bytes: [u8]) -> i32 { BoardSys.ow_read(pin, mut bytes) }
+    fn tcp_connect(host: [u8], port: u32, timeout_ms: u32) -> i32 { BoardSys.tcp_connect(host, port, timeout_ms) }
+    fn tcp_send(conn: u32, bytes: [u8]) -> i32 { BoardSys.tcp_send(conn, bytes) }
+    fn tcp_recv(conn: u32, mut into: [u8], timeout_ms: u32) -> i32 { BoardSys.tcp_recv(conn, mut into, timeout_ms) }
+    fn tcp_close(conn: u32) { BoardSys.tcp_close(conn) }
+    fn net_status() -> i32 { BoardSys.net_status() }
 }
 
 /// Blood's clock on the board's microsecond timer, so `std.sys.Clock.sleep` and every Vein
@@ -86,6 +129,11 @@ pub layer BoardClock(): std.sys.Clock needs { BoardHal } {
 /// Writes a line to the board's serial console.
 pub fn board_log(text: str) needs { BoardHal } {
     BoardHal.log(text)
+}
+
+/// Whether the board is on a network (Wi-Fi on an ESP32 or a Pico W).
+pub fn board_online() -> bool needs { BoardHal } {
+    BoardHal.net_status() == 1
 }
 
 /// The board's built-in LED, if it has one.
@@ -138,16 +186,26 @@ priv fn timeout_ms(d: std.time.Duration) -> u32 {
     if ms > 4_000_000_000 { 4_000_000_000u32 } else { ms.to_u32() }
 }
 
+/// Turns the firmware's negative codes into errors.
+priv fn board_code(code: i32) -> Error {
+    if code == -2 { return .NoNetwork }
+    if code == -3 { return .UnknownHost }
+    if code == -4 { return .Disconnected }
+    if code == -38 { return .Unsupported }
+    .Io { code: -code }
+}
+
 priv fn i2c_status(addr: u8, status: i32) fails { Error } {
     if status == 0 { return }
     if status == 2 { fail .NoAck { addr } }
     fail .Io { code: status }
 }
 
-/// Pins, PWM, I2C and ADC of the board the program runs on, over `BoardHal`. Pin numbers are
-/// the board's GPIO numbers. Edges are polled by the firmware about once a millisecond, so a
-/// pulse shorter than that can be missed.
-pub layer Board(): Gpio, Pwm, I2c, Adc needs { BoardHal } {
+/// Everything the board the program runs on can do, over `BoardHal`: pins, PWM, I2C, ADC,
+/// pulse timing, DHT sensors, WS2812 strips, 1-Wire and TCP. Pin numbers are the board's GPIO
+/// numbers. Edges are polled by the firmware about once a millisecond, so a pulse shorter than
+/// that can be missed by `wait_edge` (use `Pulse.measure` for short pulses).
+pub layer Board(): Gpio, Pwm, I2c, Adc, Pulse, Dht, LedStrip, OneWire, Net needs { BoardHal } {
     let st: std.sync.Shared<std.sync.Mutex<McuState>> = std.sync.Shared.new_mutex<McuState>(McuState { modes: Vec.filled<u32>(BOARD_PINS, MODE_NONE) });
     fn set(line: u32, high: bool) fails { Error } {
         board_pin(line)?
@@ -202,6 +260,63 @@ pub layer Board(): Gpio, Pwm, I2c, Adc needs { BoardHal } {
         std.num.min(v, 65535).to_u16()
     }
     fn bits() -> u32 { BoardHal.analog_bits() }
+    fn measure(pin: u32, high: bool, timeout: std.time.Duration) -> Option<u64> fails { Error } {
+        board_pin(pin)?
+        board_mode(st, pin, BOARD_INPUT)?
+        let us: i64 = if timeout.ns <= 0 { 0 } else { std.num.min((timeout.ns + 999) / 1000, 4_000_000_000) }
+        let got: i64 = BoardHal.pulse_in(pin, if high { 1u32 } else { 0u32 }, us.to_u32())
+        if got == -38 { fail .Unsupported }
+        if got < 0 { .None } else { .Some(got.to_u64()) }
+    }
+    fn frame(pin: u32, model: DhtModel, mut into: [u8]) fails { Error } {
+        board_pin(pin)?
+        if into.len() < 5 { fail .Io { code: 22 } }
+        // The firmware drives the pin itself; forget the mode Vein last set.
+        std.sync.Shared.with_mutex<McuState, ()>(st, |mut s: McuState| { s.modes[pin.to_u64()] = MODE_NONE })
+        let code: i32 = BoardHal.dht(pin, match model { .Dht11 => 11u32, .Dht22 => 22u32 }, mut into)
+        if code == -1 { fail .NoAck { addr: 0 } }
+        if code < 0 { fail board_code(code) }
+    }
+    fn show(pin: u32, grb: [u8]) fails { Error } {
+        board_pin(pin)?
+        std.sync.Shared.with_mutex<McuState, ()>(st, |mut s: McuState| { s.modes[pin.to_u64()] = MODE_NONE })
+        let code: i32 = BoardHal.ws2812(pin, grb)
+        if code < 0 { fail board_code(code) }
+    }
+    fn bus_reset(pin: u32) -> bool fails { Error } {
+        board_pin(pin)?
+        std.sync.Shared.with_mutex<McuState, ()>(st, |mut s: McuState| { s.modes[pin.to_u64()] = MODE_NONE })
+        let code: i32 = BoardHal.ow_reset(pin)
+        if code < 0 { fail board_code(code) }
+        code == 1
+    }
+    fn bus_write(pin: u32, bytes: [u8], power: bool) fails { Error } {
+        board_pin(pin)?
+        let code: i32 = BoardHal.ow_write(pin, bytes, if power { 1u32 } else { 0u32 })
+        if code < 0 { fail board_code(code) }
+    }
+    fn bus_read(pin: u32, mut into: [u8]) fails { Error } {
+        board_pin(pin)?
+        let code: i32 = BoardHal.ow_read(pin, mut into)
+        if code < 0 { fail board_code(code) }
+    }
+    fn connect(host: str, port: u16, timeout: std.time.Duration) -> u32 fails { Error } {
+        let h: i32 = BoardHal.tcp_connect(host, port.to_u32(), timeout_ms(timeout))
+        if h < 0 { fail board_code(h) }
+        h.to_u32()
+    }
+    fn send(conn: u32, bytes: [u8]) fails { Error } {
+        let code: i32 = BoardHal.tcp_send(conn, bytes)
+        if code < 0 { fail board_code(code) }
+    }
+    fn receive(conn: u32, mut into: std.bytes.Bytes, timeout: std.time.Duration) -> u64 fails { Error } {
+        let buf: [u8; 512] = [0u8; 512]
+        let n: i32 = BoardHal.tcp_recv(conn, mut buf, timeout_ms(timeout))
+        if n < 0 { fail board_code(n) }
+        for i in 0..n.to_u64() { into.push_byte(buf[i]) }
+        n.to_u64()
+    }
+    fn close(conn: u32) { BoardHal.tcp_close(conn) }
 }
 
 /// SPI on the board, one device: chip select `cs`, clock `speed_hz`, clock mode 0-3.
