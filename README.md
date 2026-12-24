@@ -122,6 +122,27 @@ For readings and inputs, on any backend:
   from a double click and a long press (`b.next(timeout)?` or `b.poll()?`). It turns on the pin's
   pull-up, so a button between the pin and ground needs nothing else.
 
+For movement, like Johnny-Five's animations: **`vein.Animation`** moves servos (tenths of a degree)
+and LED brightness through keyframes with easing (`.Linear`, `.InOutQuad`, `.OutSine`, ...), several
+tracks at once, played on the clock with `a.play(50)?`:
+
+```blood
+let a = vein.Animation.new()
+a.track(.Servo(vein.Servo { channel: 0 }), [
+    vein.Keyframe { at_ms: 0, value: 0, easing: .Linear },
+    vein.Keyframe { at_ms: 1000, value: 1800, easing: .InOutQuad },   // 0° to 180° in a second
+])
+a.track(.Brightness(3), [
+    vein.Keyframe { at_ms: 0, value: 0, easing: .Linear },
+    vein.Keyframe { at_ms: 1000, value: 1000, easing: .OutSine },     // LED fades in alongside
+])
+a.play(50)?
+```
+
+A driver can be tested against the exact bytes from its datasheet: `vein.I2cExpect` and
+`vein.SpiExpect` check every transaction in order, and `done()` says which one differed
+("transaction 1: expected write [07] to 0x23, got write [01] to 0x23").
+
 Tests can make the hardware misbehave, so error paths get tested too: an I2C device that stops
 answering or a held bus, a failing SPI transfer, a busy GPIO line, a network that refuses to
 connect or drops mid-message (`I2cBench.fail_after`, `BoardBench.drop_after_sent`, ...).
@@ -213,7 +234,7 @@ only on reads.
 - [ ] A faster runner for the ESP32 (WAMR with ahead-of-time compilation)
 - [ ] Release builds translated to C (wasm2c): native speed, flashed like any firmware
 - [ ] SPI and ADC over Firmata
-- [ ] Fault injection in the simulators: busy lines, missing I2C ACKs, dropped connections
+- [x] Fault injection in the simulators: busy lines, missing I2C ACKs, dropped connections
 
 ## License
 

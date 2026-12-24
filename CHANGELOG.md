@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Servo and LED animation (`vein/animation.blood`): `vein.Animation` with keyframes, ten easings
+  in whole numbers (sine from a table), several tracks at once, `show(t)` and `play(rate_hz)` on
+  the clock; `vein.PwmLog` records PWM writes with their times for tests
+- Expectation mocks (`vein/expect.blood`): `vein.I2cExpect` and `vein.SpiExpect` check a driver's
+  transactions against a list, with readable mismatches from `done()`; BH1750 and MCP3008 tests
+  use their datasheet sequences
 - `vein.Pull` and `Gpio.input(line, pull)`: pull-up and pull-down on Linux (kernel bias flags),
   the board (firmware modes 2 and 3; boards without a pull-down report `Unsupported`), Firmata
   (pull-up only) and the simulators; `vein.Button` turns on the pull-up (pull-down when active-high)
