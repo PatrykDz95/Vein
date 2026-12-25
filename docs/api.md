@@ -500,7 +500,7 @@ pub fn Max7219.open_with(chips: u64, layout: Max7219Layout) -> Max7219 needs { S
 pub fn Max7219.pixel(mut m: Max7219, x: u64, y: u64, on: bool)  // Sets or clears pixel (x, y) in the buffer; off the canvas does nothing.
 pub fn Max7219.row(mut m: Max7219, module: u64, y: u64, bits: u8)  // Sets row `y` of the module `module` (0 at the left) from `bits`, bit 7 the leftmost pixel.
 pub fn Max7219.scroll(mut m: Max7219, text: str, step: std.time.Duration) needs { Spi, std.sys.Clock } fails { Error }  // Scrolls `text` across the canvas from the right edge until it has left on the left, one pixel every `step`.
-pub fn Max7219.text(mut m: Max7219, x: i64, text: str)  // Draws `text` into the buffer with Vein's 5x7 font (the SSD1306's: digits, space, `.
+pub fn Max7219.text(mut m: Max7219, x: i64, text: str)  // Draws `text` into the buffer with the SSD1306's 5x7 font (printable ASCII and `°`; anything else leaves a gap), its left edge at `x`, which may be off either side for scrolling, rows 0-6.
 pub fn Max7219.width(m: Max7219) -> u64  // The canvas's width in pixels: 8 per chip.
 pub struct Max7219Digits  // A chain of 8-digit 7-segment modules in Code B mode: the digits' codes, counted from the right (chip 0's DIG0, the rightmost digit on the common modules, is position 0).
 pub fn Max7219Digits.clear(mut m: Max7219Digits) needs { Spi } fails { Error }  // Blanks every digit and sends it.

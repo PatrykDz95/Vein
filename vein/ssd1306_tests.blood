@@ -34,17 +34,21 @@ test "a pixel lands at the right bit of the right page" {
     }
 }
 
-test "text draws Vein's own glyphs" {
+test "text draws the 5x7 font: digits, letters and the degree sign" {
     provide { vein.I2cSim } {
         vein.I2cBench.attach(0x3C, 1)
         let d = vein.Ssd1306.open(0x3C)?
         d.text(0, 0, "1", 1)
-        // the "1" has a full-height stem in its middle column
-        for row in 0..7u64 { assert d.lit(2, row) }
-        assert !d.lit(0, 0)
+        // the "1" has a stem six pixels tall in its middle column; the seventh row is for descenders
+        for row in 0..6u64 { assert d.lit(2, row) }
+        assert !d.lit(2, 6) && !d.lit(0, 0)
         d.clear()
         d.text(0, 0, "°", 1)
-        assert d.lit(1, 0) && d.lit(0, 1) && !d.lit(0, 0)
+        assert d.lit(2, 0) && d.lit(1, 1) && d.lit(3, 1) && !d.lit(2, 1)
+        d.clear()
+        d.text(0, 0, "Ag", 1)
+        assert d.lit(0, 1) && !d.lit(0, 0)             // the A's left side
+        assert d.lit(7, 6) && !d.lit(6, 6)             // the g's descender, in the next cell
     }
 }
 
@@ -116,10 +120,10 @@ test "drawing on an SH1106 works as on an SSD1306" {
         vein.I2cBench.attach(0x3C, 1)
         let d = vein.Ssd1306.open_sh1106(0x3C)?
         d.text(0, 0, "1", 1)
-        for row in 0..7u64 { assert d.lit(2, row) }
+        for row in 0..6u64 { assert d.lit(2, row) }
         d.flush()?
         let ram = sh1106_ram(vein.I2cBench.writes_to(0x3C))
-        assert ram[2 + 2] == 0x7F                  // the 1's stem, two columns in
+        assert ram[2 + 2] == 0x3F                  // the 1's stem, two columns in
         assert vein.Ssd1306.new(0x3C).chip == vein.OledChip.Ssd1306
     }
 }

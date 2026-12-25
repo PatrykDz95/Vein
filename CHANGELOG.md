@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Text on the SSD1306, SH1106 and MAX7219 covers printable ASCII and `°`, in the public-domain
+  X11 misc-fixed 5x7 font (the one u8g2 offers as 5x7), instead of digits and a few symbols
 - Display drivers: MAX7219/MAX7221 matrices (chained, with layouts for the common modules, pixels,
   text and scrolling in the 5x7 font) and 7-segment digits (`Max7219Digits`), TM1637 4-digit
   displays over two GPIO lines (`NoAck` when the chip stays silent), and the SH1106 1.3" OLED as a

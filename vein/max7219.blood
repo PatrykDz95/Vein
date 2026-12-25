@@ -169,8 +169,8 @@ priv fn glyph_count(bytes: [u8]) -> u64 {
     n
 }
 
-/// Draws `text` into the buffer with Vein's 5x7 font (the SSD1306's: digits, space, `. - : %`,
-/// `°` and `C h P a`; anything else leaves a gap), its left edge at `x`, which may be off either
+/// Draws `text` into the buffer with the SSD1306's 5x7 font (printable ASCII and `°`; anything
+/// else leaves a gap), its left edge at `x`, which may be off either
 /// side for scrolling, rows 0-6.
 pub fn Max7219.text(mut m: Max7219, x: i64, text: str) {
     max7219_draw(mut m, x, text)

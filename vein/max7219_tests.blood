@@ -78,11 +78,11 @@ test "layouts map a pixel to the digit and bit their modules are wired to" {
 test "text uses the 5x7 font and can start off the left edge" {
     let m = Max7219.new(2, Max7219Layout {})
     m.text(0, "1")
-    for row in 0..7u64 { assert m.lit(2, row) }          // the 1's stem
-    assert !m.lit(2, 7) && !m.lit(0, 0)
+    for row in 0..6u64 { assert m.lit(2, row) }          // the 1's stem
+    assert !m.lit(2, 6) && !m.lit(0, 0)
     m.clear()
     m.text(-2, "1")
-    for row in 0..7u64 { assert m.lit(0, row) }
+    for row in 0..6u64 { assert m.lit(0, row) }
     assert !m.lit(2, 0) && !m.lit(2, 3)                  // the earlier stem was cleared
     assert max7219_text_width("12:30") == 30
     assert max7219_text_width("21°C") == 24              // the ° is one character

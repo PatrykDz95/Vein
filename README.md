@@ -94,8 +94,8 @@ provide { std.sys.Host, vein.I2cSys, vein.LinuxI2c("/dev/i2c-1") } {
 
 - **BME280 / BMP280** (temperature, pressure, humidity): `vein.Bme280.open(0x76)?.read()?`. The
   compensation is Bosch's integer code, checked against its reference output.
-- **SSD1306** 128x64 OLED over I2C: pixels, text with Vein's own 5x7 font (digits and the symbols
-  a readout needs), `show_reading` for a BME280 reading.
+- **SSD1306** 128x64 OLED over I2C: pixels, text in the public-domain X11 5x7 font (printable
+  ASCII and `°`, any size), `show_reading` for a BME280 reading.
 - **MCP3008** 8-channel 10-bit ADC over SPI: `vein.mcp3008_read(channel)?`.
 - **MPU6050** accelerometer and gyroscope: `vein.mpu6050_read(0x68)?`.
 - **BH1750** light sensor: `vein.bh1750_lux(0x23)?`.
