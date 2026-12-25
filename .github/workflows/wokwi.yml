@@ -25,6 +25,12 @@ jobs:
     name: simulated (${{ matrix.board }})
     steps:
       - uses: actions/checkout@v5
+      - name: See whether Wokwi takes the token
+        env:
+          WOKWI_CLI_TOKEN: ${{ secrets.WOKWI_CLI_TOKEN }}
+        run: |
+          pip install --break-system-packages "wokwi-client==0.5.1"
+          python3 firmware/emu-test/wokwi.py --token
       - uses: arduino/setup-arduino-cli@v2
       - uses: actions/cache@v4
         with:
@@ -40,7 +46,6 @@ jobs:
           index=https://espressif.github.io/arduino-esp32/package_esp32_index.json
           arduino-cli core update-index --additional-urls "$index"
           arduino-cli core install esp32:esp32@4.0.0 --additional-urls "$index"
-          pip install --break-system-packages "wokwi-client==0.5.1"
       - name: Build the example programs and the runner
         run: |
           mkdir -p wasm

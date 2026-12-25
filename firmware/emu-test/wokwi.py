@@ -37,6 +37,27 @@ BOARDS = {
 }
 
 
+def connect():
+    """A client Wokwi has let in, or an end with what is wrong with the token (never the token itself)."""
+    from wokwi_client import WokwiClientSync
+    from wokwi_client.exceptions import WokwiError
+    raw = os.environ.get("WOKWI_CLI_TOKEN", "")
+    token = raw.strip()
+    if not token:
+        raise SystemExit("wokwi: no WOKWI_CLI_TOKEN")
+    client = WokwiClientSync(token)
+    version = client.connect().get("version")
+    try:
+        client.upload_text("hello.txt", "hello")
+    except WokwiError as e:
+        raise SystemExit("wokwi: Wokwi refused the token (%s). A token from https://wokwi.com/dashboard/ci starts with wok_ "
+                         "and has 44 characters; this one %s and has %d%s." % (
+                             e, "does" if token.startswith("wok_") else "does not", len(token),
+                             ", with spaces or line breaks inside" if re.search(r"\s", token) else ""))
+    print("Wokwi %s" % version, flush=True)
+    return client
+
+
 def diagram(name):
     kind, attrs = BOARDS[name]
     return {
@@ -50,12 +71,10 @@ class Board(boards.Link):
     pace = 3  # the simulation runs slower than the chip, and every answer crosses the internet
 
     def __init__(self, args):
-        from wokwi_client import WokwiClientSync
         from wokwi_client.file_ops import FlashSection
         super().__init__(args.verbose)
         self.arrived = queue.Queue()
-        self.client = WokwiClientSync(os.environ["WOKWI_CLI_TOKEN"])
-        print("Wokwi %s" % self.client.connect().get("version"), flush=True)
+        self.client = connect()
         with open(args.flash, "rb") as f:
             image = f.read()
         self.client.upload_text("diagram.json", json.dumps(diagram(args.board)))
@@ -94,14 +113,18 @@ class Board(boards.Link):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--board", choices=BOARDS, default="esp32")
-    p.add_argument("--flash", required=True)
-    p.add_argument("--wasm", required=True)
+    p.add_argument("--flash")
+    p.add_argument("--wasm")
+    p.add_argument("--token", action="store_true", help="only see whether Wokwi takes the token")
     p.add_argument("--only")
     p.add_argument("--minutes", type=float, default=8)
     p.add_argument("--verbose", action="store_true")
     args = p.parse_args()
-    if not os.environ.get("WOKWI_CLI_TOKEN"):
-        raise SystemExit("wokwi: no WOKWI_CLI_TOKEN")
+    if args.token:
+        connect().disconnect()
+        return 0
+    if not args.flash or not args.wasm:
+        p.error("needs --flash and --wasm")
 
     def out_of_time():
         print("wokwi: stopped after %g minutes" % args.minutes, flush=True)
