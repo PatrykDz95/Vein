@@ -1,0 +1,300 @@
+namespace vein
+
+// MAX7219 / MAX7221 LED drivers over any `Spi` (mode 0, up to 10 MHz), alone or daisy-chained,
+// as on the common 8x32 matrices made of four 8x8 modules. Each chip takes 16-bit frames, most
+// significant bit first: a register (0x01-0x08 the eight digits, 0x09 decode mode, 0x0A
+// intensity, 0x0B scan limit, 0x0C shutdown, 0x0F display test) and a value. In a chain the
+// frames shift on through the chips, and all of them latch theirs when chip select rises, so one
+// `Spi.transfer` of two bytes per chip writes one register of every chip: the first two bytes
+// end up in the chip farthest from the board, the last two in chip 0, the one on DIN.
+//
+// `Max7219` drives 8x8 matrices from a frame buffer; `Max7219Digits` drives 7-segment digits
+// with the chip's Code B decoding.
+
+priv const MAX7219_DECODE: u8 = 0x09
+priv const MAX7219_INTENSITY: u8 = 0x0A
+priv const MAX7219_SCAN_LIMIT: u8 = 0x0B
+priv const MAX7219_SHUTDOWN: u8 = 0x0C
+priv const MAX7219_TEST: u8 = 0x0F
+
+/// Writes `value` to register `reg` of every chip in a chain of `chips`.
+priv fn max7219_all(chips: u64, reg: u8, value: u8) needs { Spi } fails { Error } {
+    let tx: Vec<u8> = []
+    for i in 0..chips {
+        let _ = i
+        tx.push(reg)
+        tx.push(value)
+    }
+    let rx: Vec<u8> = Vec.filled<u8>(tx.len(), 0u8)
+    Spi.transfer(tx.view_of(), mut rx.view_of_mut())?
+}
+
+/// Writes register `reg` of every chip, chip `c` getting `values[c]`.
+priv fn max7219_each(reg: u8, values: [u8]) needs { Spi } fails { Error } {
+    let tx: Vec<u8> = []
+    let c: u64 = values.len()
+    while c > 0 {
+        c -= 1
+        tx.push(reg)
+        tx.push(values[c])
+    }
+    let rx: Vec<u8> = Vec.filled<u8>(tx.len(), 0u8)
+    Spi.transfer(tx.view_of(), mut rx.view_of_mut())?
+}
+
+/// The datasheet's start: display test off, all eight digits scanned, `decode`, `level`, the
+/// digits blank, and only then out of shutdown, so nothing stale lights up.
+priv fn max7219_start(chips: u64, decode: u8, level: u8, blank: u8) needs { Spi } fails { Error } {
+    if chips == 0 { fail .Io { code: 22 } }
+    max7219_all(chips, MAX7219_TEST, 0)?
+    max7219_all(chips, MAX7219_SCAN_LIMIT, 7)?
+    max7219_all(chips, MAX7219_DECODE, decode)?
+    max7219_all(chips, MAX7219_INTENSITY, level)?
+    for d in 1..9u64 { max7219_all(chips, d.to_u8(), blank)? }
+    max7219_all(chips, MAX7219_SHUTDOWN, 1)?
+}
+
+// ---- 8x8 matrices ----
+
+/// How a module's LEDs are wired to the chip, which differs between makers. Vein draws on a
+/// canvas 8 pixels high and 8 per chip wide, (0, 0) at the top left; if a picture comes out
+/// mirrored, upside down or turned, change these.
+@derive(Copy, Show, std.Eq)
+pub struct Max7219Layout {
+    /// Each digit register is a row, its bit 7 the leftmost pixel (true), or each is a column,
+    /// its bit 0 the top pixel (false).
+    digits_are_rows: bool = true,
+    /// Mirror each module left to right.
+    flip_x: bool = false,
+    /// Mirror each module top to bottom.
+    flip_y: bool = false,
+    /// Chip 0, the one on the board's DIN, is the leftmost module (true) or the rightmost.
+    first_chip_left: bool = true,
+}
+
+/// A chain of 8x8 matrices and its frame buffer: eight digit bytes per chip, as the chips show
+/// them.
+pub struct Max7219 {
+    chips: u64,
+    layout: Max7219Layout,
+    /// Chip `c`'s digit `d` (0-7) is byte `c * 8 + d`.
+    regs: Vec<u8>,
+}
+
+/// A blank buffer for a chain of `chips` matrices wired as `layout`, without talking to them.
+pub fn Max7219.new(chips: u64, layout: Max7219Layout) -> Max7219 {
+    Max7219 { chips, layout, regs: Vec.filled<u8>(chips * 8, 0u8) }
+}
+
+/// Starts a chain of `chips` matrices (one for a single module, four for an 8x32 bar) as the
+/// datasheet says, at intensity 7 of 15, blank, with the default layout. Fails `Io { code: 22 }`
+/// for no chips.
+pub fn Max7219.open(chips: u64) -> Max7219 needs { Spi } fails { Error } {
+    Max7219.open_with(chips, Max7219Layout {})?
+}
+
+/// `open`, for modules wired as `layout`.
+pub fn Max7219.open_with(chips: u64, layout: Max7219Layout) -> Max7219 needs { Spi } fails { Error } {
+    max7219_start(chips, 0, 7, 0)?
+    Max7219.new(chips, layout)
+}
+
+/// The canvas's width in pixels: 8 per chip.
+pub fn Max7219.width(m: Max7219) -> u64 { m.chips * 8 }
+
+/// Where pixel (x, y) lives: the byte in `regs` and its bit; `.None` off the canvas.
+priv fn max7219_spot(m: Max7219, x: u64, y: u64) -> Option<(u64, u8)> {
+    if x >= m.chips * 8 || y >= 8 { return .None }
+    let module: u64 = x / 8
+    let chip: u64 = if m.layout.first_chip_left { module } else { m.chips - 1 - module }
+    let lx: u64 = if m.layout.flip_x { 7 - x % 8 } else { x % 8 }
+    let ly: u64 = if m.layout.flip_y { 7 - y } else { y }
+    if m.layout.digits_are_rows {
+        .Some((chip * 8 + ly, (7 - lx).to_u8()))
+    } else {
+        .Some((chip * 8 + lx, ly.to_u8()))
+    }
+}
+
+/// Sets or clears pixel (x, y) in the buffer; off the canvas does nothing.
+pub fn Max7219.pixel(mut m: Max7219, x: u64, y: u64, on: bool) {
+    let .Some((i, bit)) = max7219_spot(m, x, y) else { return }
+    let mask: u8 = 1u8 << bit
+    m.regs[i] = if on { m.regs[i] | mask } else { m.regs[i] & ~mask }
+}
+
+/// Whether pixel (x, y) is on in the buffer.
+pub fn Max7219.lit(m: Max7219, x: u64, y: u64) -> bool {
+    let .Some((i, bit)) = max7219_spot(m, x, y) else { return false }
+    (m.regs[i] & (1u8 << bit)) != 0
+}
+
+/// Sets row `y` of the module `module` (0 at the left) from `bits`, bit 7 the leftmost pixel.
+pub fn Max7219.row(mut m: Max7219, module: u64, y: u64, bits: u8) {
+    for col in 0..8u64 { m.pixel(module * 8 + col, y, (bits & (0x80u8 >> col.to_u8())) != 0) }
+}
+
+/// Blanks the buffer.
+pub fn Max7219.clear(mut m: Max7219) {
+    for r in mut m.regs { r = 0 }
+}
+
+/// Sends the buffer: eight transfers, one per digit register, each to every chip.
+pub fn Max7219.flush(m: Max7219) needs { Spi } fails { Error } {
+    for d in 0..8u64 {
+        let values: Vec<u8> = []
+        for c in 0..m.chips { values.push(m.regs[c * 8 + d]) }
+        max7219_each((d + 1).to_u8(), values.view_of())?
+    }
+}
+
+/// Sets the brightness of every chip, 0 to 15 (above 15 counts as 15).
+pub fn Max7219.intensity(m: Max7219, level: u8) needs { Spi } fails { Error } {
+    max7219_all(m.chips, MAX7219_INTENSITY, std.num.min(level, 15u8))?
+}
+
+/// Turns the LEDs off (shutdown: the chips keep their digits) or back on.
+pub fn Max7219.display(m: Max7219, on: bool) needs { Spi } fails { Error } {
+    max7219_all(m.chips, MAX7219_SHUTDOWN, if on { 1u8 } else { 0u8 })?
+}
+
+/// How wide `text` is in pixels: six per character (five and a gap), as `text` draws it.
+pub fn max7219_text_width(text: str) -> u64 {
+    glyph_count(text) * 6
+}
+
+priv fn glyph_count(bytes: [u8]) -> u64 {
+    let n: u64 = 0
+    for b in bytes { if b != 0xC2 { n += 1 } }
+    n
+}
+
+/// Draws `text` into the buffer with Vein's 5x7 font (the SSD1306's: digits, space, `. - : %`,
+/// `°` and `C h P a`; anything else leaves a gap), its left edge at `x`, which may be off either
+/// side for scrolling, rows 0-6.
+pub fn Max7219.text(mut m: Max7219, x: i64, text: str) {
+    max7219_draw(mut m, x, text)
+}
+
+priv fn max7219_draw(mut m: Max7219, x: i64, bytes: [u8]) {
+    let cx: i64 = x
+    for b in bytes {
+        if b == 0xC2 { continue }
+        if glyph_index(b) is .Some(g) {
+            for col in 0..5u64 {
+                let px: i64 = cx + col.to_i64()
+                if px < 0 { continue }
+                let bits: u8 = FONT[g * 5 + col]
+                for row in 0..7u64 {
+                    if (bits & (1u8 << row.to_u8())) != 0 { m.pixel(px.to_u64(), row, true) }
+                }
+            }
+        }
+        cx += 6
+    }
+}
+
+/// Scrolls `text` across the canvas from the right edge until it has left on the left, one pixel
+/// every `step`.
+pub fn Max7219.scroll(mut m: Max7219, text: str, step: std.time.Duration) needs { Spi, std.sys.Clock } fails { Error } {
+    let x: i64 = m.width().to_i64()
+    let end: i64 = 0 - max7219_text_width(text).to_i64()
+    loop {
+        if x < end { break }
+        m.clear()
+        m.text(x, text)
+        m.flush()?
+        std.sys.Clock.sleep(step)
+        x -= 1
+    }
+}
+
+// ---- 7-segment digits ----
+
+/// Code B values the chip decodes into digits: 0-9 are themselves; these are the rest.
+pub const MAX7219_CODE_MINUS: u8 = 0x0A
+pub const MAX7219_CODE_E: u8 = 0x0B
+pub const MAX7219_CODE_H: u8 = 0x0C
+pub const MAX7219_CODE_L: u8 = 0x0D
+pub const MAX7219_CODE_P: u8 = 0x0E
+pub const MAX7219_CODE_BLANK: u8 = 0x0F
+/// Added to a Code B value, lights the digit's dot.
+pub const MAX7219_DOT: u8 = 0x80
+
+/// A chain of 8-digit 7-segment modules in Code B mode: the digits' codes, counted from the right
+/// (chip 0's DIG0, the rightmost digit on the common modules, is position 0).
+pub struct Max7219Digits {
+    chips: u64,
+    codes: Vec<u8>,
+}
+
+/// Starts a chain of `chips` 8-digit modules as the datasheet says, decoding Code B on every digit,
+/// at intensity 7 of 15, blank.
+pub fn Max7219Digits.open(chips: u64) -> Max7219Digits needs { Spi } fails { Error } {
+    max7219_start(chips, 0xFF, 7, MAX7219_CODE_BLANK)?
+    Max7219Digits { chips, codes: Vec.filled<u8>(chips * 8, MAX7219_CODE_BLANK) }
+}
+
+/// How many digits the chain has.
+pub fn Max7219Digits.count(m: Max7219Digits) -> u64 { m.chips * 8 }
+
+/// Sets digit `pos` (0 the rightmost) to a Code B value (0-9 or a `MAX7219_CODE_*`), with or
+/// without its dot, in the buffer; a position past the last does nothing.
+pub fn Max7219Digits.set(mut m: Max7219Digits, pos: u64, code: u8, dot: bool) {
+    if pos >= m.codes.len() { return }
+    m.codes[pos] = (code & 0x0F) | (if dot { MAX7219_DOT } else { 0u8 })
+}
+
+/// The codes `show_number` puts in a chain of `digits` digits, from the right: `n` right-aligned
+/// with blanks before it and a minus sign when negative, or all minus signs if it does not fit.
+pub fn max7219_number_codes(n: i64, digits: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled<u8>(digits, MAX7219_CODE_BLANK)
+    if digits == 0 { return out }
+    let negative: bool = n < 0
+    let rest: u64 = if negative { (0 - n).to_u64() } else { n.to_u64() }
+    let i: u64 = 0
+    loop {
+        if i >= digits {
+            for j in 0..digits { out[j] = MAX7219_CODE_MINUS }
+            return out
+        }
+        out[i] = (rest % 10).to_u8()
+        rest = rest / 10
+        i += 1
+        if rest == 0 { break }
+    }
+    if negative {
+        if i >= digits {
+            for j in 0..digits { out[j] = MAX7219_CODE_MINUS }
+            return out
+        }
+        out[i] = MAX7219_CODE_MINUS
+    }
+    out
+}
+
+/// Shows `n` right-aligned across the chain and sends it.
+pub fn Max7219Digits.show_number(mut m: Max7219Digits, n: i64) needs { Spi } fails { Error } {
+    m.codes = max7219_number_codes(n, m.codes.len())
+    m.flush()?
+}
+
+/// Blanks every digit and sends it.
+pub fn Max7219Digits.clear(mut m: Max7219Digits) needs { Spi } fails { Error } {
+    for c in mut m.codes { c = MAX7219_CODE_BLANK }
+    m.flush()?
+}
+
+/// Sends the buffer: eight transfers, one per digit register, each to every chip.
+pub fn Max7219Digits.flush(m: Max7219Digits) needs { Spi } fails { Error } {
+    for d in 0..8u64 {
+        let values: Vec<u8> = []
+        for c in 0..m.chips { values.push(m.codes[c * 8 + d]) }
+        max7219_each((d + 1).to_u8(), values.view_of())?
+    }
+}
+
+/// Sets the brightness of every chip, 0 to 15 (above 15 counts as 15).
+pub fn Max7219Digits.intensity(m: Max7219Digits, level: u8) needs { Spi } fails { Error } {
+    max7219_all(m.chips, MAX7219_INTENSITY, std.num.min(level, 15u8))?
+}

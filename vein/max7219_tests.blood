@@ -1,0 +1,148 @@
+namespace vein
+
+// MAX7219 against its datasheet's register writes, on the SPI expectation mock: one 16-bit frame
+// (register, value) per chip in each transfer, the farthest chip's first.
+
+/// A transfer writing `reg` = `value` to every one of `chips` chips.
+priv fn mx_broadcast(chips: u64, reg: u8, value: u8) -> SpiOp {
+    let tx: Vec<u8> = []
+    for i in 0..chips {
+        let _ = i
+        tx.push(reg)
+        tx.push(value)
+    }
+    SpiOp.transfer(tx.view_of(), Vec.filled<u8>(tx.len(), 0u8).view_of())
+}
+
+/// The start-up `open` must send: test off, scan all eight digits, `decode`, intensity 7, the
+/// eight digits set to `blank`, then out of shutdown.
+priv fn expect_start(chips: u64, decode: u8, blank: u8) needs { SpiExpectBench } {
+    SpiExpectBench.expect(mx_broadcast(chips, 0x0F, 0x00))
+    SpiExpectBench.expect(mx_broadcast(chips, 0x0B, 0x07))
+    SpiExpectBench.expect(mx_broadcast(chips, 0x09, decode))
+    SpiExpectBench.expect(mx_broadcast(chips, 0x0A, 0x07))
+    for d in 1..9u64 { SpiExpectBench.expect(mx_broadcast(chips, d.to_u8(), blank)) }
+    SpiExpectBench.expect(mx_broadcast(chips, 0x0C, 0x01))
+}
+
+test "one MAX7219 starts as its datasheet says, out of shutdown last" {
+    provide { SpiExpect } {
+        expect_start(1, 0x00, 0x00)
+        let m = Max7219.open(1)?
+        assert m.width() == 8
+        assert SpiExpectBench.done() == ""
+    }
+}
+
+test "a chain of four writes each register of all four chips in one transfer" {
+    provide { SpiExpect } {
+        expect_start(4, 0x00, 0x00)
+        // Pixel (0, 0) is chip 0's digit 0, bit 7; pixel (31, 7) chip 3's digit 7, bit 0. Chip 0
+        // is on DIN, so its frame goes last.
+        SpiExpectBench.expect(SpiOp.transfer([0x01u8, 0x00, 0x01, 0x00, 0x01, 0x00, 0x01, 0x80], [0u8, 0, 0, 0, 0, 0, 0, 0]))
+        for d in 2..8u64 {
+            let r: u8 = d.to_u8()
+            SpiExpectBench.expect(SpiOp.transfer([r, 0x00u8, r, 0x00, r, 0x00, r, 0x00], [0u8, 0, 0, 0, 0, 0, 0, 0]))
+        }
+        SpiExpectBench.expect(SpiOp.transfer([0x08u8, 0x01, 0x08, 0x00, 0x08, 0x00, 0x08, 0x00], [0u8, 0, 0, 0, 0, 0, 0, 0]))
+        SpiExpectBench.expect(mx_broadcast(4, 0x0A, 15))
+        let m = Max7219.open(4)?
+        m.pixel(0, 0, true)
+        m.pixel(31, 7, true)
+        m.pixel(32, 0, true)    // off the canvas: nothing
+        m.flush()?
+        m.intensity(40)?        // above 15 counts as 15
+        assert m.lit(0, 0) && m.lit(31, 7) && !m.lit(1, 0)
+        assert SpiExpectBench.done() == ""
+    }
+}
+
+test "layouts map a pixel to the digit and bit their modules are wired to" {
+    let rows = Max7219.new(1, Max7219Layout {})
+    rows.pixel(2, 5, true)
+    assert rows.regs[5] == 0x20                          // row 5, column 2 from the left
+    let cols = Max7219.new(1, Max7219Layout { digits_are_rows: false })
+    cols.pixel(2, 5, true)
+    assert cols.regs[2] == 0x20                          // column 2, bit 5 from the top
+    let mirrored = Max7219.new(1, Max7219Layout { flip_x: true, flip_y: true })
+    mirrored.pixel(0, 0, true)
+    assert mirrored.regs[7] == 0x01
+    let reversed = Max7219.new(4, Max7219Layout { first_chip_left: false })
+    reversed.pixel(0, 0, true)
+    assert reversed.regs[24] == 0x80                     // the leftmost module is chip 3
+    reversed.row(1, 3, 0xA5)
+    assert reversed.regs[2 * 8 + 3] == 0xA5              // module 1 from the left is chip 2
+    assert reversed.lit(8, 3) && !reversed.lit(9, 3) && reversed.lit(15, 3)
+}
+
+test "text uses the 5x7 font and can start off the left edge" {
+    let m = Max7219.new(2, Max7219Layout {})
+    m.text(0, "1")
+    for row in 0..7u64 { assert m.lit(2, row) }          // the 1's stem
+    assert !m.lit(2, 7) && !m.lit(0, 0)
+    m.clear()
+    m.text(-2, "1")
+    for row in 0..7u64 { assert m.lit(0, row) }
+    assert !m.lit(2, 0) && !m.lit(2, 3)                  // the earlier stem was cleared
+    assert max7219_text_width("12:30") == 30
+    assert max7219_text_width("21°C") == 24              // the ° is one character
+}
+
+test "scrolling draws one frame per pixel until the text has gone" {
+    provide { SpiSim, std.sys.Clock.Test } {
+        let m = Max7219.new(1, Max7219Layout {})
+        m.scroll("1", std.time.millis(30))?
+        // From x = 8 down to x = -6: 15 frames of eight transfers, and the canvas ends blank.
+        assert SpiBench.transfers() == 15 * 8
+        for x in 0..8u64 {
+            for y in 0..8u64 { assert !m.lit(x, y) }
+        }
+    }
+}
+
+test "digits use Code B: right-aligned numbers, minus signs, blanks" {
+    provide { SpiExpect } {
+        expect_start(1, 0xFF, 0x0F)
+        // 1234: digit 0 (the rightmost) is 4.
+        SpiExpectBench.expect(SpiOp.transfer([0x01u8, 0x04], [0u8, 0]))
+        SpiExpectBench.expect(SpiOp.transfer([0x02u8, 0x03], [0u8, 0]))
+        SpiExpectBench.expect(SpiOp.transfer([0x03u8, 0x02], [0u8, 0]))
+        SpiExpectBench.expect(SpiOp.transfer([0x04u8, 0x01], [0u8, 0]))
+        for d in 5..9u64 { SpiExpectBench.expect(SpiOp.transfer([d.to_u8(), 0x0Fu8], [0u8, 0])) }
+        let m = Max7219Digits.open(1)?
+        assert m.count() == 8
+        m.show_number(1234)?
+        assert SpiExpectBench.done() == ""
+    }
+    let neg = max7219_number_codes(-42, 8)
+    assert neg[0] == 2 && neg[1] == 4 && neg[2] == MAX7219_CODE_MINUS && neg[3] == MAX7219_CODE_BLANK
+    let full = max7219_number_codes(-9999999, 8)
+    assert full[6] == 9 && full[7] == MAX7219_CODE_MINUS
+    let over = max7219_number_codes(123456789, 8)
+    for i in 0..8u64 { assert over[i] == MAX7219_CODE_MINUS }
+    let zero = max7219_number_codes(0, 4)
+    assert zero[0] == 0 && zero[1] == MAX7219_CODE_BLANK
+}
+
+test "clearing digits blanks every one of them" {
+    provide { SpiSim } {
+        let m = Max7219Digits.open(1)?
+        m.show_number(88888888)?
+        m.clear()?
+        for c in m.codes.view_of() { assert c == MAX7219_CODE_BLANK }
+    }
+}
+
+test "a digit's dot and a chain's second chip" {
+    provide { SpiSim } {
+        let m = Max7219Digits.open(2)?
+        let before: u64 = SpiBench.sent().len()
+        m.set(9, 5, true)                                // chip 1's digit 1
+        m.set(16, 7, false)                              // past the last: nothing
+        m.flush()?
+        let sent = SpiBench.sent()
+        // The second register's transfer: chip 1's frame first, then chip 0's.
+        let at: u64 = before + 4
+        assert sent[at] == 0x02 && sent[at + 1] == 0x85 && sent[at + 2] == 0x02 && sent[at + 3] == 0x0F
+    }
+}

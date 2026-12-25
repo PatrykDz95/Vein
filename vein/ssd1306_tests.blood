@@ -56,3 +56,70 @@ test "a reading fits on the panel and reaches it through Firmata" {
         assert d.lit(2 * 3, 0)
     }
 }
+
+/// What an SH1106 would hold after `writes`: 8 pages of its 132-column RAM, filled by data writes
+/// at the page and column the command writes set.
+priv fn sh1106_ram(writes: Vec<Vec<u8>>) -> Vec<u8> {
+    let ram: Vec<u8> = Vec.filled<u8>(8 * 132, 0u8)
+    let page: u64 = 0
+    let col: u64 = 0
+    for w in writes.view_of() {
+        if w.len() == 0 { continue }
+        if w[0] == 0x00 {
+            for i in 1..w.len() {
+                let c: u8 = w[i]
+                if c >= 0xB0 && c <= 0xB7 { page = (c - 0xB0).to_u64() }
+                if c <= 0x0F { col = (col & 0xF0) | c.to_u64() }
+                if c >= 0x10 && c <= 0x1F { col = (col & 0x0F) | ((c - 0x10).to_u64() << 4) }
+            }
+        }
+        if w[0] == 0x40 {
+            for i in 1..w.len() {
+                if col < 132 { ram[page * 132 + col] = w[i] }
+                col += 1
+            }
+        }
+    }
+    ram
+}
+
+test "an SH1106 starts with its own commands and is sent page by page from column 2" {
+    provide { vein.I2cSim } {
+        vein.I2cBench.attach(0x3C, 1)
+        let d = vein.Ssd1306.open_sh1106(0x3C)?
+        let w = vein.I2cBench.writes_to(0x3C)
+        // Display off first, DC-DC on (0xAD 0x8B) instead of the SSD1306's charge pump, display on
+        // last, and none of the SSD1306's addressing-mode commands.
+        assert w[0][0] == 0x00 && w[0][1] == 0xAE && w[0][w[0].len() - 1] == 0xAF
+        let has_dcdc: bool = false
+        for i in 1..(w[0].len() - 1) {
+            if w[0][i] == 0xAD && w[0][i + 1] == 0x8B { has_dcdc = true }
+            assert w[0][i] != 0x8D && w[0][i] != 0x20
+        }
+        assert has_dcdc
+        // Page 0 from column 2: B0, low nibble 2, high nibble 0; then 128 bytes in 16-byte writes.
+        assert w[1].len() == 4 && w[1][0] == 0x00 && w[1][1] == 0xB0 && w[1][2] == 0x02 && w[1][3] == 0x10
+        assert w[2][0] == 0x40 && w[2].len() == 17
+        assert w.len() == 1 + 8 * (1 + 8)
+        d.pixel(5, 10, true)
+        d.pixel(127, 63, true)
+        d.flush()?
+        let ram = sh1106_ram(vein.I2cBench.writes_to(0x3C))
+        assert ram[1 * 132 + 7] == 0x04            // page 1, panel column 5 is RAM column 7
+        assert ram[7 * 132 + 129] == 0x80
+        assert ram[0] == 0 && ram[1] == 0 && ram[130] == 0 && ram[131] == 0
+    }
+}
+
+test "drawing on an SH1106 works as on an SSD1306" {
+    provide { vein.I2cSim } {
+        vein.I2cBench.attach(0x3C, 1)
+        let d = vein.Ssd1306.open_sh1106(0x3C)?
+        d.text(0, 0, "1", 1)
+        for row in 0..7u64 { assert d.lit(2, row) }
+        d.flush()?
+        let ram = sh1106_ram(vein.I2cBench.writes_to(0x3C))
+        assert ram[2 + 2] == 0x7F                  // the 1's stem, two columns in
+        assert vein.Ssd1306.new(0x3C).chip == vein.OledChip.Ssd1306
+    }
+}

@@ -1,0 +1,192 @@
+namespace vein
+
+// TM1637 4-digit 7-segment displays (the common clock modules with a colon) on two GPIO lines.
+// The chip speaks a two-wire protocol of its own, I2C-like but without addresses and least
+// significant bit first: a start (DIO falls while CLK is high), bytes of eight bits each read on
+// CLK's rising edge, an acknowledge on the ninth clock (the chip pulls DIO low), and a stop (DIO
+// rises while CLK is high). DIO is driven open-drain: low, or released to the pull-up, so the
+// chip can pull it low to acknowledge. Vein waits `bit_us` (50 us) at each step, slow enough for
+// the capacitors many modules put on both lines.
+//
+// Three commands set the display: 0x40 (write data, address advancing by itself), 0xC0 followed
+// by the four digits' segment bytes, and 0x80 | 0x08 (display on) | brightness 0-7.
+
+/// Segment bits of a digit: bit 0 is segment A (top), going round clockwise to F, bit 6 is G
+/// (middle), bit 7 the dot; on clock modules, bit 7 of the second digit is the colon.
+priv const TM1637_DIGITS: [u8; 10] = [0x3Fu8, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F]
+priv const TM1637_MINUS: u8 = 0x40
+priv const TM1637_COLON: u8 = 0x80
+
+/// A TM1637 display on lines `clk` and `dio`: its brightness, whether the colon is lit, the
+/// segments it shows and the time Vein holds each step of the protocol.
+@derive(Copy, Show, std.Eq)
+pub struct Tm1637 {
+    clk: u32,
+    dio: u32,
+    /// 0 (dimmest) to 7.
+    level: u8,
+    on: bool,
+    lit_colon: bool,
+    /// The segment bytes of the four digits, left to right, without the colon.
+    shown: [u8; 4],
+    bit_us: u64,
+}
+
+/// The display on `clk` and `dio`, at full brightness, blank, colon off. Nothing is sent until the
+/// first `show_*`, `clear` or `brightness`.
+pub fn Tm1637.new(clk: u32, dio: u32) -> Tm1637 {
+    Tm1637 { clk, dio, level: 7, on: true, lit_colon: false, shown: [0u8, 0u8, 0u8, 0u8], bit_us: 50 }
+}
+
+/// The segment byte for digit `d` (0-9); blank for anything else.
+pub fn tm1637_digit(d: u8) -> u8 {
+    if d < 10 { TM1637_DIGITS[d.to_u64()] } else { 0u8 }
+}
+
+/// The four segment bytes `show_number` sends for `n`, without the colon: right-aligned, with
+/// leading zeros or blanks, a minus sign for -999 to -1, and four minus signs for numbers that
+/// do not fit.
+pub fn tm1637_number(n: i32, leading_zeros: bool) -> [u8; 4] {
+    let out: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+    if n > 9999 || n < -999 {
+        return [TM1637_MINUS, TM1637_MINUS, TM1637_MINUS, TM1637_MINUS]
+    }
+    let negative: bool = n < 0
+    let v: u32 = if negative { (0 - n).to_u32() } else { n.to_u32() }
+    let rest: u32 = v
+    let i: u64 = 4
+    loop {
+        i -= 1
+        out[i] = TM1637_DIGITS[(rest % 10).to_u64()]
+        rest = rest / 10
+        if i == 0 { break }
+        if rest == 0 && !leading_zeros { break }
+    }
+    if leading_zeros {
+        if negative { out[0] = TM1637_MINUS }
+        return out
+    }
+    if negative { out[i - 1] = TM1637_MINUS }
+    out
+}
+
+priv fn tm_wait(t: Tm1637) needs { std.sys.Clock } {
+    std.sys.Clock.sleep(std.time.nanos(t.bit_us * 1000))
+}
+
+/// Lets DIO go high through the pull-up (or the module's), so the chip can pull it low.
+priv fn tm_release(t: Tm1637) needs { Gpio } fails { Error } {
+    let pulled: Result<(), Error> = try Gpio.input(t.dio, .Up)
+    if pulled is .Err(e) {
+        if e != .Unsupported { fail e }
+        Gpio.input(t.dio, .None)?
+    }
+}
+
+priv fn tm_start(t: Tm1637) needs { Gpio, std.sys.Clock } fails { Error } {
+    Gpio.set(t.clk, true)?
+    tm_release(t)?
+    tm_wait(t)
+    Gpio.set(t.dio, false)?
+    tm_wait(t)
+}
+
+priv fn tm_stop(t: Tm1637) needs { Gpio, std.sys.Clock } fails { Error } {
+    Gpio.set(t.clk, false)?
+    Gpio.set(t.dio, false)?
+    tm_wait(t)
+    Gpio.set(t.clk, true)?
+    tm_wait(t)
+    tm_release(t)?
+    tm_wait(t)
+}
+
+/// Clocks `b` out least significant bit first, then reads the chip's acknowledge on the ninth
+/// clock. Fails `NoAck` (address 0: the chip has none) when DIO stays high.
+priv fn tm_byte(t: Tm1637, b: u8) needs { Gpio, std.sys.Clock } fails { Error } {
+    let bits: u8 = b
+    for i in 0..8u64 {
+        let _ = i
+        Gpio.set(t.clk, false)?
+        if (bits & 1) != 0 { tm_release(t)? } else { Gpio.set(t.dio, false)? }
+        tm_wait(t)
+        Gpio.set(t.clk, true)?
+        tm_wait(t)
+        bits = bits >> 1
+    }
+    // The ninth clock: the chip holds DIO low from the eighth falling edge to this one's.
+    Gpio.set(t.clk, false)?
+    tm_release(t)?
+    tm_wait(t)
+    Gpio.set(t.clk, true)?
+    tm_wait(t)
+    let acked: bool = !Gpio.get(t.dio)?
+    Gpio.set(t.clk, false)?
+    tm_wait(t)
+    if !acked { fail .NoAck { addr: 0 } }
+}
+
+/// One command: start, `bytes`, stop. The lines are left released even when the chip does not
+/// answer.
+priv fn tm_send(t: Tm1637, bytes: [u8]) needs { Gpio, std.sys.Clock } fails { Error } {
+    tm_start(t)?
+    let sent = try {
+        for b in bytes { tm_byte(t, b)? }
+    }
+    tm_stop(t)?
+    if sent is .Err(e) { fail e }
+}
+
+/// Sends the shown segments (with the colon) and the display control.
+priv fn tm_update(t: Tm1637) needs { Gpio, std.sys.Clock } fails { Error } {
+    tm_send(t, [0x40u8])?
+    let second: u8 = if t.lit_colon { t.shown[1] | TM1637_COLON } else { t.shown[1] }
+    tm_send(t, [0xC0u8, t.shown[0], second, t.shown[2], t.shown[3]])?
+    let control: u8 = 0x80u8 | (if t.on { 0x08u8 } else { 0u8 }) | (t.level & 0x07)
+    tm_send(t, [control])?
+}
+
+/// Shows up to four raw segment bytes from the left (bit 0 segment A ... bit 6 G, bit 7 the
+/// dot); digits not given go blank. The colon, if lit, is added to the second digit.
+pub fn Tm1637.show_segments(mut t: Tm1637, segments: [u8]) needs { Gpio, std.sys.Clock } fails { Error } {
+    for i in 0..4u64 { t.shown[i] = if i < segments.len() { segments[i] } else { 0u8 } }
+    tm_update(t)?
+}
+
+/// Shows four digits, left to right; a value above 9 leaves its digit blank.
+pub fn Tm1637.show_digits(mut t: Tm1637, digits: [u8; 4]) needs { Gpio, std.sys.Clock } fails { Error } {
+    for i in 0..4u64 { t.shown[i] = tm1637_digit(digits[i]) }
+    tm_update(t)?
+}
+
+/// Shows `n` right-aligned: 0 to 9999, or -999 to -1 with a minus sign; with `leading_zeros`, 42
+/// is "0042". Numbers that do not fit show "----".
+pub fn Tm1637.show_number(mut t: Tm1637, n: i32, leading_zeros: bool) needs { Gpio, std.sys.Clock } fails { Error } {
+    t.shown = tm1637_number(n, leading_zeros)
+    tm_update(t)?
+}
+
+/// Lights or darkens the colon between the second and third digits, and sends the display again.
+pub fn Tm1637.colon(mut t: Tm1637, on: bool) needs { Gpio, std.sys.Clock } fails { Error } {
+    t.lit_colon = on
+    tm_update(t)?
+}
+
+/// Sets the brightness, 0 (dimmest) to 7 (above 7 counts as 7), and sends the display again.
+pub fn Tm1637.brightness(mut t: Tm1637, level: u8) needs { Gpio, std.sys.Clock } fails { Error } {
+    t.level = std.num.min(level, 7u8)
+    tm_update(t)?
+}
+
+/// Turns the display off (the chip keeps the digits) or back on.
+pub fn Tm1637.display(mut t: Tm1637, on: bool) needs { Gpio, std.sys.Clock } fails { Error } {
+    t.on = on
+    tm_update(t)?
+}
+
+/// Blanks all four digits and the colon.
+pub fn Tm1637.clear(mut t: Tm1637) needs { Gpio, std.sys.Clock } fails { Error } {
+    t.shown = [0u8, 0u8, 0u8, 0u8]
+    t.lit_colon = false
+    tm_update(t)?
+}
