@@ -53,6 +53,11 @@ jobs:
             core: esp32:esp32
             version: 4.0.0
             index: https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          - board: esp32-psram
+            fqbn: esp32:esp32:esp32:PartitionScheme=huge_app,PSRAM=enabled
+            core: esp32:esp32
+            version: 4.0.0
+            index: https://espressif.github.io/arduino-esp32/package_esp32_index.json
           - board: esp32s3-psram
             fqbn: esp32:esp32:esp32s3:PartitionScheme=huge_app,PSRAM=opi
             core: esp32:esp32
@@ -150,6 +155,16 @@ jobs:
             index: https://espressif.github.io/arduino-esp32/package_esp32_index.json
             qemu: xtensa
             sha256: fbc3bffa9fa71192847969a627a584aabe2e86d85bed4902a096ff06c2b8a815
+          - board: esp32-psram
+            machine: esp32
+            fqbn: esp32:esp32:esp32:PartitionScheme=huge_app,FlashMode=dio,PSRAM=enabled
+            flags: ""
+            core: esp32:esp32
+            version: 4.0.0
+            index: https://espressif.github.io/arduino-esp32/package_esp32_index.json
+            qemu: xtensa
+            options: --psram 4
+            sha256: fbc3bffa9fa71192847969a627a584aabe2e86d85bed4902a096ff06c2b8a815
           # A C3 board whose LED is a plain pin: QEMU has no RMT, which drives RGB ones.
           - board: esp32c3
             fqbn: esp32:esp32:nologo_esp32c3_super_mini:PartitionScheme=huge_app,FlashMode=dio
@@ -178,7 +193,7 @@ jobs:
           sh install.sh --version 0.0.22
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
           sudo apt-get update -q
-          sudo apt-get install -yq lld clang libslirp0
+          sudo apt-get install -yq lld clang libslirp0 libsdl2-2.0-0 libpixman-1-0  # the last three for QEMU
           arduino-cli core update-index --additional-urls "${{ matrix.index }}"
           arduino-cli core install "${{ matrix.core }}@${{ matrix.version }}" --additional-urls "${{ matrix.index }}"
       - name: Build the example programs and the runner
@@ -196,7 +211,7 @@ jobs:
           curl -fsSLO --retry 5 --retry-all-errors --retry-delay 5 "https://github.com/espressif/qemu/releases/download/esp-develop-9.2.2-20261109/$f"
           echo "${{ matrix.sha256 }}  $f" | sha256sum -c
           tar xJf "$f"
-          python3 firmware/emu-test/esp32.py --machine "${{ matrix.board }}" --wasm wasm \
+          python3 firmware/emu-test/esp32.py --machine "${{ matrix.machine || matrix.board }}" ${{ matrix.options }} --wasm wasm \
             --qemu "qemu/bin/qemu-system-${{ matrix.qemu }}" --flash build/vein-runner.ino.merged.bin
       - uses: actions/setup-node@v4
         if: matrix.board == 'pico'

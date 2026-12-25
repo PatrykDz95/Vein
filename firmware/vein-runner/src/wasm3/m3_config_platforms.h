@@ -208,7 +208,8 @@ typedef int8_t         i8;
 #  define vectorcall   //ICACHE_FLASH_ATTR
 #elif defined(ESP32)
 // vein-runner: arduino-esp32 3.x leaves too little IRAM on a plain ESP32 for every operation
-// (11 KB short on 3.3.13), so there they run from flash, through the cache; 4.0 has room.
+// (11 KB short on 3.3.13), so there they run from flash, through the cache; 4.0 has room, but not
+// with PSRAM on (1 KB short: the compiler's work-around for the ESP32's PSRAM bug adds code).
 #  if defined(__has_include)
 #    if __has_include("esp_arduino_version.h")
 #      include "esp_arduino_version.h"
@@ -217,7 +218,8 @@ typedef int8_t         i8;
 #      include "sdkconfig.h"
 #    endif
 #  endif
-#  if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR < 4 && defined(CONFIG_IDF_TARGET_ESP32)
+#  if defined(ESP_ARDUINO_VERSION_MAJOR) && defined(CONFIG_IDF_TARGET_ESP32) && \
+      (ESP_ARDUINO_VERSION_MAJOR < 4 || defined(BOARD_HAS_PSRAM))
 #    define M3_OPS_IN_FLASH 1
 #  endif
 #  if defined(M3_IN_IRAM) || defined(M3_OPS_IN_FLASH)  // in IRAM already, or kept in flash

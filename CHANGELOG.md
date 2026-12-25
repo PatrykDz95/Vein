@@ -15,6 +15,9 @@
     the weather station. Programs now run from flash there too, which loses programs and Wi-Fi
     settings saved by older runners
   - Pico 2 W: the released firmware had no space set aside to save programs
+  - ESP32 with PSRAM: the firmware did not build (1 KB too much for its IRAM; CI builds and runs it
+    now, and releases have `vein-runner-esp32-psram.bin`), and uploads were kept in PSRAM, from where
+    writing them to flash was slow and sometimes failed
   - ESP32: with a servo and an LED at different frequencies, each write put the servo on the LED's
     frequency for a moment; a stack that just missed one RAM region left no 64 KB in one piece; an
     LED strip driver that never finished would have blocked uploads for good

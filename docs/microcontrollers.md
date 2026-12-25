@@ -50,8 +50,8 @@ on the board and in tests.
 **Without the Arduino IDE.** Each release has the runner built for every board, and so does
 each CI run (Actions, the run, Artifacts):
 
-- ESP32 boards: `vein-runner-esp32.bin` (or `-esp32c3`, `-esp32c6`, `-esp32s3-psram` for an S3
-  with octal PSRAM, such as N8R8 or N16R8) is the whole flash image. Write it at 0x0 with
+- ESP32 boards: `vein-runner-esp32.bin` (or `-esp32-psram` for one with PSRAM, such as a WROVER,
+  `-esp32c3`, `-esp32c6`, `-esp32s3-psram` for an S3 with octal PSRAM, such as N8R8 or N16R8) is the whole flash image. Write it at 0x0 with
   `pip install esptool` and `esptool.py write_flash 0x0 vein-runner-esp32.bin`, or from the browser
   with Espressif's [esptool-js](https://espressif.github.io/esptool-js/).
 - Picos: hold BOOTSEL while plugging the board in, then copy `vein-runner-pico.uf2` (or

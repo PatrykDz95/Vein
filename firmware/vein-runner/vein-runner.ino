@@ -33,6 +33,7 @@ extern "C" {
 // Programs run on a stack of their own (src/vein_run.h); the loop task only takes uploads.
 SET_LOOP_TASK_STACK_SIZE(12 * 1024);
 #define VEIN_MAX_PROGRAM (192u * 1024u)
+#include <esp_heap_caps.h>
 #include <esp_system.h>
 // Set while a program runs; kept through a crash's reset, so the next start can tell.
 RTC_NOINIT_ATTR static uint32_t vein_running;
@@ -88,7 +89,13 @@ static void stream_write(void* ctx, const uint8_t* bytes, size_t len) {
 
 static uint8_t* upload_alloc(void*, uint32_t size) {
     free(receiving);
+#if defined(ESP32)
+    // Internal RAM, though malloc would put it in PSRAM where there is some: flash is written from
+    // PSRAM a few bytes at a time.
+    receiving = (uint8_t*)heap_caps_malloc_prefer(size, 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT, MALLOC_CAP_DEFAULT);
+#else
     receiving = (uint8_t*)malloc(size);
+#endif
     return receiving;
 }
 
