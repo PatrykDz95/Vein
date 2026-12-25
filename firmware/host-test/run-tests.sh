@@ -118,6 +118,12 @@ for p in mcublink mculamp mcuparking mcuweather mcutoggle mcuknob mcuclock mcune
     stack=$(sed -n 's/^C stack used: \([0-9]*\) bytes$/\1/p' "$out/notail-$p.txt")
     [ "$stack" -lt 32768 ] || fail "$p needs $stack bytes of C stack without tail calls; a plain ESP32 gives it 48 KiB"
 done
+# A program that parses but cannot be loaded (on a board: usually too little memory) is refused
+# with the reason. The runner used to free it twice, which crashed the board instead.
+python3 "$here/stress_wasm.py" badload "$out/badload.wasm"
+"$out/vein-sim" --stop-after 1000 "$out/badload.wasm" > "$out/badload.txt" 2>&1 || true
+expect "$out/badload.txt" "result: load: "
+
 # Programs built to push the C stack end with a result, never a crash. Long code with no call,
 # loop or branch costs no stack now; a deep recursion that then compiles a deeply nested function
 # still runs out, and must say so. (wasm3 checks at calls and loops and keeps a margin below for

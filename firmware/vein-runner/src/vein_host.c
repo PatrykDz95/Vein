@@ -340,7 +340,8 @@ void vein_host_run(const uint8_t* wasm, size_t len, vein_run_result* out) {
     M3Result r = m3_ParseModule(env, &module, wasm, (uint32_t)len);
     if (r) { fail(out, VEIN_RUN_BAD_MODULE, "parse", r); goto done; }
     r = m3_LoadModule(runtime, module);
-    if (r) { m3_FreeModule(module); fail(out, VEIN_RUN_BAD_MODULE, "load", r); goto done; }
+    // The runtime owns the module even when loading it fails, so m3_FreeRuntime frees it.
+    if (r) { fail(out, VEIN_RUN_BAD_MODULE, "load", r); goto done; }
     const char* missing = NULL;
     r = link_imports(module, &missing);
     if (r && missing) {

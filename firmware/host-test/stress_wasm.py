@@ -6,6 +6,9 @@
                                            recurses DEPTH calls deep, then calls a function NEST
                                            blocks deep for the first time (compiling it there)
 
+    stress_wasm.py badload OUT.wasm        has a data segment past the end of its memory, so it parses
+                                           but fails to load
+
 Each must end with a result, "out of C stack" or a return, never a crash. (From the review of
 vein-runner 0.3.0, which found both overran the C stack before the checks were added.)
 """
@@ -55,6 +58,13 @@ def module(types, funcs, bodies):
             + sec(10, code))
 
 
+def badload():
+    types = vec([b"\x60" + vec([]) + vec([b"\x7f"])])
+    body = vec([]) + b"\x41\x00\x0b"
+    data = sec(11, vec([b"\x00\x41" + sleb(70000) + b"\x0b" + leb(4) + b"vein"]))  # memory is 64 KiB
+    return module(types, vec([leb(0)]), [body]) + data
+
+
 def straight(n):
     types = vec([b"\x60" + vec([]) + vec([b"\x7f"])])
     body = bytearray(vec([leb(2) + b"\x7f"]))
@@ -75,7 +85,9 @@ def recurse(depth, nest):
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "straight":
+    if sys.argv[1] == "badload":
+        data, out = badload(), sys.argv[2]
+    elif sys.argv[1] == "straight":
         data, out = straight(int(sys.argv[2])), sys.argv[3]
     else:
         data, out = recurse(int(sys.argv[2]), int(sys.argv[3])), sys.argv[4]

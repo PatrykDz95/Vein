@@ -10,3 +10,6 @@
 # Built by tools/mcu
 .vein/
 tools/.bin/
+
+# Left by arduino-cli
+firmware/vein-runner/build/

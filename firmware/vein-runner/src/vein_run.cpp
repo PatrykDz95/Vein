@@ -37,9 +37,25 @@ uint32_t choose_stack() {
 #endif
 }
 
-uint8_t* alloc_stack(uint32_t size) {
+// Allocates the stack, making `size` smaller if that is what it takes to leave room for the
+// program. An ESP32's RAM comes in separate regions, the largest free block about 107 KB on a
+// plain one, and a program's WebAssembly memory needs 64 KB in one piece. A stack that just
+// misses a smaller region lands in the largest one and leaves too little there; one a few KB
+// smaller fits beside it.
+uint8_t* alloc_stack(uint32_t& size) {
 #if defined(ESP32)
-    return (uint8_t*)heap_caps_malloc(size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    const uint32_t caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+    if (psramFound()) return (uint8_t*)heap_caps_malloc(size, caps);  // the memory goes to PSRAM
+    const uint32_t memory = 64u * 1024u + 512u;  // one page, wasm3's header and the heap's own
+    for (uint32_t s = size; s >= 32u * 1024u; s -= 2u * 1024u) {
+        uint8_t* stack = (uint8_t*)heap_caps_malloc(s, caps);
+        if (stack != nullptr && heap_caps_get_largest_free_block(caps) >= memory) {
+            size = s;
+            return stack;
+        }
+        free(stack);
+    }
+    return (uint8_t*)heap_caps_malloc(size, caps);  // wasm3 then says what it could not allocate
 #else
     return (uint8_t*)malloc(size);
 #endif
