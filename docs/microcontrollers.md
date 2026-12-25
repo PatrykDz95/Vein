@@ -32,8 +32,7 @@ on the board and in tests.
 ## 1. Flash vein-runner (once)
 
 1. Arduino IDE 2, Boards Manager: **esp32 by Espressif Systems**, version 3.2.1 or newer (the
-   runner refuses to build on 2.x; CI builds it on 4.0.0 and checks 3.3.13). On 3.x a plain
-   ESP32 runs the interpreter from flash, as its IRAM is too small there, so 4.0 is faster. For a Pico:
+   runner refuses to build on 2.x; CI builds it on 4.0.0 and checks 3.3.13). For a Pico:
    **Raspberry Pi Pico/RP2040** by Earle Philhower (CI: 6.5.0).
 2. Open `firmware/vein-runner/vein-runner.ino`. Everything it needs, wasm3 included, is in that
    folder; there is no library to install.
@@ -206,8 +205,9 @@ let m = vein.Mqtt.connect_tls_login("xyz.s1.eu.hivemq.cloud", 8883, "garden", 60
   the last certificate it shows, and its authority publishes it. There is no mode that skips
   the check; a missing or malformed certificate fails `Io { code: 22 }`.
 - **RAM:** a TLS session takes about 40 KB, so a board keeps two at most (`Io { code: 24 }` for
-  a third), and an ESP32 refuses one with less than 48 KB free (`Io { code: 12 }`). On a plain
-  ESP32 `mcucloud` fits with 8 KB to spare, on the emulated one; a larger program needs PSRAM, an
+  a third). The handshake peaks at 52 KB with a chain like Let's Encrypt's, so an ESP32 refuses one
+  with less than 56 KB free (`Io { code: 12 }`). On a plain ESP32 `mcucloud` fits with only 4 KB to
+  spare, and that on the emulated one, without a Wi-Fi radio: count on PSRAM for TLS, or an
   ESP32-C3 or C6, or a Pico 2 W.
 - **Time:** certificates have dates, so the board asks NTP servers (pool.ntp.org) for the time once
   Wi-Fi is up. A Pico W needs it to check a certificate and fails `Io { code: 62 }` if no answer
@@ -324,8 +324,9 @@ loop task's:
 wasm3 is told where that stack ends and checks it at calls, loops and before compiling a function,
 so a program that needs more, such as one that recurses deeply, stops with `out of C stack`. Below
 the last check it keeps a margin for what runs in between, the board's own functions included: a
-quarter of the stack, at most 16 KB (12 on an ESP32 without PSRAM). Should something run past it all the same, an ESP32's stack
-canary or a Pico 2's MSPLIM stops the board, while an RP2040 has no such guard. After each program
+quarter of the stack, at most 16 KB. Compiling blocks nested very deep takes C stack too: an ESP32
+then starts the program again on a larger one, and refuses it if there is no room (`vein_main nests
+its blocks too deep`). Should something run past the margin all the same, an ESP32's stack canary or a Pico 2's MSPLIM stops the board, while an RP2040 has no such guard. After each program
 the runner logs how much it used: `C stack: 14 KB used of 40 KB`. If a program crashes the board all the same, the runner does not
 start it again by itself after the restart (an ESP32 would otherwise crash and restart for ever):
 reset, or upload a program, to run one.

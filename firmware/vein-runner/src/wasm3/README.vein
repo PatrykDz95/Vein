@@ -15,12 +15,12 @@ Changes, each marked "vein-runner":
   (return_call reuses the frame, as the native stack no longer grows). m3_bounce is
   M3_THREAD_LOCAL. op_CallRef and op_Resume check the native stack; ReplayFrames reports the
   native overflow as such.
-- m3_config_platforms.h: d_m3MaxNativeStack on for microcontrollers, with a 16 KB margin (12 on
-  ESP32 boards without PSRAM), so a
+- m3_config_platforms.h: d_m3MaxNativeStack on for microcontrollers, with a 16 KB margin, so a
   program traps ("stack overflow") instead of overflowing the C stack.
 - m3_host_none.h: m3_HostStackBase returns m3_hostStackBase, which the runner sets to the low
   end of the stack it runs the program on.
 - m3_core.c: on ESP32 (ESP_PLATFORM) the allocator prefers PSRAM where the board has it.
+- m3_compile.c: CompileBlock checks the C stack, as it recurses once per nested block.
 - wasm3.h, m3_exec.h: a C-stack overflow traps as "native stack overflow", told apart from the
   operand stack's "stack overflow"; op_Compile checks for 8 KB more before compiling, which
   recurses per nested block. (Branches checked the C stack too before the trampoline; with it

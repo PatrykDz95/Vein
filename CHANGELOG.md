@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- A real ESP32 is tested with one command (`tools/board-test`, `vein-board-test.zip` in releases):
+  it flashes the runner, repeats the emulator's checks on the board, tries your Wi-Fi if you like and
+  writes a report to send. CI tries the script on an emulated ESP32
+- From a second review, of the network changes:
+  - ESP32: a program with some 100 blocks inside one another could crash the board while it was
+    compiled; it gets more C stack now, or is refused with the reason
+  - ESP32: Wi-Fi that came up only after the program had started never got the time, uploads over the
+    network or its `.local` name
+  - ESP32: a certificate's dates often went unchecked right after a start; the first connection now
+    waits up to 7 s for the time. (It still goes on without, and says so, when no server answers)
+  - ESP32: TLS started with less memory than its handshake takes; it asks for 56 KB now, takes less
+    itself, and errors in its setup are told apart from a refused connection
 - The emulated Pico now talks to an MCP3008, chained MAX7219s and a mode 3 chip over SPI, to a
   DHT22, a DHT11, a DS18B20 and an HC-SR04 at both ends of their datasheets' timing, and to an
   EEPROM over I2C (`firmware/emu-test/devices`). What it found:

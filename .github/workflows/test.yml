@@ -213,6 +213,17 @@ jobs:
           FQBN="${{ matrix.fqbn }}" firmware/emu-test/net/build.sh net
           python3 firmware/emu-test/net/net.py ${{ matrix.options }} --wasm wasm \
             --qemu qemu/bin/qemu-system-xtensa --flash net/build/vein-runner.ino.merged.bin
+      - name: Run the board test for users on it
+        # tools/board-test with its real esptool and serial port, on the emulated chip.
+        if: matrix.board == 'esp32'
+        run: |
+          pip install --break-system-packages "esptool==5.*"
+          mkdir -p dist kit
+          cp build/vein-runner.ino.merged.bin dist/vein-runner-esp32.bin
+          tools/board-test/make-kit.sh dist kit/vein-board-test.zip
+          (cd kit && unzip -q vein-board-test.zip)
+          python3 firmware/emu-test/kit.py --qemu qemu/bin/qemu-system-xtensa --kit kit/vein-board-test \
+            --net net/build/vein-runner.ino.merged.bin
       - uses: actions/setup-node@v4
         if: matrix.board == 'pico'
         with:
@@ -245,17 +256,41 @@ jobs:
       - name: Run the checks on an emulated Raspberry Pi
         run: QEMU="docker run --rm -v $PWD:$PWD qemu qemu-system-aarch64" tools/pi-test/run.sh
 
+  # The board test for users: tools/board-test with the firmware and programs built above.
+  kit:
+    needs: firmware
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Blood 0.0.22 and wasm-ld
+        run: |
+          curl -fsSLO --retry 5 --retry-all-errors --retry-delay 5 https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh
+          sh install.sh --version 0.0.22
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          sudo apt-get update -q
+          sudo apt-get install -yq lld
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: vein-runner-esp32*
+          path: dist
+          merge-multiple: true
+      - run: tools/board-test/make-kit.sh dist vein-board-test.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vein-board-test
+          path: vein-board-test.zip
+
   # A published release gets the firmware files once every test has passed.
   release:
     if: github.event_name == 'release'
-    needs: [test, board, firmware, emulated, raspberry-pi]
+    needs: [test, board, firmware, emulated, raspberry-pi, kit]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: vein-runner-*
+          pattern: vein-*
           path: dist
           merge-multiple: true
       - name: Attach the firmware to the release

@@ -6,6 +6,9 @@
                                            recurses DEPTH calls deep, then calls a function NEST
                                            blocks deep for the first time (compiling it there)
 
+    stress_wasm.py nested N OUT.wasm       vein_main has N blocks inside one another, which wasm3 recurses
+                                           into when it compiles it; returns 7
+
     stress_wasm.py badload OUT.wasm        has a data segment past the end of its memory, so it parses
                                            but fails to load
 
@@ -109,6 +112,12 @@ def straight(n):
     return module(types, vec([leb(0)]), [bytes(body)])
 
 
+def nested(n):
+    types = vec([b"\x60" + vec([]) + vec([b"\x7f"])])
+    body = vec([leb(1) + b"\x7f"]) + b"\x02\x40" * n + b"\x20\x00\x0d\x00" + b"\x0b" * n + b"\x41\x07\x0b"
+    return module(types, vec([leb(0)]), [body])
+
+
 def recurse(depth, nest):
     types = vec([b"\x60" + vec([]) + vec([b"\x7f"]), b"\x60" + vec([b"\x7f"]) + vec([b"\x7f"])])
     main = vec([]) + b"\x41" + sleb(depth) + b"\x10\x01\x0b"
@@ -128,6 +137,8 @@ if __name__ == "__main__":
         data, out = touch(int(sys.argv[2])), sys.argv[3]
     elif sys.argv[1] == "locals":
         data, out = many_locals(int(sys.argv[2])), sys.argv[3]
+    elif sys.argv[1] == "nested":
+        data, out = nested(int(sys.argv[2])), sys.argv[3]
     elif sys.argv[1] == "straight":
         data, out = straight(int(sys.argv[2])), sys.argv[3]
     else:

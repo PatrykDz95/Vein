@@ -19,9 +19,12 @@ void vein_console_begin(unsigned long baud);
 int vein_pending_kind();
 Stream* vein_pending_stream();
 void vein_pending_clear();
-// Starts taking uploads over the network once Wi-Fi is up, and announces the board over mDNS
-// as `name`.local with the service _vein._tcp.
-void vein_net_started(const char* name);
+// Says that Wi-Fi was told to connect. From when it is up, however late (vb_poll looks), the board
+// takes uploads over the network, announces itself over mDNS as vein-xxxxxx.local with the service
+// _vein._tcp, and asks for the time.
+void vein_net_watch();
+// Whether the network is up; the first time it is, starts all that and logs the address.
+bool vein_net_check();
 
 // Memory: free heap now, the largest block one allocation can get (0 where unknown), and the
 // lowest free heap seen since vein_memory_reset, sampled as the program polls. A program that

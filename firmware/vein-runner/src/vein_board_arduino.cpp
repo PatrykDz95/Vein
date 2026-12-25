@@ -69,6 +69,8 @@ static WiFiServer upload_server(VEIN_UPLOAD_PORT);
 static WiFiClient console;             // a connected uploader: takes uploads, gets the log
 static vp_magic net_magic;
 static bool server_started = false;
+static bool net_wanted;  // Wi-Fi was told to connect, and vein_net_check has not seen it up yet
+static unsigned long net_checked_at;
 #endif
 
 static bool valid_pin(uint32_t pin) {
@@ -451,6 +453,8 @@ extern "C" int vb_poll(void) {
     if (server_started) MDNS.update();  // LEAmDNS answers queries from here
 #endif
 #if VEIN_HAS_WIFI
+    // Wi-Fi that came up after the runner stopped waiting for it: a router that starts slower, say.
+    if (net_wanted && millis() - net_checked_at >= 500) vein_net_check();
     if (!pending_kind && server_started) {
         // The newest uploader wins: a connection that died without closing (Wi-Fi dropped,
         // laptop slept) must not keep the board from taking the next one.
@@ -487,18 +491,40 @@ void vein_pending_clear() {
 static void clock_start();
 #endif
 
-void vein_net_started(const char* name) {
+void vein_net_watch() {
 #if VEIN_HAS_WIFI
+    net_wanted = true;
+#endif
+}
+
+bool vein_net_check() {
+#if VEIN_HAS_WIFI
+    if (!net_wanted) return server_started;
+    net_checked_at = millis();
+    if (WiFi.status() != WL_CONNECTED) return false;
+    net_wanted = false;
+    // vein-xxxxxx after the end of the board's MAC address, as `tools/mcu scan` shows it.
+    uint8_t mac[6] = {0, 0, 0, 0, 0, 0};
+    WiFi.macAddress(mac);
+    char name[24];
+    snprintf(name, sizeof name, "vein-%02x%02x%02x", mac[3], mac[4], mac[5]);
     clock_start();  // for the dates in TLS certificates; lwIP's SNTP waits up to 5 s before it first asks
-    upload_server.begin();
-    server_started = true;
-    // `tools/mcu scan` finds boards by this: _vein._tcp, port 4242, the ABI in a TXT record.
-    if (MDNS.begin(name)) {
-        MDNS.addService("vein", "tcp", VEIN_UPLOAD_PORT);
-        MDNS.addServiceTxt("vein", "tcp", "abi", "2");
+    if (!server_started) {
+        upload_server.begin();
+        // `tools/mcu scan` finds boards by this: _vein._tcp, port 4242, the ABI in a TXT record.
+        if (MDNS.begin(name)) {
+            MDNS.addService("vein", "tcp", VEIN_UPLOAD_PORT);
+            MDNS.addServiceTxt("vein", "tcp", "abi", "2");
+        }
+        server_started = true;
     }
+    char line[112];
+    int n = snprintf(line, sizeof line, "vein: wifi: connected, %s (%s.local), uploads on port %d",
+                     WiFi.localIP().toString().c_str(), name, VEIN_UPLOAD_PORT);
+    if (n > 0) vb_log(line, (uint32_t)n);
+    return true;
 #else
-    (void)name;
+    return false;
 #endif
 }
 
@@ -831,8 +857,8 @@ static bool conn_used[VEIN_TCP_MAX];
 static bool conn_ok(uint32_t c) { return c < VEIN_TCP_MAX && conn_used[c]; }
 
 // TLS connections take the handles after the TCP ones. Each session needs about 40 KB of RAM
-// (mbedTLS on the ESP32, BearSSL's buffers on the Pico W), so there are only two, made when
-// asked for and freed on close.
+// (mbedTLS on the ESP32, which takes 52 during the handshake, BearSSL's buffers on the Pico W), so
+// there are only two, made when asked for and freed on close.
 #define VEIN_TLS_MAX 2
 static bool clock_set() { return time(nullptr) > 1700000000; }
 #if defined(ESP32)
@@ -840,6 +866,7 @@ static bool clock_set() { return time(nullptr) > 1700000000; }
 // lib-builder config), so an expired certificate would pass. This adds them, to every certificate of
 // the chain, once the board has the time: mbedTLS calls it while it checks the chain.
 static int check_dates(void*, mbedtls_x509_crt* cert, int, uint32_t* flags) {
+    mem_sample(true);  // a handshake is when a program has the least memory
     time_t now = time(nullptr);
     struct tm t;
     gmtime_r(&now, &t);
@@ -859,10 +886,15 @@ static int check_dates(void*, mbedtls_x509_crt* cert, int, uint32_t* flags) {
 class VeinTlsClient : public WiFiClientSecure {
 public:
     // Connects and does the handshake as WiFiClientSecure::connect would, in two steps, to put
-    // check_dates in between. 0, or what failed: 1 for the connection, else mbedTLS's error.
-    int open(const char* host, uint16_t port, int32_t timeout_ms) {
+    // check_dates in between. 0, or what failed: 1 for the connection, else mbedTLS's error. Frees
+    // `ca`, the authority's certificate, as soon as mbedTLS has read it: the handshake wants the room.
+    int open(const char* host, uint16_t port, int32_t timeout_ms, char* ca) {
+        setCACert(ca);
         setPlainStart();
-        if (!connect(host, port, timeout_ms)) return 1;
+        bool connected = connect(host, port, timeout_ms);
+        setCACert(nullptr);
+        free(ca);
+        if (!connected) return sslclient->last_error < -1 ? sslclient->last_error : 1;
         if (clock_set()) mbedtls_ssl_conf_verify(&sslclient->ssl_conf, check_dates, nullptr);
         int code = ssl_starttls_handshake(sslclient.get());
         if (code < 0) {
@@ -878,10 +910,8 @@ typedef BearSSL::WiFiClientSecure VeinTlsClient;
 #endif
 struct VeinTls {
     VeinTlsClient* client;
-#if defined(ESP32)
-    char* ca;  // setCACert keeps the pointer, so the PEM lives as long as the connection
-#else
-    BearSSL::X509List* ca;  // setTrustAnchors keeps the pointer too
+#if !defined(ESP32)
+    BearSSL::X509List* ca;  // setTrustAnchors keeps the pointer
 #endif
 };
 static VeinTls tls_conns[VEIN_TLS_MAX];
@@ -897,12 +927,10 @@ static void tls_free(VeinTls& t) {
         delete t.client;
         t.client = nullptr;
     }
-#if defined(ESP32)
-    free(t.ca);
-#else
+#if !defined(ESP32)
     delete t.ca;
-#endif
     t.ca = nullptr;
+#endif
 }
 
 static void net_say(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -922,7 +950,12 @@ static bool resolve(const char* name, IPAddress& ip) { return WiFi.hostByName(na
 // Certificates have dates, so checking one needs the time, and SNTP starts when Wi-Fi connects.
 // BearSSL (Pico W) refuses a certificate without it; an ESP32 goes on, and says so.
 #if defined(ESP32)
-static void clock_start() { configTime(0, 0, "pool.ntp.org", "time.nist.gov"); }
+static unsigned long clock_asked_at;
+
+static void clock_start() {
+    clock_asked_at = millis();
+    configTime(0, 0, "pool.ntp.org", "time.nist.gov");
+}
 #else
 #include <lwip/apps/sntp.h>
 
@@ -1024,8 +1057,9 @@ extern "C" int32_t vb_tls_connect(const char* host, uint32_t host_len, uint32_t 
         net_say("tls: %s:%u needs 12 KB of C stack, which this program has not left", name, (unsigned)port);
         return -12;
     }
-    unsigned long since = millis();
-    while (!clock_set() && millis() - since < 2000) delay(50);
+    // lwIP asks for the time a random 0 to 5 s after clock_start; give it that and two more, but no more
+    // than that once it had its chance.
+    while (!clock_set() && millis() - clock_asked_at < 7000) delay(50);
     if (!clock_set()) net_say("tls: no time from NTP, so the dates in %s's certificate are not checked", name);
 #endif
 #if !defined(ESP32)
@@ -1039,27 +1073,25 @@ extern "C" int32_t vb_tls_connect(const char* host, uint32_t host_len, uint32_t 
     }
 #endif
 
-    VeinTls t = {nullptr, nullptr};
+    VeinTls t = {};
     char* pem = (char*)malloc(ca_len + 1);
     if (!pem) return -12;  // ENOMEM
     memcpy(pem, ca, ca_len);
     pem[ca_len] = 0;
 #if defined(ESP32)
-    // The handshake needs about 40 KB, two 16.7 KB buffers among it: in internal RAM unless
-    // the board has PSRAM, where large blocks go.
-    if (!psramFound() && (vein_free_memory() < 48u * 1024u || vein_largest_block() < 20u * 1024u)) {
+    // Two 16.7 KB buffers, the certificates and the arithmetic on them, all of it in internal RAM. A board
+    // with PSRAM has enough of that, as the program is elsewhere.
+    if (!psramFound() && (vein_free_memory() < 56u * 1024u || vein_largest_block() < 20u * 1024u)) {
         free(pem);
-        net_say("tls: %s:%u needs about 40 KB of RAM, %u KB free (largest block %u KB)", name, (unsigned)port,
+        net_say("tls: %s:%u needs about 52 KB of RAM, %u KB free (largest block %u KB)", name, (unsigned)port,
                 (unsigned)(vein_free_memory() / 1024), (unsigned)(vein_largest_block() / 1024));
         return -12;
     }
-    t.ca = pem;
     t.client = new (std::nothrow) VeinTlsClient();
     if (!t.client) {
-        tls_free(t);
+        free(pem);
         return -12;
     }
-    t.client->setCACert(t.ca);
     t.client->setHandshakeTimeout((timeout_ms + 999) / 1000);
 #else
     t.ca = new (std::nothrow) BearSSL::X509List(pem);
@@ -1078,7 +1110,7 @@ extern "C" int32_t vb_tls_connect(const char* host, uint32_t host_len, uint32_t 
     BearSSL::WiFiClientSecure::setTLSConnectTimeout((int)timeout_ms);  // the handshake
 #endif
 #if defined(ESP32)
-    int code = t.client->open(name, (uint16_t)port, (int32_t)timeout_ms);
+    int code = t.client->open(name, (uint16_t)port, (int32_t)timeout_ms, pem);
     bool connected = code == 0;
 #else
     bool connected = t.client->connect(name, (uint16_t)port, (int32_t)((timeout_ms + 999) / 1000));  // TCP, in s

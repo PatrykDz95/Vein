@@ -12,8 +12,29 @@ extern "C" esp_eth_mac_t* esp_eth_mac_new_openeth(const eth_mac_config_t* config
 EmuWifi emu_wifi;
 static esp_netif_t* card = nullptr;
 
-void EmuWifi::begin(const char*, const char*) {
+// Looks at the free memory every millisecond, for the low points between the runner's own looks, such as
+// inside a TLS handshake.
+static void watch_memory(void*) {
+    size_t lowest = SIZE_MAX, told = SIZE_MAX;
+    for (int i = 1;; i++) {
+        size_t now = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        if (now < lowest) lowest = now;
+        if (i % 2000 == 0) {
+            if (lowest != told) Serial.printf("emu: lowest free memory in 2 s: %u bytes\n", (unsigned)lowest);
+            told = lowest;
+            lowest = SIZE_MAX;
+        }
+        vTaskDelay(1);
+    }
+}
+
+static unsigned long up_from;
+
+void EmuWifi::begin(const char* ssid, const char*) {
+    // A network that takes its time, as after a power cut that restarts the router too.
+    up_from = strcmp(ssid, "slow") == 0 ? millis() + 20000 : 0;
     if (card) return;
+    xTaskCreate(watch_memory, "watch", 3072, nullptr, 20, nullptr);
     Network.begin();
 #ifdef EMU_EPOCH
     const timeval now = {EMU_EPOCH, 0};  // as if NTP had answered: a certificate's dates need the time
@@ -48,6 +69,7 @@ void EmuWifi::begin(const char*, const char*) {
 
 wl_status_t EmuWifi::status() {
     esp_netif_ip_info_t ip;
+    if (up_from != 0 && (long)(millis() - up_from) < 0) return WL_DISCONNECTED;
     if (!card || esp_netif_get_ip_info(card, &ip) != ESP_OK || ip.ip.addr == 0) return WL_DISCONNECTED;
     return WL_CONNECTED;
 }

@@ -418,6 +418,11 @@ void vein_host_run(const uint8_t* wasm, size_t len, vein_run_result* out) {
         fail(out, VEIN_RUN_BAD_MODULE, "vein_main", "not exported; build with tools/build-mcu.sh");
         goto done;
     }
+    if (r == m3Err_trapNativeStackOverflow) {
+        out->status = VEIN_RUN_TOO_DEEP;
+        snprintf(out->message, sizeof out->message, "out of C stack: vein_main nests its blocks too deep");
+        goto done;
+    }
     // Finding it compiles it, which can fail for reasons of its own: usually too little memory.
     if (r) { fail(out, VEIN_RUN_BAD_MODULE, "vein_main", r); goto done; }
     r = m3_CallV(main_fn);

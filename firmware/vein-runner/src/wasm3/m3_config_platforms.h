@@ -330,14 +330,9 @@ typedef int8_t         i8;
 #  ifndef d_m3MaxNativeStack
 #    define d_m3MaxNativeStack                   (1024 * 1024)
 #  endif
-// 16 KB; 12 on an ESP32 without PSRAM, where RAM is short: a TLS handshake, the hungriest host call,
-// takes 7 there, and asks for 12 itself before it starts.
+// m3_NativeStackLimit takes a quarter of the stack where that is less: 7 KB of an ESP32's 28.
 #  ifndef d_m3NativeStackMargin
-#    if defined(ESP32) && !defined(BOARD_HAS_PSRAM)
-#      define d_m3NativeStackMargin              (12 * 1024)
-#    else
-#      define d_m3NativeStackMargin              (16 * 1024)
-#    endif
+#    define d_m3NativeStackMargin                (16 * 1024)
 #  endif
 #  ifndef d_m3CodePageAlignSize
 #    define d_m3CodePageAlignSize                4096  // vein-runner: was 1024; fewer jumps between pages, 3 KB less for mcunet

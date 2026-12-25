@@ -98,8 +98,11 @@ static uint8_t* upload_alloc(void*, uint32_t size) {
 
 // A program bigger than the free RAM in one piece (107 KB at best on an ESP32 without PSRAM) goes
 // straight to flash, over the saved one.
+static bool overwriting = false;  // the saved program, by an upload that has not finished
+
 static int upload_begin(void*, uint32_t size) {
     program = nullptr;
+    overwriting = true;
     return vein_store_direct_begin(size) ? 0 : -1;
 }
 
@@ -118,12 +121,14 @@ static void receive_upload(Stream* from) {
         free(receiving);
         receiving = nullptr;
         say("upload failed: ", err);
-        if (program == nullptr) {  // the saved one was already being overwritten
+        if (overwriting) {
             load_program();
             finished = false;
         }
+        overwriting = false;
         return;
     }
+    overwriting = false;
     receiving = nullptr;
     finished = false;
     if (bytes == nullptr) {
@@ -148,25 +153,13 @@ static void wifi_connect(const char* ssid, const char* pass) {
     say("wifi: connecting to ", ssid);
     WiFi.mode(WIFI_STA);
     WiFi.begin(ssid, pass);
+    vein_net_watch();
     unsigned long start = millis();
-    while (WiFi.status() != WL_CONNECTED && millis() - start < 15000) {
+    while (!vein_net_check() && millis() - start < 15000) {
         vb_poll();
         delay(100);
     }
-    if (WiFi.status() != WL_CONNECTED) {
-        say("wifi: could not connect; programs run without a network");
-        return;
-    }
-    char line[112];
-    String ip = WiFi.localIP().toString();
-    // vein-xxxxxx after the end of the board's MAC address, as `tools/mcu scan` shows it.
-    uint8_t mac[6] = {0, 0, 0, 0, 0, 0};
-    WiFi.macAddress(mac);
-    char name[24];
-    snprintf(name, sizeof name, "vein-%02x%02x%02x", mac[3], mac[4], mac[5]);
-    vein_net_started(name);
-    snprintf(line, sizeof line, "%s (%s.local), uploads on port %d", ip.c_str(), name, VEIN_UPLOAD_PORT);
-    say("wifi: connected, ", line);
+    if (!vein_net_check()) say("wifi: could not connect yet; the program starts without it");
 #else
     (void)ssid;
     (void)pass;

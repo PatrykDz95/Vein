@@ -10,7 +10,7 @@ struct mbedtls_ssl_config {};
 #define MBEDTLS_X509_BADCERT_EXPIRED 0x01
 #define MBEDTLS_X509_BADCERT_FUTURE 0x0200
 void mbedtls_ssl_conf_verify(mbedtls_ssl_config* conf, int (*f_vrfy)(void*, mbedtls_x509_crt*, int, uint32_t*), void* p_vrfy);
-struct sslclient_context { mbedtls_ssl_config ssl_conf; };
+struct sslclient_context { mbedtls_ssl_config ssl_conf; int last_error; };
 int ssl_starttls_handshake(sslclient_context* ssl_client);
 class WiFiClientSecure : public WiFiClient {
   public:

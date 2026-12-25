@@ -25,12 +25,12 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "..", "..", "..")
 sys.path.insert(0, os.path.join(HERE, ".."))
+import board as boards  # noqa: E402
 import esp32  # noqa: E402  the emulated board
 
 HOST = "10.0.2.2"  # this computer, as the board sees it
 UPLOADS = 14242    # the board's port 4242, as this computer sees it
-READY = rb"vein-runner \S+ ready: ABI \d+[^\n]*\n"
-Failed = esp32.Failed
+Failed = boards.Failed
 
 
 def run(*command):
@@ -43,25 +43,36 @@ def run(*command):
 # --- certificates ---
 
 def certificates(d):
-    """ca.pem and other.pem, and four servers' certificates: good, stranger, misnamed, expired."""
+    """ca.pem and other.pem, and four servers' certificates: good, stranger, misnamed, expired.
+
+    The keys are as long as Let's Encrypt's: 4096 bits for the authority, 2048 for the intermediate that
+    signs and for the servers, which send their own certificate and the intermediate's. Checking them
+    takes the most memory a program ever needs."""
     for name in ("ca", "other"):
-        run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "3650", "-subj", "/CN=Vein test " + name,
+        run("openssl", "req", "-x509", "-newkey", "rsa:4096", "-nodes", "-days", "3650", "-subj", "/CN=Vein test " + name,
             "-keyout", "%s/%s.key" % (d, name), "-out", "%s/%s.pem" % (d, name))
     with open(d + "/ca.cnf", "w") as f:
         f.write("[ca]\ndefault_ca=c\n[c]\ndatabase=%s/index.txt\nnew_certs_dir=%s\nrand_serial=yes\n"
                 "default_md=sha256\nunique_subject=no\npolicy=p\n[p]\ncommonName=supplied\n" % (d, d))
     open(d + "/index.txt", "w").close()
     now = time.time()
-    for name, signer, host, start, end in (("good", "ca", HOST, -1, 365), ("stranger", "other", HOST, -1, 365),
-                                           ("misnamed", "ca", "example.com", -1, 365), ("expired", "ca", HOST, -30, -1)):
+    for name, signer, host, start, end in (("middle", "ca", "Vein test middle", -1, 365), ("good", "middle", HOST, -1, 365),
+                                           ("stranger", "other", HOST, -1, 365), ("misnamed", "middle", "example.com", -1, 365),
+                                           ("expired", "middle", HOST, -30, -1)):
         at = "%s/%s" % (d, name)
         run("openssl", "req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=" + host, "-keyout", at + ".key", "-out", at + ".csr")
         with open(at + ".ext", "w") as f:
-            f.write("subjectAltName=%s:%s\n" % ("IP" if host == HOST else "DNS", host))
+            if name == "middle":
+                f.write("basicConstraints=critical,CA:TRUE\nkeyUsage=keyCertSign\n")
+            else:
+                f.write("subjectAltName=%s:%s\n" % ("IP" if host == HOST else "DNS", host))
         day = lambda n: time.strftime("%Y%m%d%H%M%SZ", time.gmtime(now + n * 86400))
         run("openssl", "ca", "-batch", "-notext", "-config", d + "/ca.cnf", "-cert", "%s/%s.pem" % (d, signer),
             "-keyfile", "%s/%s.key" % (d, signer), "-in", at + ".csr", "-out", at + ".pem",
             "-startdate", day(start), "-enddate", day(end), "-extfile", at + ".ext")
+        if signer == "middle":
+            with open(at + ".pem", "a") as chain, open(d + "/middle.pem") as middle:
+                chain.write(middle.read())
 
 
 # --- servers; the ports are those in main.blood here and in ../tls ---
@@ -194,49 +205,35 @@ def main():
     mosquitto = broker(d)
     examples(d)
     board = esp32.Board(args, d)
-    failures = 0
-
     def wasm(name):
         path = os.path.join(d, name + ".wasm")
         with open(path if os.path.exists(path) else os.path.join(args.wasm, name + ".wasm"), "rb") as f:
             return f.read()
 
-    def expect(pattern, seconds):
-        got = board.until(pattern, seconds)
-        if got is None:
-            raise Failed("no %r within %d s" % (pattern.decode(), seconds))
-        return got
+    def stress(*what):
+        out = os.path.join(d, "stress.wasm")
+        run(sys.executable, esp32.STRESS, *what, out)
+        with open(out, "rb") as f:
+            return f.read()
 
-    def check(name, body):
-        nonlocal failures
-        if args.only and args.only not in name:
-            return
-        before = len(board.log)
-        try:
-            note = body()
-            panic = re.search(rb"Guru Meditation[^\n]*|Stack canary[^\n]*|assert failed[^\n]*|CORRUPT HEAP[^\n]*", board.log[before:])
-            if panic and b"vein-runner " in board.log[:before]:
-                raise Failed("the board crashed: " + panic.group(0).decode(errors="replace"))
-            print("ok    %-38s %s" % (name, note or ""), flush=True)
-        except Failed as e:
-            failures += 1
-            print("FAIL  %-38s %s" % (name, e), flush=True)
-            print("      the board printed: ..." + board.log[before:][-1500:].decode(errors="replace"), flush=True)
+    checks = boards.Checks(board, wasm, stress, args.only)
+    check, expect = checks.check, checks.expect
 
     def stop():
         """Stops the program with an upload; what it used."""
-        board.drain(0.3)
+        board.drain(2.5)
         mark = len(board.log)
-        board.upload(wasm("mcublink"))
-        expect(rb"Hello from Blood!", 15)
-        report = board.log[mark:].decode(errors="replace")
-        return "C stack %s of %s KB, lowest free memory %s KB" % (
-            esp32.number(r"C stack: (\d+) KB", report), esp32.number(r"used of (\d+) KB", report),
-            esp32.number(r"lowest free memory while it ran: (\d+) KB", report))
+        report = checks.blink()
+        # Of what emu_wifi.cpp saw, every millisecond, since the program started.
+        since = board.log[:mark].rfind(b"vein: starting the program")
+        lowest = min((int(n) for n in re.findall(rb"emu: lowest free memory in 2 s: (\d+)", board.log[since:mark])), default=None)
+        return "C stack %s of %s KB, lowest free memory %s KB%s" % (
+            boards.number(r"C stack: (\d+) KB", report), boards.number(r"used of (\d+) KB", report),
+            boards.number(r"lowest free memory while it ran: (\d+) KB", report),
+            ", %d in between" % (lowest // 1024) if lowest is not None else "")
 
     def joins():
-        expect(READY, 30)
-        expect(rb"Hello from Blood!", 15)
+        checks.boot()
         board.send(b"VEIW\x03emu\x04pass")
         line = expect(rb"wifi: connected, [^\n]*uploads on port 4242", 30).strip().splitlines()[-1]
         expect(rb"Hello from Blood!", 15)
@@ -298,6 +295,8 @@ def main():
 
     check("the broker goes away", broker_dies)
 
+    check("120 blocks inside one another, network on", checks.nested)
+
     def over_the_network():
         """The real uploader, over TCP, while a program runs; the log comes back over it."""
         out = run("blood", "run", "upload.main", "--", "tcp:127.0.0.1:%d" % UPLOADS, os.path.join(args.wasm, "mcublink.wasm"), "--watch", "4")
@@ -339,7 +338,7 @@ def main():
             for line in lines:
                 if not re.search(line, out):
                     raise Failed("%s did not say %r" % (name, line))
-            return "lowest free memory %s KB" % esp32.number(r"lowest free memory while it ran: (\d+) KB", out)
+            return "lowest free memory %s KB" % boards.number(r"lowest free memory while it ran: (\d+) KB", out)
         return body
 
     if args.psram:  # too much in one program for the RAM of a plain ESP32
@@ -360,7 +359,7 @@ def main():
             board.upload(wasm("mcucloud" if i % 2 else "mcunet"))
             expect(rb"mqtt: \{", 60)
             board.upload(wasm("mcublink"))
-            free.append(esp32.number(r"program: (\d+) KB free", expect(rb"starting the program: [^\n]*\n", 15)))
+            free.append(boards.number(r"program: (\d+) KB free", expect(rb"starting the program: [^\n]*\n", 15)))
             board.drain(1.0)
         if free[0] - free[-1] > 6:
             raise Failed("free memory shrinks: %s KB" % free)
@@ -368,10 +367,20 @@ def main():
 
     check("four connections in a row, no leak", leaks)
 
+    def slow():
+        """Wi-Fi that is up only after the program has started: the runner sees to the rest by itself."""
+        board.send(b"VEIW\x04slow\x04pass")
+        expect(rb"could not connect yet", 30)
+        expect(rb"Hello from Blood!", 15)
+        expect(rb"wifi: connected, [^\n]*uploads on port 4242", 30)
+        over_the_network()
+
+    check("a network that comes up late", slow)
+
     board.close()
     mosquitto.kill()
-    if failures:
-        print("%d check(s) failed; the servers' files are in %s" % (failures, d))
+    if checks.failures:
+        print("%d check(s) failed; the servers' files are in %s" % (checks.failures, d))
         return 1
     shutil.rmtree(d, ignore_errors=True)
     print("the network on an emulated ESP32%s: all checks passed" % (" with PSRAM" if args.psram else ""))

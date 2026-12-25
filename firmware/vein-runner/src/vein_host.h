@@ -13,7 +13,8 @@ typedef enum {
     VEIN_RUN_RETURNED = 0,  // vein_main returned; code holds its value
     VEIN_RUN_STOPPED = 1,   // stopped because an upload is waiting (vb_poll)
     VEIN_RUN_TRAP = 2,      // the program trapped; message says why
-    VEIN_RUN_BAD_MODULE = 3 // not a program for this firmware; message says why
+    VEIN_RUN_BAD_MODULE = 3, // not a program for this firmware; message says why
+    VEIN_RUN_TOO_DEEP = 4   // compiling vein_main took more C stack than there is; nothing of it ran
 } vein_run_status;
 
 typedef struct {
@@ -23,9 +24,13 @@ typedef struct {
     char message[96];
 } vein_run_result;
 
-// wasm3's operand stack for the program, in bytes.
+// wasm3's operand stack for the program, in bytes. The examples use 3 KB at most.
 #ifndef VEIN_WASM3_STACK
+#if defined(ESP32) && !defined(BOARD_HAS_PSRAM)
+#define VEIN_WASM3_STACK (6 * 1024)
+#else
 #define VEIN_WASM3_STACK (8 * 1024)
+#endif
 #endif
 
 // How much memory the program's stack and constants take from the start: the end of its last data

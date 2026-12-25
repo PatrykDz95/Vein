@@ -64,6 +64,14 @@ IM3CodePage NewCodePage (IM3Runtime i_runtime, u32 i_minNumLines)
     }
 
     page = (IM3CodePage)AllocCodePage(pageSize);
+    // vein-runner: with little RAM left there may be no 4 KB in one piece, but smaller ones.
+    if (not page and pageSize > 1024) {
+        u32 least = (u32)(sizeof(M3CodePageHeader) + sizeof(code_t) * i_minNumLines + 1023) & ~1023u;
+        if (least < pageSize) {
+            pageSize = least;
+            page = (IM3CodePage)AllocCodePage(pageSize);
+        }
+    }
 
     if (page) {
         page->info.sequence = ++i_runtime->newCodePageSequence;

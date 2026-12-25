@@ -1,5 +1,9 @@
 # Hardware checklist
 
+**Short on time?** For an ESP32, ESP32-C3, C6 or S3, unpack `vein-board-test.zip` from the
+latest release and run `python3 board_test.py`. It flashes the board, checks what needs no wires in
+about four minutes and writes `board-report.txt` to paste into an issue. The rest of this list goes further.
+
 CI runs the real firmware on an emulated ESP32, ESP32-C3 and Raspberry Pi Pico, but emulators have
 no Wi-Fi, no LED strip driver (ESP32) and no wires. None of it has run on a real board yet. This
 list takes one session with a board and covers everything in the order it builds up, from flashing

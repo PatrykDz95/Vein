@@ -6146,6 +6146,14 @@ M3Result CompileBlock (IM3Compilation o, IM3FuncType i_blockType, m3opcode_t i_b
 {
                                                                                         d_m3Assert (not IsRegisterAllocated (o, 0));
                                                                                         d_m3Assert (not IsRegisterAllocated (o, 1));
+#if d_m3MaxNativeStack > 0
+    // vein-runner: each nested block takes a level of native frames, 240 bytes on an ESP32, and nothing
+    // else looks at the stack while vein_main compiles, into which Blood inlines most of a program.
+    u8* stackBase = (u8*)m3_HostStackBase();
+    if (stackBase and (u8*)m3_NativeStackPtr() < stackBase + 3 * 1024) {
+        return m3Err_trapNativeStackOverflow;
+    }
+#endif
     InvalidateFold(o);
 
     M3CompilationScope  outerScope = o->block;

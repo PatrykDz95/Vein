@@ -32,19 +32,20 @@ uint32_t wasm3_needs(const uint8_t* wasm, uint32_t len, uint32_t for_code) {
 }
 
 #if defined(ESP32)
-// The C stack where RAM is short. wasm3 stops a program 12 KB before the end of it, for the board's own
-// functions, or 16 when built for PSRAM (m3_config_platforms.h): both leave the program 16 KB.
-#if defined(BOARD_HAS_PSRAM)
-const uint32_t SMALL_STACK = 32u * 1024u;
-#else
+// The C stack where RAM is short. wasm3 stops a program in the last quarter of it, which leaves 21 KB
+// and 7 for the board's own functions.
 const uint32_t SMALL_STACK = 28u * 1024u;
-#endif
 
 // The instruction RAM left on a plain ESP32, which holds compiled code and nothing else
 // (wasm3/m3_code.c). None elsewhere.
 uint32_t code_ram() {
-    return heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_32BIT) -
-           heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+#if defined(CONFIG_IDF_TARGET_ESP32)
+    uint32_t any = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_32BIT);
+    uint32_t bytes = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    return any > bytes ? any - bytes : 0;
+#else
+    return 0;
+#endif
 }
 #endif
 
@@ -67,6 +68,14 @@ uint32_t choose_stack(const uint8_t* wasm, uint32_t len) {
 #else
     (void)wasm, (void)len;
     return 0;
+#endif
+}
+
+void* malloc_internal(uint32_t size) {
+#if defined(ESP32)
+    return heap_caps_malloc(size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+#else
+    return malloc(size);
 #endif
 }
 
@@ -167,6 +176,7 @@ static bool run_on(uint8_t* stack, uint32_t size, Job* job) {
     StaticTask_t* tcb = (StaticTask_t*)heap_caps_malloc(sizeof(StaticTask_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (tcb == nullptr) return false;
     job->waiter = xTaskGetCurrentTaskHandle();
+    job->done = false;
     TaskHandle_t task = xTaskCreateStaticPinnedToCore(job_task, "vein", size, job, uxTaskPriorityGet(nullptr),
                                                       (StackType_t*)stack, tcb, xPortGetCoreID());
     if (task == nullptr) {
@@ -257,6 +267,8 @@ void vein_run(const uint8_t* wasm, size_t len, vein_run_result* out, vein_stack_
     job.out = out;
     uint32_t size = choose_stack(wasm, (uint32_t)len);
     uint8_t* stack = size ? alloc_stack(size) : nullptr;
+    bool again = false;
+retry:
     if (size && stack == nullptr) {
         memset(out, 0, sizeof *out);
         out->status = VEIN_RUN_TRAP;
@@ -281,7 +293,21 @@ void vein_run(const uint8_t* wasm, size_t len, vein_run_result* out, vein_stack_
             snprintf(out->message, sizeof out->message, "could not start the program's task");
         }
         free(stack);
+        // A program whose vein_main nests deeper than most (wasm3 takes 128 blocks) needs more stack to
+        // compile than to run. Nothing of it has run: try once more, with up to 16 KB more.
+        if (out->status == VEIN_RUN_TOO_DEEP && !again) {
+            again = true;
+            for (uint32_t more = 16u * 1024u; more >= 4u * 1024u; more -= 2u * 1024u) {
+                stack = (uint8_t*)malloc_internal(size + more);
+                if (stack != nullptr) {
+                    size += more;
+                    goto retry;
+                }
+            }
+        }
+        if (out->status == VEIN_RUN_TOO_DEEP) out->status = VEIN_RUN_TRAP;
         return;
     }
     vein_host_run(wasm, len, out);
+    if (out->status == VEIN_RUN_TOO_DEEP) out->status = VEIN_RUN_TRAP;
 }

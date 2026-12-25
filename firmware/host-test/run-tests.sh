@@ -156,6 +156,14 @@ python3 "$here/stress_wasm.py" badload "$out/badload.wasm"
 "$out/vein-sim" --stop-after 1000 "$out/badload.wasm" > "$out/badload.txt" 2>&1 || true
 expect "$out/badload.txt" "result: load: "
 
+# Compiling recurses once per nested block, and vein_main is compiled before the checks that running
+# code makes: too deep for the stack is refused with the reason, not a crash.
+python3 "$here/stress_wasm.py" nested 120 "$out/nested.wasm"
+"$out/vein-sim-notail" --c-stack 65536 "$out/nested.wasm" > "$out/nested.txt" 2>&1 || true
+expect "$out/nested.txt" "result: vein_main returned 7"
+"$out/vein-sim-notail" --c-stack 16384 "$out/nested.wasm" > "$out/nested.txt" 2>&1 || true
+expect "$out/nested.txt" "result: out of C stack: vein_main nests its blocks too deep"
+
 # A board short of RAM gives a program part of its 64 KB page. The examples need 13 KB of it at
 # most, so they behave the same with 16 KB; a program that goes past what there is says so, and
 # is refused more pages rather than given ones that are not there.
