@@ -26,6 +26,14 @@
 - A program gets part of its 64 KB page where RAM is short, 24 KB at least, instead of not starting;
   its stack is 16 KB of that instead of 32 (`VEIN_STACK_SIZE`). 40 KB of C stack on ESP32 boards
   without PSRAM, as the emulated ones use 14 KB at most
+- From a review of these changes against the cores' sources, for real boards: PWM above 2.4 kHz
+  works on the ESP32-C3, C6 and S3 (their PWM clock is 40 MHz, not 80), 100% brightness no longer
+  overflows their duty counter, and the built-in RGB LED takes a brightness; an input that was a PWM
+  output before is not driven when the program ends; the first upload over a C3's or S3's own USB
+  port is answered; small file system areas on a Pico save programs again; TLS is refused rather
+  than started with too little C stack. ESP32 core 3.2.1 is the oldest supported
+- Releases get their firmware files only after every test has passed
+- The uploader sends a program again, up to three times, when a byte got lost on the way
 - After each program the runner stops its PWM and gives back I2C, SPI and LED strip channels, whose
   memory stayed in the middle of the ESP32's largest block. Its own messages go to Wi-Fi uploaders too
 - Firmware review of TLS and encoder counting (against the cores' and ESP-IDF's sources):
@@ -74,8 +82,7 @@
 - Without tail calls (ESP32, ESP32-S3, RP2040) wasm3 now bounces between operations through a
   dispatch loop (a trampoline), so the C stack grows with calls and loops alone:
   the MQTT example needs 19 KB instead of 133 KB, the weather station 22 KB instead of 103 KB, and
-  every example runs on a plain ESP32. Programs get 48 KB there (64 KB with PSRAM) instead of up
-  to 192 KB, which leaves the RAM to wasm3. It costs speed: a tight loop runs at about a third of
+  every example's stack fits a plain ESP32. It costs speed: a tight loop runs at about a third of
   its speed with tail calls on the sim. `return_call` reuses the frame there too. The board tests
   check that programs behave exactly as on a sim with real tail calls (clang), and an independent
   review found no bug in it; it also added C stack checks to `call_ref` and `resume` (sim builds)
@@ -121,8 +128,7 @@
   shows retained messages and wills
 - Home Assistant JSON is built from `str` pieces, not bytes, so board programs no longer pull in
   std's UTF-8 validator (55 KB of code): the MQTT example went from 109 KB to 49 KB, and its heap
-  in the sim from 583 KB to 277 KB. The board tests now fail if it grows past 64 KB, and measure
-  its C stack without tail calls (133 KB, so the runner gives PSRAM boards up to 192 KB)
+  in the sim from 583 KB to 277 KB. The board tests now fail if it grows past 64 KB
 - Reading filters (`vein/filters.blood`): `MovingAverage`, `Median`, `Ema`, `Delta`, `Throttle` and
   `calibrate_linear`, on whole numbers
 - `vein.Button` (`vein/button.blood`): debounce, click, double click, long press and release, as
@@ -137,8 +143,8 @@
 - Docs: boards, memory per program and C stack with and without tail calls, measured by the board
   tests on a sim built each way
 - vein-runner 0.3.0: each program runs on a C stack of its own, sized for the board (a FreeRTOS
-  task on ESP32, a stack switch on RP2040 and RP2350): 48 KB on a plain ESP32, 64 KB with PSRAM and
-  on the ESP32-C3, C6 and Pico 2, 40 KB on a Pico. The loop task keeps 12 KB instead of 48
+  task on ESP32, a stack switch on RP2040 and RP2350): 64 KB on an ESP32 with PSRAM and on a
+  Pico 2, 40 KB elsewhere. The loop task keeps 12 KB instead of 48
 - wasm3 knows where that stack ends and checks it at calls, loops and before compiling a function:
   a program that needs more stops with "out of C stack", as stress programs in the board tests
   show, with a margin below for what runs between checks (a quarter of the stack, at most 16 KB).
@@ -153,7 +159,7 @@
   loop stack
 - On an ESP32 with PSRAM, wasm3's heap goes to PSRAM
 - On ESP32, uploaded programs are kept in the flash partition after the app and run from there,
-  mapped, taking no RAM; Wi-Fi settings move to NVS. RP2040 keeps LittleFS
+  mapped, taking no RAM; Wi-Fi settings move to NVS
 - After a crash, the runner does not start the program again by itself (no crash-restart loop)
 - `tools/mcu scan` lists boards on the network: they announce `_vein._tcp` over mDNS (ESP32 and
   now Pico W), named `vein-xxxxxx` after their MAC address

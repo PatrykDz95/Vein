@@ -27,8 +27,9 @@ extern "C" {
 #endif
 
 #if defined(ESP32)
-#if !defined(ESP_ARDUINO_VERSION_MAJOR) || ESP_ARDUINO_VERSION_MAJOR < 3
-#error "vein-runner needs the ESP32 Arduino core 3.0 or newer (Tools > Board > Boards Manager)"
+#if !defined(ESP_ARDUINO_VERSION) || ESP_ARDUINO_VERSION < ESP_ARDUINO_VERSION_VAL(3, 2, 1)
+// Before 3.2.1 PWM channels shared timers whatever their frequencies, a servo and an LED too.
+#error "vein-runner needs the ESP32 Arduino core 3.2.1 or newer (Tools > Board > Boards Manager)"
 #endif
 // Programs run on a stack of their own (src/vein_run.h); the loop task only takes uploads.
 SET_LOOP_TASK_STACK_SIZE(12 * 1024);
@@ -84,7 +85,11 @@ static int stream_read(void* ctx, uint32_t timeout_ms) {
 static void stream_write(void* ctx, const uint8_t* bytes, size_t len) {
     Stream* s = (Stream*)ctx;
     s->write(bytes, len);
+#if !defined(ESP32)
+    // An ESP32 sends by itself, and its USB port's flush throws away what a computer that has only
+    // just opened it has not read yet.
     s->flush();
+#endif
 }
 
 static uint8_t* upload_alloc(void*, uint32_t size) {

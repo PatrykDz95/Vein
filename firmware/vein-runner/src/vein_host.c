@@ -330,6 +330,11 @@ void vein_host_set_stack(void* low_end) {
     m3_hostStackBase = low_end;
 }
 
+uint32_t vein_host_stack_left(void) {
+    uintptr_t here = (uintptr_t)__builtin_frame_address(0), low = (uintptr_t)m3_hostStackBase;
+    return low == 0 || here < low ? 0xFFFFFFFFu : (uint32_t)(here - low);
+}
+
 static uint32_t memory_limit;
 
 void vein_host_set_memory_limit(uint32_t bytes) {

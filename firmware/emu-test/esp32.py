@@ -242,6 +242,14 @@ def main():
     check("mcuclock: no clock chip", program("mcuclock", rb"clock: [^\n]*\n", True))
     check("mcunet: no network, says so", program("mcunet", rb"mqtt: no Wi-Fi", True))
 
+    def frequencies():
+        board.upload(stress("pwm", "4"))
+        got = expect(rb"vein_main returned \d+", 15)
+        if number(r"returned (\d+)", got) != 0:
+            raise Failed("the board refused PWM at " + got.split()[-1] + " Hz")
+
+    check("PWM from 5 Hz to 100 kHz, fully on", frequencies)
+
     def repeated():
         """Ten programs one after another: what they leave behind must not add up."""
         free = []

@@ -215,6 +215,13 @@ expect "$out/upload.txt" "bytes sent, the board runs the new program"
 expect "$out/upload.txt" "board: weather: BME280 found, no display"
 expect "$out/pty.txt" "log: 25.08 °C, 1006.53 hPa, 54.9 %"
 
+# A byte lost on the way: the board gives up on the chunk, and the uploader sends it all again.
+serve --bme280 --uploads 1 --lose-byte 5000 --stop-after 3000
+(cd "$root" && blood run upload.main -- "$pty" "$out/mcuweather.wasm" --watch 2) > "$out/upload-lossy.txt" 2>&1 || { cat "$out/upload-lossy.txt" >&2; fail "upload over a bad cable"; }
+wait "$sim" || true
+expect "$out/upload-lossy.txt" "upload: trying again"
+expect "$out/upload-lossy.txt" "bytes sent, the board runs the new program"
+
 # tools/mcu sim, and tools/mcu watch: saving a source file uploads the program again.
 "$root/tools/mcu" sim "$root/examples/mculamp" -- --at 1500:17=1 --stop-after 40000 > "$out/mcusim.txt" 2>&1
 expect "$out/mcusim.txt" "[   31.500s] GPIO 18 -> 0"

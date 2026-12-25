@@ -6,6 +6,7 @@
 //                                  takes a program over it, runs it in real time with its log
 //                                  on the port, and takes the next upload while it runs
 //            [--uploads N]         with --pty: exit once the Nth program has run
+//            [--lose-byte N]       lose the Nth byte that arrives, once, as a bad cable would
 //   vein-sim --tcp PORT [options]  the same over the network, as vein-runner on Wi-Fi
 //   devices: --pulse PIN=US, --dht, --ds18b20 PIN[=CENTI], --connect-to HOST:PORT, --offline,
 //            --woke (the board says it woke from deep sleep)
@@ -53,6 +54,9 @@ static uint8_t* read_file(const char* path, size_t* len) {
     return buf;
 }
 
+static long lose_byte;  // --lose-byte: which byte to lose, 0 for none
+static long bytes_in;
+
 // A byte, -1 on timeout, -2 when the other side has gone (a network uploader that finished).
 static int pty_read(void* ctx, uint32_t timeout_ms) {
     int fd = *(int*)ctx;
@@ -60,6 +64,7 @@ static int pty_read(void* ctx, uint32_t timeout_ms) {
     if (poll(&p, 1, (int)timeout_ms) <= 0) return -1;
     uint8_t b;
     ssize_t n = read(fd, &b, 1);
+    if (n == 1 && ++bytes_in == lose_byte) return pty_read(ctx, timeout_ms);
     return n == 1 ? b : -2;
 }
 
@@ -201,6 +206,8 @@ int main(int argc, char** argv) {
             sim_enable_lcd();
         } else if (!strcmp(argv[i], "--pty")) {
             use_pty = 1;
+        } else if (!strcmp(argv[i], "--lose-byte") && i + 1 < argc) {
+            lose_byte = strtol(argv[++i], NULL, 10);
         } else if (!strcmp(argv[i], "--uploads") && i + 1 < argc) {
             uploads = atoi(argv[++i]);
         } else if (!strcmp(argv[i], "--tcp") && i + 1 < argc) {

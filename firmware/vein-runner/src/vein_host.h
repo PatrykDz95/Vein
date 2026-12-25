@@ -32,6 +32,10 @@ typedef struct {
 // it, wasm3 traps with "stack overflow" before the program runs past the end of that stack.
 void vein_host_set_stack(void* low_end);
 
+// Bytes of that stack below the caller, or 0xFFFFFFFF when unknown: for board functions that need
+// much of it, such as a TLS handshake.
+uint32_t vein_host_stack_left(void);
+
 // The most linear memory the next vein_host_run calls give a program, in bytes, or 0 for no limit.
 // A WebAssembly page is 64 KB, more than a small board may have in one piece, and most programs
 // touch a fraction of it: with a limit the page is backed by that much only, and a program that

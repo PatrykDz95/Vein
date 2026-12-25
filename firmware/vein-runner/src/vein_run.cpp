@@ -38,7 +38,13 @@ uint32_t choose_stack() {
 uint8_t* alloc_stack(uint32_t& size) {
 #if defined(ESP32)
     const uint32_t caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
-    if (psramFound()) return (uint8_t*)heap_caps_malloc(size, caps);  // the memory goes to PSRAM
+    if (psramFound()) {  // the program's memory goes to PSRAM: only the stack has to fit
+        for (; size > 32u * 1024u; size -= 4u * 1024u) {
+            uint8_t* stack = (uint8_t*)heap_caps_malloc(size, caps);
+            if (stack != nullptr) return stack;
+        }
+        return (uint8_t*)heap_caps_malloc(size, caps);
+    }
     const uint32_t page = 64u * 1024u + 1024u;  // and wasm3's header, and the heap's own
     for (uint32_t s = size; s >= 32u * 1024u; s -= 2u * 1024u) {
         uint8_t* stack = (uint8_t*)heap_caps_malloc(s, caps);

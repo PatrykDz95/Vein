@@ -41,7 +41,11 @@ class Stream {
     virtual void flush() = 0;
 };
 #if defined(ESP32)
-#define ESP_ARDUINO_VERSION_MAJOR 3
+#define ESP_ARDUINO_VERSION_MAJOR 4
+#define ESP_ARDUINO_VERSION_VAL(major, minor, patch) (((major) << 16) | ((minor) << 8) | (patch))
+#define ESP_ARDUINO_VERSION ESP_ARDUINO_VERSION_VAL(4, 0, 0)
+uint32_t getXtalFrequencyMhz();
+void rgbLedWrite(uint8_t pin, uint8_t red, uint8_t green, uint8_t blue);
 #define SOC_GPIO_PIN_COUNT 40
 #define SET_LOOP_TASK_STACK_SIZE(sz) size_t getArduinoLoopTaskStackSize(void) { return sz; }
 bool ledcAttach(uint8_t pin, uint32_t freq, uint8_t resolution);

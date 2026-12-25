@@ -95,10 +95,21 @@ priv fn show(line: str) needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln(line)
 }
 
-/// Sends `program`; true once the board says OK. Tries the header a few times, because opening
-/// the port resets many boards and they listen only once they have booted. What the board sends
-/// after its OK stays in `pending` for `watch`.
-pub fn send(program: [u8], mut pending: Vec<u8>) -> bool needs { vein.Wire, std.sys.Clock, std.sys.Stdio } fails { vein.Error } {
+/// How sending a program went.
+@derive(Copy)
+pub enum Sent {
+    /// The board has it and runs it.
+    Ok,
+    /// The board will not take it, or is not there: sending it again changes nothing.
+    Refused,
+    /// Something got lost on the way.
+    Lost,
+}
+
+/// Sends `program` once. Tries the header a few times, because opening the port resets many
+/// boards and they listen only once they have booted. What the board sends after its OK stays in
+/// `pending` for `watch`.
+pub fn send(program: [u8], mut pending: Vec<u8>) -> Sent needs { vein.Wire, std.sys.Clock, std.sys.Stdio } fails { vein.Error } {
     let ready: Option<str> = .None
     for _ in 0..5u64 {
         vein.Wire.send(header(program).view_of())?
@@ -107,11 +118,12 @@ pub fn send(program: [u8], mut pending: Vec<u8>) -> bool needs { vein.Wire, std.
     }
     let .Some(answer) = ready else {
         show("upload: the board does not answer; is vein-runner flashed, and the port right?")
-        return false
+        return .Refused
     }
     if answer.starts_with("ERR") {
         show("upload: the board refused: $answer")
-        return false
+        // Those two are about an earlier try that broke off.
+        return if answer.starts_with("ERR header") || answer.starts_with("ERR timeout") { .Lost } else { .Refused }
     }
     let at: u64 = 0
     while at < program.len() {
@@ -121,20 +133,36 @@ pub fn send(program: [u8], mut pending: Vec<u8>) -> bool needs { vein.Wire, std.
         vein.Wire.send(chunk.view_of())?
         if !wait_ack(mut pending)? {
             show("upload: the board stopped answering at byte $at")
-            return false
+            return .Lost
         }
         at = end
     }
     let .Some(done) = wait_line(mut pending, ["OK", "ERR"], std.time.seconds(5))? else {
         show("upload: no confirmation from the board")
-        return false
+        return .Lost
     }
     if done.starts_with("ERR") {
-        show("upload: the board refused: $done")
-        return false
+        show("upload: the board got it wrong: $done")
+        return .Lost
     }
     show("upload: ${program.len()} bytes sent, the board runs the new program")
-    true
+    .Ok
+}
+
+/// Sends `program`, again when something got lost on the way (a loose cable, weak Wi-Fi), up to
+/// three times; true once the board runs it.
+pub fn send_surely(program: [u8], mut pending: Vec<u8>) -> bool needs { vein.Wire, std.sys.Clock, std.sys.Stdio } fails { vein.Error } {
+    for attempt in 1..4u64 {
+        match send(program, mut pending)? {
+            .Ok => return true,
+            .Refused => return false,
+            .Lost => {
+                if attempt < 3 { show("upload: trying again") }
+                pending = []
+            },
+        }
+    }
+    false
 }
 
 /// The Wi-Fi settings packet: "VEIW", then the SSID and the password, each after its length.
@@ -232,7 +260,7 @@ priv fn session(program: Vec<u8>, wifi: Vec<str>, monitor: bool, seconds: i64) -
     if monitor {
         show("upload: showing what the board prints (Ctrl+C ends)")
     } else {
-        let ok: bool = if wifi.len() == 2 { send_wifi(wifi[0], wifi[1], mut pending)? } else { send(program.view_of(), mut pending)? }
+        let ok: bool = if wifi.len() == 2 { send_wifi(wifi[0], wifi[1], mut pending)? } else { send_surely(program.view_of(), mut pending)? }
         if !ok { return 1 }
     }
     if seconds > 0 { watch(seconds, mut pending)? }

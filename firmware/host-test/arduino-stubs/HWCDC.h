@@ -7,6 +7,7 @@ class HWCDC : public Stream {
     size_t setRxBufferSize(size_t);
     size_t setTxBufferSize(size_t);
     void setTxTimeoutMs(uint32_t timeout);
+    operator bool() const;
     int available() override;
     int read() override;
     size_t write(uint8_t b) override;

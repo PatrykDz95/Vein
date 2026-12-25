@@ -134,6 +134,10 @@ const char* vein_store_kind() {
 
 #include <hardware/flash.h>
 
+#if defined(__FREERTOS)
+#error "vein-runner saves programs with interrupts off, which FreeRTOS cannot take: choose Tools > Operating System: None"
+#endif
+
 extern "C" uint8_t _FS_start, _FS_end;  // from the core's linker script (Tools > Flash Size)
 
 namespace {
@@ -179,9 +183,11 @@ void write(const uint8_t* at, const uint8_t* bytes, uint32_t len) {
 }
 
 bool vein_store_begin(uint32_t max_program) {
-    max_len = max_program;
-    // The header's sector, the program, the Wi-Fi settings' sector.
-    flash_ok = (uint32_t)(&_FS_end - &_FS_start) >= SECTOR + max_program + SECTOR;
+    // The header's sector, the program, the Wi-Fi settings' sector. With a small file system area
+    // (Tools > Flash Size) a program too long for it runs from RAM, until the next reset.
+    uint32_t size = (uint32_t)(&_FS_end - &_FS_start);
+    flash_ok = size >= 3 * SECTOR;
+    max_len = flash_ok && size - 2 * SECTOR < max_program ? size - 2 * SECTOR : max_program;
     return flash_ok;
 }
 

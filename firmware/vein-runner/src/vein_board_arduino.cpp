@@ -77,8 +77,12 @@ static bool valid_pin(uint32_t pin) {
     return pin < (uint32_t)VEIN_PIN_COUNT;
 }
 
+// The frequency each pin's PWM runs at, 0 for none.
+static uint32_t pwm_hz[VEIN_PIN_COUNT];
+
 extern "C" int32_t vb_pin_mode(uint32_t pin, uint32_t mode) {
     if (!valid_pin(pin)) return -1;
+    if (pin < VEIN_PIN_COUNT) pwm_hz[pin] = 0;  // pinMode ends its PWM: nothing to stop later
     switch (mode) {
         case 1: pinMode(pin, OUTPUT); break;
         case 2: pinMode(pin, INPUT_PULLUP); break;
@@ -103,8 +107,6 @@ extern "C" int32_t vb_digital_read(uint32_t pin) {
     return digitalRead(pin) == HIGH ? 1 : 0;
 }
 
-// The frequency each pin's PWM runs at, 0 for none.
-static uint32_t pwm_hz[VEIN_PIN_COUNT];
 
 #if defined(ARDUINO_ARCH_RP2040)
 #include <hardware/clocks.h>
@@ -146,14 +148,46 @@ static int32_t pwm_start(uint32_t pin, uint32_t freq_hz, uint32_t duty) {
 }
 #endif
 
+#if defined(ESP32)
+// The duty resolution for a frequency, 0 if LEDC cannot make it. Its timer divides a clock by up to
+// 1024 and counts to 2^bits: 40 MHz, the crystal, on the C3, C6 and S3, where the core picks that
+// one, and 80 MHz on an ESP32, which can also fall back to a slower clock for low frequencies.
+static uint8_t ledc_bits(uint32_t freq_hz) {
+#if defined(SOC_LEDC_SUPPORT_XTAL_CLOCK) && SOC_LEDC_SUPPORT_XTAL_CLOCK
+    uint64_t clock = (uint64_t)getXtalFrequencyMhz() * 1000000u;
+    const bool slower_clock = false;
+#else
+    uint64_t clock = 80000000u;
+    const bool slower_clock = true;
+#endif
+    // One bit less than the counter has: a duty of 2^bits, fully on, does not fit at its full width.
+    const uint8_t widest = SOC_LEDC_TIMER_BIT_WIDTH - 1;
+    uint8_t bits = widest < 14 ? widest : 14;
+    while (bits > 1 && ((uint64_t)freq_hz << bits) > clock) bits--;
+    if (((uint64_t)freq_hz << bits) > clock) return 0;
+    if (!slower_clock) {
+        while (bits < widest && ((uint64_t)freq_hz << bits) * 1023u < clock) bits++;
+        if (((uint64_t)freq_hz << bits) * 1023u < clock) return 0;
+    }
+    return bits;
+}
+#endif
+
 extern "C" int32_t vb_pwm(uint32_t pin, uint32_t freq_hz, uint32_t duty) {
     if (!valid_pin(pin)) return -1;
     if (duty > 65535) duty = 65535;
-#if defined(ESP32)
-    uint32_t running_hz = pin < VEIN_PIN_COUNT ? pwm_hz[pin] : 0;
+    if (pin >= VEIN_PIN_COUNT) {  // the built-in LED of boards where it is not a plain pin
+#if defined(ESP32) && defined(RGB_BUILTIN)
+        uint8_t level = freq_hz == 0 ? 0 : (uint8_t)(duty / 257u);
+        rgbLedWrite(pin, level, level, level);
+        return 0;
+#else
+        return VEIN_UNSUPPORTED;
 #endif
-    if (pin < VEIN_PIN_COUNT) pwm_hz[pin] = freq_hz;
+    }
+    uint32_t running_hz = pwm_hz[pin];
     if (freq_hz == 0) {
+        pwm_hz[pin] = 0;
 #if defined(ESP32)
         if (running_hz != 0) ledcDetach(pin);
 #elif !defined(ARDUINO_ARCH_RP2040)
@@ -164,27 +198,30 @@ extern "C" int32_t vb_pwm(uint32_t pin, uint32_t freq_hz, uint32_t duty) {
         return 0;
     }
 #if defined(ESP32)
-    // LEDC: frequency x 2^bits must stay within its 80 MHz clock.
-    uint8_t bits = 14;
-    while (bits > 1 && ((uint64_t)freq_hz << bits) > 80000000ull) bits--;
     // Not analogWriteFrequency/Resolution: they keep one frequency for all pins, so with a servo at
     // 50 Hz and an LED at 1 kHz each write put the pin on the other's frequency for a moment and
     // restarted its timer, which makes a servo twitch. A pin is attached once and then only its duty
     // changes; pins with the same frequency share a timer, others get one of their own.
+    uint8_t bits = ledc_bits(freq_hz);
+    if (bits == 0) return VEIN_UNSUPPORTED;
     uint32_t level = (uint32_t)((((uint64_t)duty << bits) + 32767u) / 65535u);  // 0 .. 2^bits, fully on
     if (running_hz == freq_hz && ledcWrite(pin, level)) return 0;
-    // Not on yet, on at another frequency, or taken since by another use of the pin (pinMode).
+    // Not on yet, on at another frequency, or taken since by another use of the pin.
     if (running_hz != 0) ledcDetach(pin);
-    if (!ledcAttach(pin, freq_hz, bits)) {
-        pwm_hz[pin] = 0;
-        return -16;  // EBUSY: no free channel, or no free timer for one more frequency
-    }
+    pwm_hz[pin] = 0;
+    if (!ledcAttach(pin, freq_hz, bits)) return -16;  // EBUSY: no free channel, or timer for one more frequency
+    pwm_hz[pin] = freq_hz;
     if (!ledcWrite(pin, level)) return -5;
 #elif defined(ARDUINO_ARCH_RP2040)
-    return pwm_start(pin, freq_hz, duty);
+    (void)running_hz;
+    int32_t r = pwm_start(pin, freq_hz, duty);
+    if (r != 0) return r;
+    pwm_hz[pin] = freq_hz;
 #else
     // Other boards: the core's fixed PWM frequency, 8 bits.
+    (void)running_hz;
     analogWrite(pin, (int)(duty >> 8));
+    pwm_hz[pin] = freq_hz;
 #endif
     return 0;
 }
@@ -362,6 +399,10 @@ extern "C" int vb_poll(void) {
         }
     }
 #if VEIN_USB_PORT
+    // On the C3 and S3 the core learns that a computer opened the port only by asking for a while,
+    // and until then holds back what is written: ask on every poll, so READY goes out at once.
+    if (usb_port) {
+    }
     while (!pending_kind && usb_port.available() > 0) {
         int kind = vp_magic_feed(&usb_magic, (uint8_t)usb_port.read());
         if (kind) {
@@ -883,6 +924,14 @@ extern "C" int32_t vb_tls_connect(const char* host, uint32_t host_len, uint32_t 
     if (slot < 0) return -24;  // EMFILE: both TLS connections are open
 
     if (timeout_ms < 1000) timeout_ms = 1000;  // a zero timeout would fail the handshake at once
+#if defined(ESP32)
+    // The handshake runs on the program's C stack and checks nothing itself: refuse rather than
+    // overflow it.
+    if (vein_host_stack_left() < 12u * 1024u) {
+        net_say("tls: %s:%u needs 12 KB of C stack, which this program has not left", name, (unsigned)port);
+        return -12;
+    }
+#endif
 #if !defined(ESP32)
     clock_start();
     unsigned long wait = timeout_ms < 5000 ? 5000 : (timeout_ms > 20000 ? 20000 : timeout_ms);

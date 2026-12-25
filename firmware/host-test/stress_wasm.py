@@ -15,6 +15,9 @@
     stress_wasm.py locals N OUT.wasm       vein_main has N locals: too many for wasm3 to compile when
                                            N is past its stack height limit
 
+    stress_wasm.py pwm PIN OUT.wasm        sets PIN to PWM, fully on, at 5 Hz to 100 kHz and then off;
+                                           returns 0, or the first frequency the board refused
+
 Each must end with a result, "out of C stack" or a return, never a crash. (From the review of
 vein-runner 0.3.0, which found both overran the C stack before the checks were added.)
 """
@@ -84,6 +87,19 @@ def many_locals(n):
     return module(types, vec([leb(0)]), [vec([leb(n) + b"\x7f"]) + b"\x20\x00\x0b"])
 
 
+def pwm(pin):
+    none_i32, pwm_sig = b"\x60" + vec([]) + vec([b"\x7f"]), b"\x60" + vec([b"\x7f"] * 3) + vec([b"\x7f"])
+    imports = vec([name("env") + name("vein_board_pwm") + b"\x00" + leb(1)])
+    body = bytearray(vec([]))
+    for hz in (5, 50, 1000, 2500, 5000, 20000, 25000, 40000, 100000, 0):
+        body += b"\x41" + sleb(pin) + b"\x41" + sleb(hz) + b"\x41" + sleb(65535) + b"\x10\x00"
+        body += b"\x04\x40\x41" + sleb(hz) + b"\x0f\x0b"  # if it did not return 0: return hz
+    body += b"\x41\x00\x0b"
+    exports = vec([name("vein_main") + b"\x00" + leb(1), name("memory") + b"\x02" + leb(0)])
+    return (b"\x00asm\x01\x00\x00\x00" + sec(1, vec([none_i32, pwm_sig])) + sec(2, imports) + sec(3, vec([leb(0)]))
+            + sec(5, vec([b"\x00" + leb(1)])) + sec(7, exports) + sec(10, vec([leb(len(body)) + bytes(body)])))
+
+
 def straight(n):
     types = vec([b"\x60" + vec([]) + vec([b"\x7f"])])
     body = bytearray(vec([leb(2) + b"\x7f"]))
@@ -106,6 +122,8 @@ def recurse(depth, nest):
 if __name__ == "__main__":
     if sys.argv[1] == "badload":
         data, out = badload(), sys.argv[2]
+    elif sys.argv[1] == "pwm":
+        data, out = pwm(int(sys.argv[2])), sys.argv[3]
     elif sys.argv[1] == "touch":
         data, out = touch(int(sys.argv[2])), sys.argv[3]
     elif sys.argv[1] == "locals":

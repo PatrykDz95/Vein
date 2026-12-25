@@ -31,7 +31,7 @@ on the board and in tests.
 
 ## 1. Flash vein-runner (once)
 
-1. Arduino IDE 2, Boards Manager: **esp32 by Espressif Systems**, version 3.0 or newer (the
+1. Arduino IDE 2, Boards Manager: **esp32 by Espressif Systems**, version 3.2.1 or newer (the
    runner refuses to build on 2.x; CI builds it on 4.0.0 and checks 3.3.13). On 3.x a plain
    ESP32 runs the interpreter from flash, as its IRAM is too small there, so 4.0 is faster. For a Pico:
    **Raspberry Pi Pico/RP2040** by Earle Philhower (CI: 6.5.0).
@@ -344,9 +344,9 @@ lowest point while it ran.
   not for bit-banged protocols with microsecond timing. The ones above are firmware functions;
   others (IR remotes, for one) would need one too.
 - Interrupts are off for a DHT or 1-Wire transfer (about 5 ms and 1 ms), so Wi-Fi traffic waits.
-- PWM: exact frequency and 14-bit resolution on an ESP32 (servos included); on a Pico 12 Hz and up
-  with up to 16 bits (servos included), where pins 0 and 1, 2 and 3 and so on, and pins 16 apart,
-  share a frequency; on other boards the core's fixed frequency with 8 bits.
+- PWM: on an ESP32 exact frequencies from 5 Hz with up to 14 bits (servos included), four
+  frequencies at a time; on a Pico 12 Hz and up with up to 16 bits (servos included), where pins 0
+  and 1, 2 and 3 and so on share a frequency, and pins 16 apart are the same output; on other boards the core's fixed frequency with 8 bits.
 - Network: four TCP connections and two TLS ones at a time. HTTP is 1.0 with `Content-Length`
   bodies (no chunked responses). Wi-Fi on ESP32, Pico W and Pico 2 W only.
 

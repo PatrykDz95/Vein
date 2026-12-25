@@ -80,7 +80,6 @@ jobs:
             core: esp32:esp32
             version: 3.3.13
             index: https://espressif.github.io/arduino-esp32/package_esp32_index.json
-            check_only: true
           - board: pico2w
             fqbn: rp2040:rp2040:rpipico2w:flash=4194304_1048576
             core: rp2040:rp2040
@@ -97,8 +96,6 @@ jobs:
             version: 6.5.0
             index: https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json
     name: firmware (${{ matrix.board }})
-    permissions:
-      contents: write  # to attach the firmware files to a published release
     steps:
       - uses: actions/checkout@v5
       - uses: arduino/setup-arduino-cli@v2
@@ -133,11 +130,6 @@ jobs:
           name: vein-runner-${{ matrix.board }}
           path: dist/*
           if-no-files-found: error
-      - name: Attach to the release
-        if: github.event_name == 'release' && !matrix.check_only
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ github.event.release.tag_name }}" dist/* --clobber --repo "${{ github.repository }}"
 
   # The real firmware on emulated boards: it boots, takes the example programs over its serial port,
   # runs them, replaces them, keeps the last one across a reset, and reports what goes wrong. QEMU
@@ -223,3 +215,24 @@ jobs:
           cd firmware/emu-test
           npm ci
           node pico.mjs ../../build/vein-runner.ino.uf2 ../../wasm
+
+  # A published release gets the firmware files once every test has passed.
+  release:
+    if: github.event_name == 'release'
+    needs: [test, board, firmware, emulated]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: vein-runner-*
+          path: dist
+          merge-multiple: true
+      - name: Attach the firmware to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rm -f dist/*-core3.bin  # only built to check the older core
+          ls -la dist
+          gh release upload "${{ github.event.release.tag_name }}" dist/* --clobber --repo "${{ github.repository }}"

@@ -90,6 +90,10 @@ int vp_receive(const vp_io* io, uint32_t max_size, uint8_t** out, uint32_t* out_
         say(io, "ERR memory\n");
         return -1;
     }
+    // The uploader repeats the header until it hears READY, so a board that was busy finds copies of
+    // it here. The program comes only after READY: drop what is there.
+    while (io->read_byte(io->ctx, 0) >= 0) {
+    }
     say(io, "READY\n");
     uint32_t got = 0;
     while (got < size) {
