@@ -1,15 +1,17 @@
 namespace emuinternet
 
 // Reaches servers on the internet over Wi-Fi and logs what came of it: for wokwi.py, whose simulated
-// chips have a radio. Let's Encrypt and Mosquitto run these servers for tests like this one.
+// chips have a radio. Let's Encrypt and HiveMQ run these servers for tests like this one, but for the
+// last two, which get one request each.
 
 const VALID: str = "valid.x1.test-certs.letsencrypt.org"
 const EXPIRED: str = "expired.x1.test-certs.letsencrypt.org"
+const BROKER: str = "broker.hivemq.com"
+const PLAIN: str = "example.com"            // speaks HTTP without TLS
 const STRANGER: str = "www.google.com"      // a certificate of another authority
-const MQTT: u16 = 1883
-const MOSQUITTO: str = "test.mosquitto.org"
-const MOSQUITTO_TLS: u16 = 8886             // with a certificate from Let's Encrypt
-const HIVEMQ: str = "broker.hivemq.com"
+
+/// Amazon Root CA 1, which the broker's certificate goes back to.
+const AMAZON_ROOT_CA_1: str = "-----BEGIN CERTIFICATE-----\nMIIDQTCCAimgAwIBAgITBmyfz5m/jAo54vB4ikPmljZbyjANBgkqhkiG9w0BAQsF\nADA5MQswCQYDVQQGEwJVUzEPMA0GA1UEChMGQW1hem9uMRkwFwYDVQQDExBBbWF6\nb24gUm9vdCBDQSAxMB4XDTE1MDUyNjAwMDAwMFoXDTM4MDExNzAwMDAwMFowOTEL\nMAkGA1UEBhMCVVMxDzANBgNVBAoTBkFtYXpvbjEZMBcGA1UEAxMQQW1hem9uIFJv\nb3QgQ0EgMTCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBALJ4gHHKeNXj\nca9HgFB0fW7Y14h29Jlo91ghYPl0hAEvrAIthtOgQ3pOsqTQNroBvo3bSMgHFzZM\n9O6II8c+6zf1tRn4SWiw3te5djgdYZ6k/oI2peVKVuRF4fn9tBb6dNqcmzU5L/qw\nIFAGbHrQgLKm+a/sRxmPUDgH3KKHOVj4utWp+UhnMJbulHheb4mjUcAwhmahRWa6\nVOujw5H5SNz/0egwLX0tdHA114gk957EWW67c4cX8jJGKLhD+rcdqsq08p8kDi1L\n93FcXmn/6pUCyziKrlA4b9v7LWIbxcceVOF34GfID5yHI9Y/QCB/IIDEgEw+OyQm\njgSubJrIqg0CAwEAAaNCMEAwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMC\nAYYwHQYDVR0OBBYEFIQYzIU07LwMlJQuCFmcx7IQTgoIMA0GCSqGSIb3DQEBCwUA\nA4IBAQCY8jdaQZChGsV2USggNiMOruYou6r4lK5IpDB/G/wkjUu0yKGX9rbxenDI\nU5PMCCjjmCXPI6T53iHTfIUJrU6adTrCC2qJeHZERxhlbI1Bjjt/msv0tadQ1wUs\nN+gDS63pYaACbvXy8MWy7Vu33PqUXHeeE6V/Uq2V8viTO96LXFvKWlJbYK8U90vv\no/ufQJVtMVT8QtPHRh8jrdkPSHCa2XV4cdFyQzR1bldZwgJcJmApzyMZFo6IQ6XU\n5MsI+yMRQ+hDKXJioaldXgjUkK642M4UwtBV8ob2xJNDd2ZhwLnoQdeXeGADbkpy\nrqXRfboQnoZsG4q5WTP468SQvvG5\n-----END CERTIFICATE-----\n"
 
 /// What an operation ended with, as text: "ok" or the error.
 fn outcome(r: Result<(), vein.Error>) -> str {
@@ -35,31 +37,29 @@ fn talk(mut m: vein.Mqtt, topic: str) needs { vein.Net, std.sys.Clock, vein.Boar
 
 fn plain(id: str) needs { vein.Net, std.sys.Clock, vein.BoardHal } {
     let start: u64 = std.sys.Clock.now()
-    let got = try vein.http_get(VALID, 80, "/")
+    let got = try vein.http_get(PLAIN, 80, "/")
     match got {
         .Ok(r) => vein.board_log("http: ${r.status}, ${r.body.len()} bytes in ${since(start)} ms"),
         .Err(e) => vein.board_log("http: $e"),
     }
-    for broker in [HIVEMQ, MOSQUITTO] {
-        let from: u64 = std.sys.Clock.now()
-        vein.board_log("mqtt $broker: ${outcome(try {
-            let m: vein.Mqtt = vein.Mqtt.connect(broker, MQTT, id, 60)?
-            talk(mut m, "vein-test/$id")?
-        })} in ${since(from)} ms")
-    }
+    let from: u64 = std.sys.Clock.now()
+    vein.board_log("mqtt: ${outcome(try {
+        let m: vein.Mqtt = vein.Mqtt.connect(BROKER, 1883, id, 60)?
+        talk(mut m, "vein-test/$id")?
+    })} in ${since(from)} ms")
 }
 
 fn encrypted(id: str) needs { vein.Net, vein.Tls, std.sys.Clock, vein.BoardHal } {
     let from: u64 = std.sys.Clock.now()
     vein.board_log("mqtts: ${outcome(try {
-        let m: vein.Mqtt = vein.Mqtt.connect_tls(MOSQUITTO, MOSQUITTO_TLS, id, 60, vein.ISRG_ROOT_X1)?
+        let m: vein.Mqtt = vein.Mqtt.connect_tls(BROKER, 8883, id, 60, AMAZON_ROOT_CA_1)?
         talk(mut m, "vein-test/$id")?
     })} in ${since(from)} ms")
     let start: u64 = std.sys.Clock.now()
     let got = try vein.https_get(VALID, 443, "/", vein.ISRG_ROOT_X1)
     match got {
         .Ok(r) => vein.board_log("https: ${r.status}, ${r.body.len()} bytes in ${since(start)} ms"),
-        .Err(e) => vein.board_log("https: $e"),
+        .Err(e) => vein.board_log("https: $e in ${since(start)} ms"),
     }
     for c in [("expired", EXPIRED), ("stranger", STRANGER)] {
         vein.board_log("tls ${c.0}: ${outcome(try {

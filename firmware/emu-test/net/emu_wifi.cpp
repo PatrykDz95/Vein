@@ -20,6 +20,9 @@ static void watch_memory(void*) {
         size_t now = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
         if (now < lowest) lowest = now;
         if (i % 2000 == 0) {
+            // The runner reaches into mbedTLS to give memory back (VeinTlsClient): see that it left the
+            // heap whole.
+            if (!heap_caps_check_integrity_all(true)) Serial.println("CORRUPT HEAP: found by watch_memory");
             if (lowest != told) Serial.printf("emu: lowest free memory in 2 s: %u bytes\n", (unsigned)lowest);
             told = lowest;
             lowest = SIZE_MAX;

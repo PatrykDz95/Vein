@@ -25,10 +25,10 @@ bool uses_tls(const uint8_t* wasm, size_t len) {
 
 // What wasm3 will need besides the program's memory: it compiles the program into RAM as it runs, up
 // to 2.7 times its size for the examples, and needs 28 KB more for its own; 16 KB stay free for
-// Wi-Fi and TCP, or 56 for a TLS connection. `for_code` of it has a place of its own.
+// Wi-Fi and TCP, or 48 for a TLS connection. `for_code` of it has a place of its own.
 uint32_t wasm3_needs(const uint8_t* wasm, uint32_t len, uint32_t for_code) {
     uint32_t code = len * 11u / 4u;
-    return (code > for_code ? code - for_code : 0) + (uses_tls(wasm, len) ? 84u : 44u) * 1024u;
+    return (code > for_code ? code - for_code : 0) + (uses_tls(wasm, len) ? 76u : 44u) * 1024u;
 }
 
 #if defined(ESP32)
@@ -283,6 +283,7 @@ retry:
         vein_host_set_memory_limit(report->memory_limit);
         bool ran = run_on(stack, size, &job);
         vein_host_set_stack(nullptr);
+        report->memory_limit = vein_host_memory_limit();
         if (ran) {
             report->size = size;
             report->used = used_of(stack, size);

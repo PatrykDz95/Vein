@@ -856,9 +856,9 @@ static bool conn_used[VEIN_TCP_MAX];
 
 static bool conn_ok(uint32_t c) { return c < VEIN_TCP_MAX && conn_used[c]; }
 
-// TLS connections take the handles after the TCP ones. Each session needs about 40 KB of RAM
-// (mbedTLS on the ESP32, which takes 52 during the handshake, BearSSL's buffers on the Pico W), so
-// there are only two, made when asked for and freed on close.
+// TLS connections take the handles after the TCP ones. Each session needs about 24 KB of RAM on an
+// ESP32 (mbedTLS, which takes 45 during the handshake) and 40 on a Pico W (BearSSL's buffers), so there
+// are only two, made when asked for and freed on close.
 #define VEIN_TLS_MAX 2
 static bool clock_set() { return time(nullptr) > 1700000000; }
 #if defined(ESP32)
@@ -883,8 +883,62 @@ static int check_dates(void*, mbedtls_x509_crt* cert, int, uint32_t* flags) {
     return 0;
 }
 
+// mbedTLS allocates 16.7 KB for outgoing records, as much as for incoming ones, though what a client
+// sends in a handshake is well under 1 KB. On a board without PSRAM that is most of what a program has
+// left, so give back what tls_write_most and the handshake do not need. Only with the mbedTLS this was
+// tried with (firmware/emu-test/net); its buffers have fixed sizes, which mbedtls_ssl_free relies on,
+// so stop() has to free this one first.
+#include <mbedtls/version.h>
+#if MBEDTLS_VERSION_MAJOR == 4 && !defined(MBEDTLS_SSL_VARIABLE_BUFFER_LENGTH) && !defined(CONFIG_MBEDTLS_DYNAMIC_BUFFER)
+#define VEIN_SMALL_TLS_OUT 1
+#define VEIN_TLS_OUT_SIZE 3072u
+static const uint32_t tls_write_most = 2048;
+#else
+#define VEIN_SMALL_TLS_OUT 0
+static const uint32_t tls_write_most = 16384;
+#endif
+
+// The size of the last allocation that failed, for telling a handshake that ran out of RAM from one
+// that found a bad certificate: mbedTLS reports the second in both cases.
+static volatile uint32_t alloc_failed;
+static void on_alloc_failed(size_t size, uint32_t, const char*) { alloc_failed = size; }
+
 class VeinTlsClient : public WiFiClientSecure {
+#if VEIN_SMALL_TLS_OUT
+    bool small_out = false;
+
+    void shrink_out() {
+        mbedtls_ssl_context& ssl = sslclient->ssl_ctx;
+        uint8_t* old = ssl.MBEDTLS_PRIVATE(out_buf);
+        if (!old) return;
+        uint8_t* now = (uint8_t*)heap_caps_realloc(old, VEIN_TLS_OUT_SIZE, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        if (!now) return;
+        small_out = true;
+        ssl.MBEDTLS_PRIVATE(out_buf) = now;
+        if (now == old) return;
+        ssl.MBEDTLS_PRIVATE(out_ctr) = now + (ssl.MBEDTLS_PRIVATE(out_ctr) - old);
+        ssl.MBEDTLS_PRIVATE(out_hdr) = now + (ssl.MBEDTLS_PRIVATE(out_hdr) - old);
+        ssl.MBEDTLS_PRIVATE(out_len) = now + (ssl.MBEDTLS_PRIVATE(out_len) - old);
+        ssl.MBEDTLS_PRIVATE(out_iv) = now + (ssl.MBEDTLS_PRIVATE(out_iv) - old);
+        ssl.MBEDTLS_PRIVATE(out_msg) = now + (ssl.MBEDTLS_PRIVATE(out_msg) - old);
+    }
+#endif
+
 public:
+#if VEIN_SMALL_TLS_OUT
+    // WiFiClientSecure calls it too, when a connection breaks.
+    void stop() override {
+        if (small_out) {
+            uint8_t*& out = sslclient->ssl_ctx.MBEDTLS_PRIVATE(out_buf);
+            memset(out, 0, VEIN_TLS_OUT_SIZE);
+            heap_caps_free(out);
+            out = nullptr;
+            small_out = false;
+        }
+        WiFiClientSecure::stop();
+    }
+#endif
+
     // Connects and does the handshake as WiFiClientSecure::connect would, in two steps, to put
     // check_dates in between. 0, or what failed: 1 for the connection, else mbedTLS's error. Frees
     // `ca`, the authority's certificate, as soon as mbedTLS has read it: the handshake wants the room.
@@ -895,6 +949,9 @@ public:
         setCACert(nullptr);
         free(ca);
         if (!connected) return sslclient->last_error < -1 ? sslclient->last_error : 1;
+#if VEIN_SMALL_TLS_OUT
+        shrink_out();
+#endif
         if (clock_set()) mbedtls_ssl_conf_verify(&sslclient->ssl_conf, check_dates, nullptr);
         int code = ssl_starttls_handshake(sslclient.get());
         if (code < 0) {
@@ -968,12 +1025,12 @@ static void clock_start() {
 }
 #endif
 
-// Writes all of it: before arduino-esp32 3.3.2 a TLS write sends at most one 16 KB record.
+// Writes all of it, at most `most` bytes at a time: a TLS write sends at most one record.
 template <class C>
-static int32_t client_send(C& c, const uint8_t* bytes, uint32_t len) {
+static int32_t client_send(C& c, const uint8_t* bytes, uint32_t len, uint32_t most = 0xFFFFFFFFu) {
     if (!c.connected()) return VEIN_CLOSED;
     while (len > 0) {
-        size_t n = c.write(bytes, len);
+        size_t n = c.write(bytes, len < most ? len : most);
         if (n == 0) return VEIN_CLOSED;
         bytes += n;
         len -= (uint32_t)n;
@@ -1079,11 +1136,12 @@ extern "C" int32_t vb_tls_connect(const char* host, uint32_t host_len, uint32_t 
     memcpy(pem, ca, ca_len);
     pem[ca_len] = 0;
 #if defined(ESP32)
-    // Two 16.7 KB buffers, the certificates and the arithmetic on them, all of it in internal RAM. A board
-    // with PSRAM has enough of that, as the program is elsewhere.
-    if (!psramFound() && (vein_free_memory() < 56u * 1024u || vein_largest_block() < 20u * 1024u)) {
+    // A 16.7 KB buffer, a smaller one, the certificates and the arithmetic on them, all of it in internal
+    // RAM: 44 KB for Let's Encrypt's chain (firmware/emu-test/net). A board with PSRAM has enough of
+    // that, as the program is elsewhere.
+    if (!psramFound() && (vein_free_memory() < 48u * 1024u || vein_largest_block() < 20u * 1024u)) {
         free(pem);
-        net_say("tls: %s:%u needs about 52 KB of RAM, %u KB free (largest block %u KB)", name, (unsigned)port,
+        net_say("tls: %s:%u needs about 45 KB of RAM, %u KB free (largest block %u KB)", name, (unsigned)port,
                 (unsigned)(vein_free_memory() / 1024), (unsigned)(vein_largest_block() / 1024));
         return -12;
     }
@@ -1110,6 +1168,8 @@ extern "C" int32_t vb_tls_connect(const char* host, uint32_t host_len, uint32_t 
     BearSSL::WiFiClientSecure::setTLSConnectTimeout((int)timeout_ms);  // the handshake
 #endif
 #if defined(ESP32)
+    heap_caps_register_failed_alloc_callback(on_alloc_failed);
+    alloc_failed = 0;
     int code = t.client->open(name, (uint16_t)port, (int32_t)timeout_ms, pem);
     bool connected = code == 0;
 #else
@@ -1122,8 +1182,8 @@ extern "C" int32_t vb_tls_connect(const char* host, uint32_t host_len, uint32_t 
             snprintf(why, sizeof why, "nothing answers there");
         } else if (code == -1) {
             snprintf(why, sizeof why, "no answer to the handshake in time");
-        } else if (code == -141) {  // PSA_ERROR_INSUFFICIENT_MEMORY, which mbedtls_strerror does not know
-            snprintf(why, sizeof why, "not enough RAM for the handshake");
+        } else if (code == -141 || alloc_failed) {  // -141: PSA_ERROR_INSUFFICIENT_MEMORY
+            snprintf(why, sizeof why, "not enough RAM for the handshake (%u bytes more)", (unsigned)alloc_failed);
         } else {
             mbedtls_strerror(code, why, sizeof why);
         }
@@ -1144,7 +1204,13 @@ extern "C" int32_t vb_tls_connect(const char* host, uint32_t host_len, uint32_t 
 
 extern "C" int32_t vb_tcp_send(uint32_t conn, const uint8_t* bytes, uint32_t len) {
 #if VEIN_HAS_WIFI
-    if (VeinTlsClient* t = tls_of(conn)) return client_send(*t, bytes, len);
+    if (VeinTlsClient* t = tls_of(conn)) {
+#if defined(ESP32)
+        return client_send(*t, bytes, len, tls_write_most);
+#else
+        return client_send(*t, bytes, len);
+#endif
+    }
     if (!conn_ok(conn)) return VEIN_CLOSED;
     return client_send(conns[conn], bytes, len);
 #else

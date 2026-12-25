@@ -2,6 +2,7 @@
 // calls the board (vein_board.h). Sleeping and waiting happen in 10 ms slices with vb_poll in
 // between, so a new upload can stop a running program.
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "wasm3/wasm3.h"
@@ -340,6 +341,23 @@ static uint32_t memory_limit;
 void vein_host_set_memory_limit(uint32_t bytes) {
     memory_limit = bytes;
 }
+uint32_t vein_host_memory_limit(void) {
+    return memory_limit;
+}
+
+// Takes the block the program's memory will go to before wasm3's own allocations nibble at it: after a
+// program that used the network the free RAM can be in pieces, only one of them large enough. Settles
+// for less, down to 8 KB, where even that one is too small by now.
+static void* hold_memory(void) {
+    const uint32_t want = memory_limit ? memory_limit : 65536;
+    for (uint32_t bytes = want; bytes >= 8192; bytes -= 1024) {
+        void* block = malloc(bytes + sizeof(M3MemoryHeader));
+        if (!block) continue;
+        if (bytes < want) memory_limit = bytes;
+        return block;
+    }
+    return NULL;
+}
 void (*vein_host_before_free)(void);
 
 // An unsigned LEB128 number at *at; moves *at past it, or to `end` if it does not fit there.
@@ -387,13 +405,20 @@ uint32_t vein_host_static_memory(const uint8_t* wasm, size_t len) {
 
 void vein_host_run(const uint8_t* wasm, size_t len, vein_run_result* out) {
     memset(out, 0, sizeof *out);
+    void* held = hold_memory();
     IM3Environment env = m3_NewEnvironment();
-    if (!env) { fail(out, VEIN_RUN_BAD_MODULE, "wasm3", "out of memory"); return; }
+    if (!env) { fail(out, VEIN_RUN_BAD_MODULE, "wasm3", "out of memory"); free(held); return; }
     IM3Runtime runtime = m3_NewRuntime(env, VEIN_WASM3_STACK, NULL);
-    if (!runtime) { fail(out, VEIN_RUN_BAD_MODULE, "wasm3", "out of memory"); m3_FreeEnvironment(env); return; }
+    if (!runtime) {
+        fail(out, VEIN_RUN_BAD_MODULE, "wasm3", "out of memory");
+        m3_FreeEnvironment(env);
+        free(held);
+        return;
+    }
     runtime->memoryLimit = memory_limit;
     IM3Module module = NULL;
     M3Result r = m3_ParseModule(env, &module, wasm, (uint32_t)len);
+    free(held);  // the first thing loading allocates is the program's memory
     if (r) { fail(out, VEIN_RUN_BAD_MODULE, "parse", r); goto done; }
     r = m3_LoadModule(runtime, module);
     // The runtime owns the module even when loading it fails, so m3_FreeRuntime frees it.

@@ -50,6 +50,8 @@ uint32_t vein_host_stack_left(void);
 // touch a fraction of it: with a limit the page is backed by that much only, and a program that
 // goes past it traps, saying so.
 void vein_host_set_memory_limit(uint32_t bytes);
+// The same after a run: less if the board had less in one piece.
+uint32_t vein_host_memory_limit(void);
 
 // Called, if set, when a program has ended and before its memory is freed: the runner notes how
 // little was left. (Sampling only as programs poll missed the ones that end without polling.)

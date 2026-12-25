@@ -45,9 +45,9 @@ def run(*command):
 def certificates(d):
     """ca.pem and other.pem, and four servers' certificates: good, stranger, misnamed, expired.
 
-    The keys are as long as Let's Encrypt's: 4096 bits for the authority, 2048 for the intermediate that
-    signs and for the servers, which send their own certificate and the intermediate's. Checking them
-    takes the most memory a program ever needs."""
+    They form the chain Let's Encrypt's do since 2026: an authority and one below it with keys of 4096
+    bits, an intermediate that signs and the server with 2048. The server sends all but the first.
+    Checking them takes the most memory a program ever needs."""
     for name in ("ca", "other"):
         run("openssl", "req", "-x509", "-newkey", "rsa:4096", "-nodes", "-days", "3650", "-subj", "/CN=Vein test " + name,
             "-keyout", "%s/%s.key" % (d, name), "-out", "%s/%s.pem" % (d, name))
@@ -56,13 +56,13 @@ def certificates(d):
                 "default_md=sha256\nunique_subject=no\npolicy=p\n[p]\ncommonName=supplied\n" % (d, d))
     open(d + "/index.txt", "w").close()
     now = time.time()
-    for name, signer, host, start, end in (("middle", "ca", "Vein test middle", -1, 365), ("good", "middle", HOST, -1, 365),
+    for name, signer, host, start, end in (("root", "ca", "Vein test root", -1, 365), ("middle", "root", "Vein test middle", -1, 365), ("good", "middle", HOST, -1, 365),
                                            ("stranger", "other", HOST, -1, 365), ("misnamed", "middle", "example.com", -1, 365),
                                            ("expired", "middle", HOST, -30, -1)):
         at = "%s/%s" % (d, name)
-        run("openssl", "req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=" + host, "-keyout", at + ".key", "-out", at + ".csr")
+        run("openssl", "req", "-newkey", "rsa:4096" if name == "root" else "rsa:2048", "-nodes", "-subj", "/CN=" + host, "-keyout", at + ".key", "-out", at + ".csr")
         with open(at + ".ext", "w") as f:
-            if name == "middle":
+            if name in ("root", "middle"):
                 f.write("basicConstraints=critical,CA:TRUE\nkeyUsage=keyCertSign\n")
             else:
                 f.write("subjectAltName=%s:%s\n" % ("IP" if host == HOST else "DNS", host))
@@ -70,9 +70,9 @@ def certificates(d):
         run("openssl", "ca", "-batch", "-notext", "-config", d + "/ca.cnf", "-cert", "%s/%s.pem" % (d, signer),
             "-keyfile", "%s/%s.key" % (d, signer), "-in", at + ".csr", "-out", at + ".pem",
             "-startdate", day(start), "-enddate", day(end), "-extfile", at + ".ext")
-        if signer == "middle":
-            with open(at + ".pem", "a") as chain, open(d + "/middle.pem") as middle:
-                chain.write(middle.read())
+        if signer in ("root", "middle"):
+            with open(at + ".pem", "a") as chain, open("%s/%s.pem" % (d, signer)) as above:
+                chain.write(above.read())
 
 
 # --- servers; the ports are those in main.blood here and in ../tls ---
@@ -341,7 +341,7 @@ def main():
             return "lowest free memory %s KB" % boards.number(r"lowest free memory while it ran: (\d+) KB", out)
         return body
 
-    if args.psram:  # too much in one program for the RAM of a plain ESP32
+    if args.psram:  # their messages of 3000 bytes are too much for the 16 KB of memory a plain ESP32 gives them
         check("TCP, HTTP and MQTT, right and wrong", says(
             "emunet", r"unknown host: Error\.UnknownHost", r"closed port: Error\.Io \{ code: 111 \}", r"mute server: 0 bytes after 7\d\d ms",
             r"http: 200, 2000 bytes", r"http kept open: 200, 2000 bytes in \d{1,3} ms", r"http cut short: Error\.Disconnected",

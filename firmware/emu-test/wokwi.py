@@ -168,12 +168,12 @@ def main():
         mark = len(board.log)
         board.upload(example("emuinternet"))
         expect(rb"internet: done", 180)
+        report = expect(rb"C stack: \d+ KB used of \d+ KB", 15)
         said = board.log[mark:].decode(errors="replace")
-        wrong = [w for w in (r"http: \d+, [1-9]\d* bytes", r"mqtt \S+: ok", r"https: \d+, [1-9]\d* bytes",
-                             r"tls expired: Error", r"tls stranger: Error", r"mqtts: ok") if not re.search(w, said)]
+        wrong = [w for w in (r"http: \d+, [1-9]\d* bytes", r"mqtt: ok", r"https: \d+, [1-9]\d* bytes",
+                             r"tls expired: Error\.Io \{ code: 71", r"tls stranger: Error\.Io \{ code: 71", r"mqtts: ok") if not re.search(w, said)]
         if wrong:
             raise Failed("no " + ", no ".join(wrong))
-        report = expect(rb"lowest free memory while it ran: \d+ KB", 15)
         return "C stack %s of %s KB, lowest free memory %s KB" % (
             boards.number(r"C stack: (\d+) KB", report), boards.number(r"used of (\d+) KB", report),
             boards.number(r"lowest free memory while it ran: (\d+) KB", report))
