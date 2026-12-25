@@ -139,6 +139,18 @@ test "I2C on the board: loose sensor NoAck, held bus ETIMEDOUT, as on Linux" {
     }
 }
 
+test "I2C on the board: more than 256 bytes at once is EMSGSIZE, not cut short" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        vein.BoardBench.attach_i2c(0x50, 256)
+        let most: Vec<u8> = Vec.filled<u8>(256, 7u8)
+        vein.I2c.write(0x50, most.view_of())?
+        vein.I2c.read(0x50, mut most.view_of_mut())?
+        let more: Vec<u8> = Vec.filled<u8>(257, 7u8)
+        assert error_of(try vein.I2c.write(0x50, more.view_of())) == .Some(vein.Error.Io { code: 90 })
+        assert error_of(try vein.I2c.read(0x50, mut more.view_of_mut())) == .Some(vein.Error.Io { code: 90 })
+    }
+}
+
 test "SPI: a transfer that fails is EIO, on the simulator and on the board" {
     provide { vein.SpiSim } {
         vein.SpiBench.fail_after(1)

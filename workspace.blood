@@ -1,4 +1,4 @@
 Workspace {
-    members: ["vein", "examples/*", "tools/upload"]
+    members: ["vein", "examples/*", "tools/upload", "firmware/emu-test/devices"]
     toolchain: "0.0.22"
 }

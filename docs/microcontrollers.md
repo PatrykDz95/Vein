@@ -102,8 +102,10 @@ Package {
 ```
 
 Pins are the board's GPIO numbers. `vein.board_led()` gives the built-in LED's pin, if any. I2C
-uses the board's default pins (GPIO 21 SDA and 22 SCL on an ESP32, GPIO 4 and 5 on a Pico). For
-SPI, provide `vein.BoardSpi(cs_pin, speed_hz, mode)`.
+uses the board's default pins (GPIO 21 SDA and 22 SCL on an ESP32, GPIO 4 and 5 on a Pico) at
+100 kHz, up to 256 bytes each way in one call (`Io { code: 90 }` for more). For SPI, provide
+`vein.BoardSpi(cs_pin, speed_hz, mode)`; a speed the board cannot go down to (738 Hz on a Pico)
+fails `Io { code: 22 }`.
 
 Test it without a board:
 

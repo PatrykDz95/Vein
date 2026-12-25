@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- The emulated Pico now talks to an MCP3008, chained MAX7219s and a mode 3 chip over SPI, to a
+  DHT22, a DHT11, a DS18B20 and an HC-SR04 at both ends of their datasheets' timing, and to an
+  EEPROM over I2C (`firmware/emu-test/devices`). What it found:
+  - Pico: reading a DS18B20 stopped the board: arduino-pico's `delayMicroseconds` waits for a timer
+    interrupt, and the bus was timed with interrupts off
+  - DS18B20 powered from its data line: power came 11 us after the command, where the chip allows
+    10, and after a short drop to 0 V
+  - The first SPI transfer in modes 2 and 3 was one bit off: the clock's idle level rose while the
+    chip was already selected
+  - SPI at 0 Hz, or below the 738 Hz a Pico can make, stopped the board; now `Io { code: 22 }`
+  - I2C writes longer than the board's buffer (128 bytes on an ESP32, 256 on a Pico) were cut short
+    and reported as sent, and longer reads failed with a misleading error. Both take 256 bytes each
+    way now, and more is `Io { code: 90 }`, on the simulators too
+  - A DHT22 that takes over 100 us to answer was reported missing; its datasheet allows 200
 - CI runs the real firmware on emulated boards (`firmware/emu-test`): an ESP32 and an ESP32-C3 in
   Espressif's QEMU, a Raspberry Pi Pico in rp2040js. It boots, takes uploads over its serial port,
   runs and replaces the examples, keeps the last one across a reset and survives broken programs; on

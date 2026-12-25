@@ -1,17 +1,19 @@
 // Runs the real vein-runner firmware for the Raspberry Pi Pico on an emulated one (rp2040js) and
-// checks what it does: uploads over USB, saving to flash, pins, PIO, I2C, memory, and how it
-// takes programs that go wrong.
+// checks what it does: uploads over USB, saving to flash, pins, PIO, I2C, SPI, sensors with
+// microsecond timing, memory, and how it takes programs that go wrong.
 //
 //   npm install
 //   node pico.mjs vein-runner.ino.uf2 DIR
 //
-// DIR holds the example programs as NAME.wasm, built with tools/build-mcu.sh NAME.vein_main.
+// DIR holds the example programs, and emudevices (devices/), as NAME.wasm, built with
+// tools/build-mcu.sh NAME.vein_main.
 // Prints a line for each check and exits with 1 if one fails. Needs no hardware; takes about two
 // minutes.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { crc32 } from 'node:zlib';
 import { flashFromUf2, PicoBoard } from './pico-board.mjs';
+import { adxl345, dht, ds18b20, eeprom, hcsr04, max7219, mcp3008 } from './pico-devices.mjs';
 
 const [uf2, programs, only] = process.argv.slice(2);
 if (!uf2 || !programs) {
@@ -397,6 +399,78 @@ const checks = {
     board.run(100);
     turn(1, 2000);
     check('and works a second time', answer.startsWith('OK') && near(servo.width, 1555.6, 3), `${servo.width.toFixed(1)} us`);
+  },
+
+  devices() {
+    // firmware/emu-test/devices logs what it reads, round after round. The devices keep to their
+    // datasheets, at one end of every range in the first round and at the other in the second.
+    const values = [0, 1, 512, 682, 341, 1022, 1023, 300];
+    let adc, matrix, accelerometer, memory, humidity, probe, sonar;
+    running(program('emudevices'), (b) => {
+      adc = mcp3008(17, values);
+      matrix = max7219(20, 2);
+      accelerometer = adxl345(21);
+      b.attachSpi(0, [adc, matrix, accelerometer]);
+      memory = eeprom();
+      b.attachI2c(0, new Map([[0x50, memory]]));
+      const frames = { dht22: [0x02, 0x29, 0x80, 0x65, 0x10], dht11: [45, 0, 23, 1, 69] };
+      humidity = dht(b, 14, frames, { answer: 10, response: 75, low: 48, zero: 22, one: 68 });
+      probe = ds18b20(b, 15, -10.125, { wait: 15, presence: 60, sample: 15, hold: 15, rise: 0 });
+      sonar = hcsr04(b, 2, 3, 20);
+    });
+    // What a round logged about one thing. Rounds take 2 s; a stuck board says nothing.
+    const round = (n) => {
+      board.run(6000, () => board.output.includes(`round ${n} done`));
+      const lines = board.output.split(/\r?\n/);
+      const from = lines.indexOf(`round ${n}`);
+      const own = from < 0 ? [] : lines.slice(from + 1, lines.indexOf(`round ${n} done`));
+      return (what) => own.filter((l) => l.startsWith(`${what}: `)).map((l) => l.slice(what.length + 2)).join('; ') || 'nothing';
+    };
+    const range = (list) => (list.length ? `${Math.min(...list).toFixed(1)}-${Math.max(...list).toFixed(1)}` : 'none');
+
+    const first = round(1);
+    check('SPI in mode 3 works from the first transfer', accelerometer.commands[0] === '80, 16 clocks' && /mode 3: id 229\r?\nround 1\r?\n/.test(board.output), accelerometer.commands[0]);
+    const read = first('adc');
+    check('reads the eight channels of an MCP3008', read === values.join(' ') && adc.reads >= 8 && adc.faults.length === 0, adc.faults[0] ?? read);
+    const wanted = [[0x80, 0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 1]].map((digits) => [...digits, 0, 7, 7, 1].join());
+    const shown = matrix.registers.map((r) => r.slice(1, 13).join());
+    check('sets up and draws on two chained MAX7219s, on the same bus', shown.join() === wanted.join() && matrix.latches % 21 === 0, `${matrix.latches} latches`);
+    const speeds = [adc, accelerometer, matrix].map((d) => d.fastest / 1e6);
+    check('at the speeds asked for, or just under', speeds.every((mhz, i) => mhz <= [1.35, 5, 10][i] && mhz >= [1.35, 5, 10][i] * 0.75), `${speeds.map((mhz) => mhz.toFixed(2)).join(', ')} MHz for 1.35, 5 and 10`);
+
+    const quick = `${first('dht22')}, ${first('dht11')}, ${first('ds18b20')}, ${first('distance')}`;
+    check('reads a DHT22, a DHT11, a DS18B20 and an HC-SR04 at their quickest', /^-101 553, 231 450, -1012, (19|20) mm$/.test(quick), quick);
+
+    const sum = (n) => Array.from({ length: n - 2 }, (_, i) => (i + 2) & 0xff).reduce((x, y) => x + y, 0);
+    const long = [first('i2c write 200'), first('i2c read 200'), first('i2c write 256'), first('i2c read 256')].join(', ');
+    check('writes and reads 200 and 256 bytes over I2C', long === `ok, sum ${sum(200)}, ok, sum ${sum(256)}`, long);
+    const tooLong = `${first('i2c write 300')}, ${first('i2c read 300')}`;
+    check('refuses 300 instead of cutting them short', tooLong === 'Error.Io { code: 90 }, Error.Io { code: 90 }' && memory.written === 198 + 254, tooLong);
+    const hz = board.i2cClock(0);
+    const lastRead = board.i2cLog.slice(-3).join(' ');
+    check('at 100 kHz, reading after a repeated start', near(hz, 100000, 1000) && lastRead === 'S 50w Sr 50r P', `${(hz / 1000).toFixed(1)} kHz, ${lastRead}`);
+    const slow = [first('spi at 0 Hz'), first('spi at 500 Hz'), first('spi at 1000 Hz')].join(', ');
+    check('refuses SPI speeds the chip cannot make', slow === 'Error.Io { code: 22 }, Error.Io { code: 22 }, 1', slow);
+
+    Object.assign(humidity, { answer: 200, response: 85, low: 55, zero: 30, one: 75 });
+    Object.assign(probe, { wait: 60, presence: 240, sample: 60, hold: 60, rise: 5 });
+    sonar.millimetres = 4000;
+    const second = round(2);
+    const lazy = `${second('dht22')}, ${second('dht11')}, ${second('ds18b20')}, ${second('distance')}`;
+    check('and at their slowest', /^-101 553, 231 450, -1012, (3999|4000|4001) mm$/.test(lazy), lazy);
+
+    Object.assign(humidity, { answer: null });
+    Object.assign(probe, { wait: null });
+    sonar.millimetres = null;
+    const third = round(3);
+    const missing = `${third('dht22')}, ${third('ds18b20')}, ${third('distance')}`;
+    check('and says when they do not answer', missing === 'Error.NoAck { addr: 0 }, Error.NoAck { addr: 0 }, none', missing);
+
+    const faults = [...humidity.faults, ...probe.faults, ...sonar.faults];
+    check('keeps to their timing', faults.length === 0 && probe.reads.length === 144, faults[0] ?? `1-Wire 1 low ${range(probe.ones)} us, 0 low ${range(probe.zeros)} us, read ${range(probe.reads)} us; triggers ${range(sonar.triggers)} us`);
+    const power = probe.power;
+    check('powers a DS18B20 from its data line while it measures', power !== null && power.from <= 10 && power.for >= 750 && power.blips === 0, power ? `after ${power.from.toFixed(1)} us, for ${power.for.toFixed(1)} ms, ${power.blips} blips` : 'never');
+    check('the devices program is replaced cleanly', replaceWithBlink('emudevices'));
   },
 
   larger() {

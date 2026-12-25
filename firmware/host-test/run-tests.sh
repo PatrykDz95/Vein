@@ -11,7 +11,7 @@ trap 'rm -rf "$out"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 expect() { grep -qF -- "$2" "$1" || { cat "$1" >&2; fail "expected '$2' in $(basename "$1")"; }; }
 
-for p in mcublink mculamp mcuweather mcuparking mcunet mcutoggle mcucloud mcuknob mcubench mcuclock; do
+for p in mcublink mculamp mcuweather mcuparking mcunet mcutoggle mcucloud mcuknob mcubench mcuclock emudevices; do
     "$root/tools/build-mcu.sh" "$p.vein_main" "$out/$p.wasm" > /dev/null
 done
 # wasm3 compiles what a program calls, so its size shows up several times over in RAM. The MQTT
@@ -76,6 +76,13 @@ expect "$out/weather.txt" "log: 25.08 °C, 1006.53 hPa, 54.9 %"
 expect "$out/weather.txt" "display: 4096 bytes sent"
 stack=$(sed -n 's/^C stack used: \([0-9]*\) bytes$/\1/p' "$out/weather.txt")
 [ "$stack" -lt 32768 ] || fail "the weather program needs $stack bytes of C stack; the ESP32 runner gives 48 KiB"
+
+# The program that emu-test runs against timed devices, here with the sim's own.
+"$out/vein-sim" --dht --ds18b20 15=2500 --pulse 3=1166 --stop-after 1000 "$out/emudevices.wasm" > "$out/devices.txt"
+expect "$out/devices.txt" "log: dht22: 225 553"
+expect "$out/devices.txt" "log: ds18b20: 2500"
+expect "$out/devices.txt" "log: distance: 199 mm"
+expect "$out/devices.txt" "log: i2c write 300: Error.Io { code: 90 }"
 
 "$out/vein-sim" --bme280 --stop-after 1000 "$out/mcuweather.wasm" > "$out/nodisplay.txt"
 expect "$out/nodisplay.txt" "log: weather: BME280 found, no display"

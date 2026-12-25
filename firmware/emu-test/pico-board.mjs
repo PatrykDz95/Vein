@@ -105,6 +105,7 @@ export class PicoBoard {
       return pio;
     });
     this.pinListeners = [];
+    this.lineListeners = {};
     this.pinTime = null;
     this.external = new Array(mcu.gpio.length).fill(null);
     mcu.gpio.forEach((pin, i) => {
@@ -119,8 +120,10 @@ export class PicoBoard {
         configurable: true,
       });
       pin.addListener((state) => {
-        if (state > 1) return;
         const ns = this.pinTime ?? this.nanos;
+        const driven = state > 1 ? null : state === 1;
+        for (const listen of this.lineListeners[i] ?? []) listen(driven, ns);
+        if (state > 1) return;
         for (const listen of this.pinListeners) listen(i, state === 1, ns);
       });
     });
@@ -146,8 +149,19 @@ export class PicoBoard {
   attachI2c(bus, devices) {
     const i2c = this.mcu.i2c[bus];
     let device = null;
+    // What goes over the wires, for devices that care: "S 50w", "Sr 50r", "P".
+    this.i2cLog = [];
+    i2c.onStart = (again) => {
+      this.i2cLog.push(again ? 'Sr' : 'S');
+      i2c.completeStart();
+    };
+    i2c.onStop = () => {
+      this.i2cLog.push('P');
+      i2c.completeStop();
+    };
     i2c.onConnect = (address, mode) => {
       device = devices.get(address) ?? null;
+      this.i2cLog[this.i2cLog.length - 1] += ` ${address.toString(16)}${mode === 0 ? 'w' : 'r'}`;
       if (device && mode === 0) device.start();
       i2c.completeConnect(device !== null);
     };
@@ -156,6 +170,75 @@ export class PicoBoard {
       i2c.completeWrite(true);
     };
     i2c.onReadByte = () => i2c.completeRead(device.read());
+  }
+
+  /** The clock a bus (0 or 1) runs at, in Hz, from its high and low counts. */
+  i2cClock(bus) {
+    const i2c = this.mcu.i2c[bus];
+    return this.mcu.clkSys / (i2c.sclHighPeriod + i2c.sclLowPeriod);
+  }
+
+  /**
+   * Puts devices on an SPI bus (0 or 1): { cs, select(ns), deselect(ns), edge(rising, mosi, selected, ns), miso }.
+   * rp2040js hands over whole words; here they go bit by bit, with the clock edges a device sees
+   * in the mode and at the speed the firmware set, and with the edge there is when the clock's
+   * idle level changes. A device is selected while its chip select is driven low; `fastest` is the
+   * highest clock it saw, in Hz.
+   */
+  attachSpi(bus, devices) {
+    const spi = this.mcu.spi[bus];
+    let clock = false;
+    let mosi = false;
+    const edge = (level, ns) => {
+      if (level === clock) return;
+      clock = level;
+      for (const d of devices) d.edge(level, mosi, d.selected, ns);
+    };
+    for (const d of devices) {
+      d.selected = false;
+      this.onLine(d.cs, (driven, ns) => {
+        const selected = driven === false;
+        if (selected === d.selected) return;
+        d.selected = selected;
+        if (selected) d.select(ns);
+        else d.deselect(ns);
+      });
+    }
+    const write = spi.writeUint32.bind(spi);
+    spi.writeUint32 = (offset, value) => {
+      write(offset, value);
+      if (offset === 0) edge((spi.control0 & 0x40) !== 0, this.nanos); // SPO: how the clock idles
+    };
+    spi.onTransmit = (word) => {
+      const { clockFrequency: hz, dataBits: bits } = spi;
+      if (!hz) return; // no clock: the word never leaves, as on the chip
+      const idle = (spi.control0 & 0x40) !== 0;
+      const secondEdge = (spi.control0 & 0x80) !== 0; // SPH: data is sampled on the second edge
+      const half = 5e8 / hz;
+      const start = this.nanos;
+      let got = 0;
+      const sample = () => {
+        const out = devices.find((d) => d.selected);
+        got = (got << 1) | (out?.miso ? 1 : 0);
+      };
+      for (let i = 0; i < bits; i++) {
+        const bit = ((word >> (bits - 1 - i)) & 1) === 1;
+        const at = start + 2 * i * half;
+        if (!secondEdge) {
+          mosi = bit;
+          sample();
+          edge(!idle, at + half);
+          edge(idle, at + 2 * half);
+        } else {
+          edge(!idle, at + half);
+          mosi = bit;
+          sample();
+          edge(idle, at + 2 * half);
+        }
+      }
+      for (const d of devices) if (d.selected) d.fastest = Math.max(d.fastest ?? 0, hz);
+      this.after((2 * bits * half) / 1e6, () => spi.completeTransmit(got));
+    };
   }
 
   /** A power cycle: the same flash, everything else from scratch. */
@@ -211,6 +294,11 @@ export class PicoBoard {
     return () => {
       this.pinListeners = this.pinListeners.filter((l) => l !== listener);
     };
+  }
+
+  /** Calls `listener` with what the firmware does to one pin: true, false, or null for letting go. */
+  onLine(pin, listener) {
+    (this.lineListeners[pin] ??= []).push(listener);
   }
 
   // Brings the PIO state machines up to the processor's time. A state machine's `cycles` count its

@@ -1,0 +1,145 @@
+namespace emudevices
+
+// Talks to devices the examples do not use, over and over, and logs what they said. pico.mjs plays
+// the devices on the emulated board, and changes how they behave between two rounds.
+
+const ADC_CS: u32 = 17
+const MATRIX_CS: u32 = 20
+const MODE3_CS: u32 = 21
+const DHT: u32 = 14
+const DS18B20: u32 = 15
+const TRIG: u32 = 2
+const ECHO: u32 = 3
+const EEPROM: u8 = 0x50
+
+/// An MCP3008's eight channels, as fast as it goes at 3.3 V.
+fn adc() needs { vein.BoardHal } {
+    provide { vein.BoardSpi(ADC_CS, 1_350_000, 0) } {
+        try {
+            let line: str = "adc:"
+            for c in 0..8u64 {
+                let v = vein.mcp3008_read(c.to_u8())?
+                line = "$line $v"
+            }
+            vein.board_log(line)
+        } catch { e => vein.board_log("adc: $e") }
+    }
+}
+
+/// Two chained MAX7219 matrices, on the same bus at another speed.
+fn matrix() needs { vein.BoardHal } {
+    provide { vein.BoardSpi(MATRIX_CS, 10_000_000, 0) } {
+        try {
+            let m = vein.Max7219.open(2)?
+            m.pixel(0, 0, true)
+            m.pixel(15, 7, true)
+            m.flush()?
+            vein.board_log("matrix: ok")
+        } catch { e => vein.board_log("matrix: $e") }
+    }
+}
+
+/// A chip that needs clock mode 3: reads the ID register of an ADXL345.
+fn mode3() needs { vein.BoardHal } {
+    provide { vein.BoardSpi(MODE3_CS, 5_000_000, 3) } {
+        try {
+            let tx: [u8; 2] = [0x80u8, 0x00u8]
+            let rx: [u8; 2] = [0u8; 2]
+            vein.Spi.transfer(tx, mut rx)?
+            let id: u8 = rx[1]
+            vein.board_log("mode 3: id $id")
+        } catch { e => vein.board_log("mode 3: $e") }
+    }
+}
+
+/// Clock speeds SPI cannot run at.
+fn too_slow(speed_hz: u32) needs { vein.BoardHal } {
+    provide { vein.BoardSpi(ADC_CS, speed_hz, 0) } {
+        try {
+            let v = vein.mcp3008_read(1)?
+            vein.board_log("spi at $speed_hz Hz: $v")
+        } catch { e => vein.board_log("spi at $speed_hz Hz: $e") }
+    }
+}
+
+fn dht(model: vein.DhtModel, name: str) needs { vein.Dht, vein.BoardHal } {
+    try {
+        let r = vein.dht_read(DHT, model)?
+        let (t, h) = (r.deci_celsius, r.deci_percent)
+        vein.board_log("$name: $t $h")
+    } catch { e => vein.board_log("$name: $e") }
+}
+
+fn thermometer() needs { vein.OneWire, std.sys.Clock, vein.BoardHal } {
+    try {
+        let t = vein.ds18b20_read(DS18B20)?
+        vein.board_log("ds18b20: $t")
+    } catch { e => vein.board_log("ds18b20: $e") }
+}
+
+fn distance() needs { vein.Gpio, vein.Pulse, std.sys.Clock, vein.BoardHal } {
+    try {
+        match vein.hcsr04_mm(TRIG, ECHO)? {
+            .Some(mm) => vein.board_log("distance: $mm mm"),
+            .None => vein.board_log("distance: none"),
+        }
+    } catch { e => vein.board_log("distance: $e") }
+}
+
+/// Long I2C transactions, as an EEPROM or a display takes them: `n` bytes to it, then `n` back.
+fn long_i2c(n: u64) needs { vein.I2c, vein.BoardHal } {
+    try {
+        let bytes: Vec<u8> = [0u8, 0u8]
+        while bytes.len() < n { bytes.push((bytes.len() & 0xFF).to_u8()) }
+        vein.I2c.write(EEPROM, bytes.view_of())?
+        vein.board_log("i2c write $n: ok")
+    } catch { e => vein.board_log("i2c write $n: $e") }
+    try {
+        let start: [u8; 2] = [0u8, 0u8]
+        let into: Vec<u8> = Vec.filled<u8>(n, 0u8)
+        vein.I2c.write_read(EEPROM, start, mut into.view_of_mut())?
+        let sum: u64 = 0
+        for b in into { sum += b.to_u64() }
+        vein.board_log("i2c read $n: sum $sum")
+    } catch { e => vein.board_log("i2c read $n: $e") }
+}
+
+/// Forever: the harness reads the log, and ends the program with an upload.
+fn rounds() needs { vein.Gpio, vein.I2c, vein.Pulse, vein.Dht, vein.OneWire, std.sys.Clock, vein.BoardHal } {
+    // First on the bus: its first transfer meets a clock that never idled high, and a chip select
+    // that was never an output.
+    mode3()
+    let round: u64 = 1
+    let running: bool = true
+    loop {
+        if !running { break }
+        vein.board_log("round $round")
+        adc()
+        matrix()
+        mode3()
+        dht(.Dht22, "dht22")
+        dht(.Dht11, "dht11")
+        thermometer()
+        distance()
+        if round == 1 {
+            long_i2c(200)
+            long_i2c(256)
+            long_i2c(300)
+            too_slow(0)
+            too_slow(500)
+            too_slow(1_000)
+        }
+        vein.board_log("round $round done")
+        round += 1
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+}
+
+/// The firmware calls this after loading the program.
+@export("vein_main")
+pub fn vein_main() -> i32 {
+    provide { std.Unsafe, vein.BoardSys, vein.BoardImports, vein.BoardClock, vein.Board } {
+        rounds()
+        0i32
+    }
+}

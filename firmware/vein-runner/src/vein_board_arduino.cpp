@@ -226,15 +226,31 @@ extern "C" int32_t vb_pwm(uint32_t pin, uint32_t freq_hz, uint32_t duty) {
     return 0;
 }
 
+// The longest transfer each way. Wire quietly drops what its buffer cannot hold and reports success,
+// so longer ones are refused here (status 1, "data too long").
+#if defined(ESP32) || defined(ARDUINO_ARCH_RP2040)
+#define VEIN_I2C_MAX 256u
+typedef size_t vein_i2c_len;
+#else
+#define VEIN_I2C_MAX 255u
+typedef uint8_t vein_i2c_len;
+#endif
+
 extern "C" int32_t vb_i2c(uint32_t addr, const uint8_t* tx, uint32_t tx_len, uint8_t* rx, uint32_t rx_len) {
+    if (tx_len > VEIN_I2C_MAX || rx_len > VEIN_I2C_MAX) return 1;
     if (!wire_started) {
+#if defined(ESP32)
+        Wire.setBufferSize(VEIN_I2C_MAX);  // 128 otherwise; arduino-pico has 256
+#endif
         Wire.begin();
         wire_started = true;
     }
-    if (rx_len > 255) return 4;
     if (tx_len > 0 || rx_len == 0) {
         Wire.beginTransmission((uint8_t)addr);
-        if (tx_len > 0) Wire.write(tx, tx_len);
+        if (tx_len > 0 && Wire.write(tx, tx_len) != tx_len) {
+            Wire.endTransmission();
+            return 1;
+        }
         uint8_t status = Wire.endTransmission(rx_len == 0);
 #if defined(ARDUINO_ARCH_RP2040)
         // arduino-pico gives 4 ("other error") when the device does not acknowledge, 5 for a
@@ -244,21 +260,38 @@ extern "C" int32_t vb_i2c(uint32_t addr, const uint8_t* tx, uint32_t tx_len, uin
         if (status != 0) return status;
     }
     if (rx_len > 0) {
-        size_t got = Wire.requestFrom((uint8_t)addr, (uint8_t)rx_len);
+        size_t got = Wire.requestFrom((uint8_t)addr, (vein_i2c_len)rx_len);
         if (got < rx_len) return 2;
         for (uint32_t i = 0; i < rx_len; i++) rx[i] = (uint8_t)Wire.read();
     }
     return 0;
 }
 
+// Makes a pin an output that is high from the start, without a low blip on the way.
+static void output_high(uint32_t pin) {
+#if defined(ARDUINO_ARCH_RP2040)
+    // digitalWrite() would only let go of a pin that had a pull-up, and leave its level low.
+    if (pin < NUM_BANK0_GPIOS) gpio_put(pin, 1);
+#endif
+    pinMode(pin, OUTPUT);
+    digitalWrite(pin, HIGH);
+}
+
 extern "C" int32_t vb_spi(uint32_t cs, uint32_t speed_hz, uint32_t mode, const uint8_t* tx, uint8_t* rx, uint32_t len) {
-    if (!valid_pin(cs) || mode > 3) return 22;
+    if (!valid_pin(cs) || mode > 3 || speed_hz == 0) return 22;
+#if defined(ARDUINO_ARCH_RP2040)
+    // Below the slowest clock the chip can make (738 Hz from 48 MHz) it would make none, and the
+    // transfer would never end.
+    if ((uint64_t)speed_hz * 254u * 256u <= clock_get_hz(clk_peri)) return 22;
+#endif
     if (!spi_started) {
         SPI.begin();
         spi_started = true;
     }
     static const uint8_t modes[4] = {SPI_MODE0, SPI_MODE1, SPI_MODE2, SPI_MODE3};
-    pinMode(cs, OUTPUT);
+    // High before the bus is set up: modes 2 and 3 raise the idle clock, and a device that was
+    // already selected counted that as the first bit of its first transfer.
+    output_high(cs);
     SPI.beginTransaction(SPISettings(speed_hz, MSBFIRST, modes[mode]));
     digitalWrite(cs, LOW);
     for (uint32_t i = 0; i < len; i++) rx[i] = SPI.transfer(tx[i]);
@@ -552,6 +585,16 @@ static inline void line_release(uint8_t pin) {
 #endif
 }
 
+// Waits without sleeping. arduino-pico's delayMicroseconds() sleeps until a timer interrupt, which
+// never comes while VEIN_CRITICAL holds interrupts off: the board would stop for good.
+static inline void wait_us(uint32_t us) {
+#if defined(ARDUINO_ARCH_RP2040)
+    busy_wait_us_32(us);
+#else
+    delayMicroseconds(us);
+#endif
+}
+
 // Microseconds until the pin reads `level`, or -1 after max_us.
 static int32_t until_level(uint8_t pin, int level, uint32_t max_us) {
     uint32_t start = micros();
@@ -571,8 +614,9 @@ extern "C" int32_t vb_dht(uint32_t pin, uint32_t model, uint8_t* frame) {
     bool ok = true;
     VEIN_CRITICAL_BEGIN();
     line_release(pin);
-    // The sensor answers: low ~80 us, high ~80 us, then 40 bits of ~50 us low and 26-70 us high.
-    if (until_level(pin, LOW, 100) < 0 || until_level(pin, HIGH, 100) < 0 || until_level(pin, LOW, 100) < 0) ok = false;
+    // The sensor answers within 200 us: low ~80 us, high ~80 us, then 40 bits of ~50 us low and
+    // 26-70 us high.
+    if (until_level(pin, LOW, 250) < 0 || until_level(pin, HIGH, 100) < 0 || until_level(pin, LOW, 100) < 0) ok = false;
     for (int i = 0; ok && i < 40; i++) {
         if (until_level(pin, HIGH, 100) < 0) { ok = false; break; }
         int32_t high = until_level(pin, LOW, 100);
@@ -703,51 +747,55 @@ extern "C" int32_t vb_ws2812(uint32_t pin, const uint8_t* grb, uint32_t len) {
 #endif
 }
 
-// 1-Wire timings in microseconds, from the bus's standard speed.
+// 1-Wire timings in microseconds, from the bus's standard speed. A wait can end up to 1 us early, so
+// what has a lower limit (480 for a reset, 60 for a 0) gets a little more.
 extern "C" int32_t vb_ow_reset(uint32_t pin) {
     if (!valid_pin(pin)) return VEIN_NONE;
     line_setup(pin);
     if (until_level(pin, HIGH, 250) < 0) return 0;  // the bus is held low
     line_low(pin);
-    delayMicroseconds(480);
+    wait_us(490);
     VEIN_CRITICAL_BEGIN();
     line_release(pin);
-    delayMicroseconds(70);
+    wait_us(70);
     bool present = digitalRead(pin) == LOW;
     VEIN_CRITICAL_END();
-    delayMicroseconds(410);
+    wait_us(410);
     return present ? 1 : 0;
 }
 
-static void ow_bit(uint8_t pin, bool one) {
+// With `power` the line ends up driven high, for a device that takes its power from it: it needs that
+// within 10 us of the bit.
+static void ow_bit(uint8_t pin, bool one, bool power) {
     VEIN_CRITICAL_BEGIN();
     line_low(pin);
-    delayMicroseconds(one ? 6 : 60);
+    wait_us(one ? 6 : 62);
     line_release(pin);
-    delayMicroseconds(one ? 64 : 10);
+    if (!power) wait_us(one ? 64 : 10);
     VEIN_CRITICAL_END();
+    if (power) {
+        output_high(pin);
+        wait_us(one ? 64 : 10);
+    }
 }
 
 static bool ow_read_bit(uint8_t pin) {
     VEIN_CRITICAL_BEGIN();
     line_low(pin);
-    delayMicroseconds(3);
+    wait_us(3);
     line_release(pin);
-    delayMicroseconds(10);
+    wait_us(10);
     bool one = digitalRead(pin) == HIGH;
     VEIN_CRITICAL_END();
-    delayMicroseconds(53);
+    wait_us(53);
     return one;
 }
 
+// `power`: a strong pull-up after the last bit, until the next reset.
 extern "C" int32_t vb_ow_write(uint32_t pin, const uint8_t* bytes, uint32_t len, uint32_t power) {
     if (!valid_pin(pin)) return VEIN_NONE;
     for (uint32_t i = 0; i < len; i++) {
-        for (int b = 0; b < 8; b++) ow_bit(pin, (bytes[i] >> b) & 1);
-    }
-    if (power) {  // a strong pull-up for parasite-powered devices, until the next reset
-        pinMode(pin, OUTPUT);
-        digitalWrite(pin, HIGH);
+        for (int b = 0; b < 8; b++) ow_bit(pin, (bytes[i] >> b) & 1, power && i == len - 1 && b == 7);
     }
     return 0;
 }

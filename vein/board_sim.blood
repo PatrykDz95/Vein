@@ -344,6 +344,7 @@ pub layer BoardSim(): BoardHal, BoardBench {
         let n: u64 = rx.len()
         let held: bool = std.sync.Shared.with_mutex<BoardSimState, bool>(st, |mut s: BoardSimState| -> bool { s.i2c_held })
         if held { return 5 }  // Wire: timeout
+        if tx.len() > 256 || n > 256 { return 1 }  // Wire: more than its buffer holds
         let got: Option<Vec<u8>> = std.sync.Shared.with_mutex<BoardSimState, Option<Vec<u8>>>(st, |mut s: BoardSimState| -> Option<Vec<u8>> {
             if find_device(s.i2c, addr.to_u8()).is_none() { return .None }
             if !budget_take(mut s.i2c_budget, addr.to_u8()) { return .None }
@@ -354,6 +355,7 @@ pub layer BoardSim(): BoardHal, BoardBench {
         0
     }
     fn spi(cs: u32, speed_hz: u32, mode: u32, tx: [u8], mut rx: [u8]) -> i32 {
+        if speed_hz == 0 { return 22 }
         let failing: bool = std.sync.Shared.with_mutex<BoardSimState, bool>(st, |mut s: BoardSimState| -> bool {
             if s.spi_budget == 0 { return true }
             if s.spi_budget > 0 { s.spi_budget -= 1 }
