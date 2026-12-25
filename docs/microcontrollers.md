@@ -217,12 +217,12 @@ Measured with the same wasm3 build on a 32-bit simulated board (`firmware/host-t
 
 | Program | Size | Heap while running | C stack, tail calls | C stack, none |
 | --- | --- | --- | --- | --- |
-| Blink (built in, read from flash) | 66 KB | ~150 KB | 7 KB | 9 KB |
-| Motion lamp (uploaded) | 67 KB | ~197 KB | 7 KB | 8 KB |
-| Button toggle, from the tutorial (uploaded) | 71 KB | ~200 KB | 12 KB | 12 KB |
-| Parking sensor, HC-SR04 and WS2812 (uploaded) | 74 KB | ~235 KB | 13 KB | 13 KB |
-| Weather station with display (uploaded) | 32 KB | ~212 KB | 23 KB | 22 KB |
-| BME280 to MQTT, with Home Assistant discovery (uploaded) | 49 KB | ~277 KB | 19 KB | 19 KB |
+| Blink (built in, read from flash) | 19 KB | ~137 KB | 7 KB | 9 KB |
+| Motion lamp (uploaded) | 19 KB | ~127 KB | 7 KB | 8 KB |
+| Button toggle, from the tutorial (uploaded) | 21 KB | ~147 KB | 12 KB | 13 KB |
+| Parking sensor, HC-SR04 and WS2812 (uploaded) | 23 KB | ~160 KB | 13 KB | 12 KB |
+| Weather station with display (uploaded) | 32 KB | ~210 KB | 23 KB | 23 KB |
+| BME280 to MQTT, with Home Assistant discovery (uploaded) | 49 KB | ~276 KB | 19 KB | 19 KB |
 
 Each program gets 64 KB of WebAssembly memory, the smallest a module can have; wasm3's compiled
 code takes most of the rest. The sim counts the program's own bytes too; on an ESP32 those stay

@@ -128,11 +128,7 @@ pub layer Pca9685Pwm(addr: u8): Pwm needs { I2c, std.sys.Clock } {
     fn start(channel: u32, period_ns: u64, duty_ns: u64) fails { Error } {
         if channel > 15 || period_ns == 0 || duty_ns > period_ns { fail .BadLine { line: channel } }
         let freq: u32 = std.num.max(1_000_000_000 / period_ns, 1).to_u32()
-        let old: u32 = std.sync.Shared.with<PcaState, u32>(st, |s: PcaState| -> u32 {
-            let was: u32 = s.freq_hz.load(.Relaxed)
-            s.freq_hz.store(freq, .Relaxed)
-            was
-        })
+        let old: u32 = std.sync.Shared.with<PcaState, u32>(st, |s: PcaState| -> u32 { s.freq_hz.swap(freq, .AcqRel) })
         if old != freq { pca9685_frequency(addr, freq)? }
         pca9685_set(addr, channel, (duty_ns * 4096 / period_ns).to_u32())?
     }

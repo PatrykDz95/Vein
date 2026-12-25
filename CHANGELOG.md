@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Programs that use pins are a quarter of their size (blink 70 KB to 19 KB of WebAssembly, about
+  100 KB less RAM on the board): `vein.Board` and `vein.Pca9685Pwm` kept their state behind a
+  `Mutex`, whose wait path pulled std's whole thread pool in; atomics now. `tools/wasm-size.py`
+  lists a program's functions by size and shows why one is included (`--why NAME`)
 - `vein.Stepper` for step/dir drivers (A4988, DRV8825, TMC2208): AccelStepper's ramp (Austin's
   recurrence) in whole numbers, `run`, `run_to_position`, `stop` along the ramp, enable pin,
   homing with `set_position`; `vein.Encoder` for quadrature knobs with Buxton's full- and
