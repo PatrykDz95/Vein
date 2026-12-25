@@ -233,11 +233,12 @@ can make those on RISC-V (ESP32-C3, C6) and on the Pico 2's Cortex-M33, but not 
 (ESP32, ESP32-S3), whose register windows rule it out
 ([wasm3 #74](https://github.com/wasm3/wasm3/issues/74)), or on the first Pico's Cortex-M0+.
 There each instruction would cost a stack frame until its function returned: the MQTT example
-needed 133 KB. vein-runner's wasm3 lets instructions call the next one only until they are
-256 bytes deep, then hands the next one back to a dispatch loop (a trampoline), so the stack grows
-with calls and loops alone: the last column, from a sim built without tail calls (x86 frames,
-which err high). In a tight loop that costs about a quarter of the speed of plain nested calls on
-the sim; programs that mostly wait on pins and the network won't notice.
+needed 133 KB. vein-runner's wasm3 instead hands each next instruction back to a dispatch loop
+(a trampoline), so the stack grows with calls and loops alone: the last column, from a sim built
+without tail calls (x86 frames, which err high). A tight loop runs about as fast as with tail calls
+and less than half as fast as with nested calls on the sim (x86); on Xtensa, where deep call
+chains spill register windows, the gap should be smaller. Programs that mostly wait on pins and the
+network won't notice.
 
 So the runner gives each program a C stack of its own, sized for the board, rather than the
 loop task's:

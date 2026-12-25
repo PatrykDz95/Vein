@@ -61,16 +61,14 @@ typedef m3ret_t(vectorcall* IM3Operation)(d_m3OpSig);
 
 // vein-runner: without guaranteed tail calls (Xtensa, Cortex-M0+) an operation that calls the
 // next one nests a C frame, so a program needed C stack in proportion to how much code ran
-// between returns: up to 130 KB. So operations still call the next one directly, which is the
-// fastest way through, but once they are d_m3BounceBudget bytes below the nearest dispatch loop
-// the next operation's pc and registers go back to that loop instead (a trampoline). Calls,
-// loops and try blocks dispatch their bodies in a nested loop, as they always did, so the C stack
-// grows with those alone.
+// between returns: up to 130 KB. With the trampoline an operation hands the next one's pc and
+// registers back to the nearest dispatch loop instead, so the C stack grows only with wasm calls,
+// loops and try blocks, which dispatch their bodies in a nested loop as they always did.
+// (Letting operations nest a few frames before bouncing ran faster on x86, but the test inlined
+// in every operation made the interpreter half again as big, past the ESP32's IRAM, and a shared
+// step function for it was slower than bouncing every time.)
 #ifndef d_m3UseTrampoline
 #  define d_m3UseTrampoline         (!M3_GUARANTEED_TAIL_CALL && !(d_m3EnableOpProfiling || d_m3EnableOpTracing))
-#endif
-#ifndef d_m3BounceBudget
-#  define d_m3BounceBudget          256
 #endif
 
 #if d_m3UseTrampoline
@@ -87,7 +85,6 @@ typedef struct M3Bounce
 M3Bounce;
 
 extern M3Bounce m3_bounce;          // one program runs at a time
-extern char * m3_bounceBelow;       // operations deeper than this bounce
 extern const char m3_bounceNext [];
 #  define m3BounceNext              ((m3ret_t) m3_bounceNext)
 
@@ -107,8 +104,6 @@ static inline m3ret_t m3_Bounce (d_m3OpSig)
 // a trap, a loop's continue, the end of a function.
 static inline m3ret_t m3_RunOp (IM3Operation i_op, d_m3OpSig)
 {
-    char * outer = m3_bounceBelow;
-    m3_bounceBelow = (char *) __builtin_frame_address (0) - d_m3BounceBudget;
     m3ret_t r = i_op (_pc, d_m3OpArgs);
     while (r == m3BounceNext) {
         pc_t pc = m3_bounce.pc;
@@ -118,26 +113,18 @@ static inline m3ret_t m3_RunOp (IM3Operation i_op, d_m3OpSig)
         r = ((IM3Operation)(* pc))(pc + 1, m3_bounce.sp, m3_bounce.mem, m3_bounce.r0);
 #  endif
     }
-    m3_bounceBelow = outer;
     return r;
 }
 
-// The same for the operation in the slot at _pc.
+// The same for the operation in the slot at PC.
 #  define m3_Run(PC, ...)           m3_RunOp ((IM3Operation)(* (PC)), (PC) + 1, __VA_ARGS__)
-
-#  if d_m3BounceBudget > 0
-#    define m3_Next(PC)             return ((char *) __builtin_frame_address (0) > m3_bounceBelow) ? \
-                                        ((IM3Operation)(* (PC)))((PC) + 1, d_m3OpArgs) : m3_Bounce ((PC), d_m3OpArgs)
-#  else
-#    define m3_Next(PC)             return m3_Bounce ((PC), d_m3OpArgs)
-#  endif
 
 #  undef nextOpImpl
 #  undef jumpOpImpl
 #  define nextOpImpl()              m3_Run (_pc, d_m3OpArgs)
 #  define jumpOpImpl(PC)            m3_Run ((pc_t)(PC), d_m3OpArgs)
-#  define nextOpDirect()            m3_Next (_pc)
-#  define jumpOpDirect(PC)          m3_Next ((pc_t)(PC))
+#  define nextOpDirect()            return m3_Bounce (_pc, d_m3OpArgs)
+#  define jumpOpDirect(PC)          return m3_Bounce ((pc_t)(PC), d_m3OpArgs)
 #else
 #define nextOpDirect()              M3_MUSTTAIL return nextOpImpl()
 #define jumpOpDirect(PC)            M3_MUSTTAIL return jumpOpImpl((pc_t)(PC))

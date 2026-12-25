@@ -7,7 +7,7 @@
   homing with `set_position`; `vein.Encoder` for quadrature knobs with Buxton's full- and
   half-step tables, or every edge (`EncoderStep`)
 - Without tail calls (ESP32, ESP32-S3, RP2040) wasm3 now bounces between operations through a
-  dispatch loop once they are 256 bytes deep, so the C stack grows with calls and loops alone:
+  dispatch loop (a trampoline), so the C stack grows with calls and loops alone:
   the MQTT example needs 19 KB instead of 133 KB, the weather station 22 KB instead of 103 KB, and
   every example runs on a plain ESP32. Programs get 48 KB there (64 KB with PSRAM) instead of up
   to 192 KB, which leaves the RAM to wasm3. The board tests check that programs behave exactly as

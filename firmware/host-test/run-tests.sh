@@ -49,8 +49,8 @@ expect "$out/nodisplay.txt" "log: weather: BME280 found, no display"
 expect "$out/nosensor.txt" "log: weather: no BME280 at 0x76 or 0x77"
 
 # wasm3 cannot tail-call on Xtensa (ESP32, ESP32-S3) or Cortex-M0+ (RP2040). There vein-runner's
-# wasm3 nests operations only up to 256 bytes of C stack and then hands the next one back to a
-# dispatch loop (a trampoline), so the C stack grows with calls and loops, not with the code run.
+# wasm3 hands each next operation back to a dispatch loop (a trampoline), so the C stack grows
+# with calls and loops, not with the code run.
 # A 32-bit sim built that way checks it and estimates what programs need there (x86 passes
 # arguments on the stack, so it errs on the high side), and must behave exactly as the 64-bit sim
 # with tail calls does.
@@ -88,7 +88,7 @@ python3 "$here/stress_wasm.py" straight 5000 "$out/straight.wasm"
 python3 "$here/stress_wasm.py" recurse 250 40 "$out/recurse.wasm"
 "$out/vein-sim-notail" --c-stack 49152 --stop-after 3000 "$out/straight.wasm" > "$out/stress-straight.txt" 2>&1 || true
 expect "$out/stress-straight.txt" "result: vein_main returned 157276"
-"$out/vein-sim-notail" --c-stack 49152 --stop-after 3000 "$out/recurse.wasm" > "$out/stress-recurse.txt" 2>&1 || true
+"$out/vein-sim-notail" --c-stack 40960 --stop-after 3000 "$out/recurse.wasm" > "$out/stress-recurse.txt" 2>&1 || true
 expect "$out/stress-recurse.txt" "result: out of C stack"
 for p in straight recurse; do
     "$out/vein-sim" --c-stack 40960 --stop-after 3000 "$out/$p.wasm" > "$out/stress-tail-$p.txt" 2>&1 || true
