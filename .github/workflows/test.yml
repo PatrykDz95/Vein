@@ -232,7 +232,7 @@ jobs:
           sh install.sh --version 0.0.22
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
           sudo apt-get update -q
-          sudo apt-get install -yq lld clang device-tree-compiler cpio zstd
+          sudo apt-get install -yq lld clang gcc-aarch64-linux-gnu device-tree-compiler cpio zstd
           printf 'FROM ubuntu:26.04\nRUN apt-get update -q && apt-get install -yq --no-install-recommends qemu-system-arm\n' | docker build -t qemu -
       - name: Run the checks on an emulated Raspberry Pi
         run: QEMU="docker run --rm -v $PWD:$PWD qemu qemu-system-aarch64" tools/pi-test/run.sh

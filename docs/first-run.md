@@ -103,7 +103,8 @@ end of the command.
 ## The same on a Raspberry Pi 5
 
 - Use 64-bit Raspberry Pi OS. Blood's default builds need the Pi 5's Armv8.2 CPU; on a Pi 4 the
-  programs stop with "illegal instruction".
+  programs stop with "illegal instruction". The README's Raspberry Pi section has the commands to
+  build them on a PC instead.
 - Install Blood and Vein as in step 1, on the Pi.
 - `sudo usermod -aG gpio,i2c "$USER"`, then log out and back in.
 - For the BME280, turn on I2C: `sudo raspi-config` → *Interface Options* → *I2C*. Check with

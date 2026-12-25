@@ -228,9 +228,16 @@ tools/mcu run examples/mcubench /dev/ttyUSB0     # how fast Blood runs on this b
 
 ## Raspberry Pi
 
-- 64-bit Raspberry Pi OS. Blood builds for `linux-arm64` only.
-- Blood's default builds need Armv8.2, which means a Pi 5. For a Pi 4 or older, build on a PC
-  with `BLOOD_CPU=generic` and copy the binary over.
+- 64-bit Raspberry Pi OS, Bookworm (12) or newer. Blood builds for `linux-arm64` only.
+- Blood's default builds need Armv8.2, which means a Pi 5; on a Pi 4 or older they stop with
+  "Illegal instruction". Build for those on a Linux PC and copy the program over:
+
+  ```sh
+  sudo apt install clang lld gcc-aarch64-linux-gnu
+  BLOOD_CPU=generic blood build blink.main --target aarch64-linux-gnu -o blink
+  scp blink pi@raspberrypi.local:
+  ```
+
 - The header chip is found by its label (`pinctrl-rp1` on a Pi 5, `pinctrl-bcm2711` on a Pi 4),
   never by number, because the number changed between Pi 5 kernels. `VEIN_GPIOCHIP=/dev/gpiochipN`
   overrides it.

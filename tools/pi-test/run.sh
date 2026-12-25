@@ -4,9 +4,9 @@
 #
 #   tools/pi-test/run.sh [pi3] [pi4]     # both by default, about a minute each
 #
-# Needs blood, qemu-system-aarch64 9.0 or newer (or set QEMU to a command that runs it), fdtput
-# (device-tree-compiler), dpkg-deb, zstd, cpio and curl. The kernel and an arm64 busybox and libc
-# are downloaded once into .vein/pi-test/.
+# Needs blood, clang, lld and gcc-aarch64-linux-gnu (for its libraries), qemu-system-aarch64 9.0
+# or newer (or set QEMU to a command that runs it), fdtput (device-tree-compiler), dpkg-deb, zstd,
+# cpio and curl. The kernel and an arm64 busybox and libc are downloaded once into .vein/pi-test/.
 #
 # What the emulation leaves out: a Pi 5; the Pi 4's PWM and the interrupts of its I2C and SPI, so
 # those run on the Pi 3; the SPI chip select and DMA; I2C repeated starts; pulls on the Pi's own
