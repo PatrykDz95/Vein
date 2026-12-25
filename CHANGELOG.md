@@ -73,18 +73,17 @@
   partition scheme: with Wi-Fi it is 1.25-1.28 MB, over the default's 1.25 MB
 - The runner logs free memory when a program starts, the lowest point while it ran, a warning
   under 16 KB, and on ESP32 how much C stack programs have used
-- Docs: ESP32-C3/C6 and Pico 2 W are the best fit; on Xtensa and RP2040 programs need several
-  times the C stack. The board tests measure it with a sim built without tail calls
+- Docs: boards, memory per program and C stack with and without tail calls, measured by the board
+  tests on a sim built each way
 - vein-runner 0.3.0: each program runs on a C stack of its own, sized for the board (a FreeRTOS
-  task on ESP32, a stack switch on RP2040 and RP2350): up to 192 KB on an ESP32 with PSRAM, 40-96 KB
-  without, 40 KB elsewhere. The loop task keeps 12 KB instead of 48
-- wasm3 knows where that stack ends and checks it at calls, loops, branches and before compiling a
-  function: a program that needs more stops with "out of C stack", as stress programs in the board
-  tests show. Code with none of those for long stretches could still overrun the margin; below the
-  stack the ESP32's canary and, on a Pico 2, MSPLIM stop the board, while an RP2040 has no guard
-  (from an independent review of 0.3.0)
+  task on ESP32, a stack switch on RP2040 and RP2350): 48 KB on a plain ESP32, 64 KB with PSRAM and
+  on the ESP32-C3, C6 and Pico 2, 40 KB on a Pico. The loop task keeps 12 KB instead of 48
+- wasm3 knows where that stack ends and checks it at calls, loops and before compiling a function:
+  a program that needs more stops with "out of C stack", as stress programs in the board tests
+  show, with a margin below for what runs between checks (a quarter of the stack, at most 16 KB).
+  Past it, the ESP32's canary and, on a Pico 2, MSPLIM stop the board, while an RP2040 has no
+  guard (from an independent review of 0.3.0)
 - A full wasm3 operand stack is reported as such ("out of wasm3 stack"), not as the C stack
-- 64 KB of stack on boards with tail calls (ESP32-C3, C6, Pico 2), for the full 16 KB margin
 - Deep sleep: `vein.board_deep_sleep(d)` powers an ESP32 down and runs the saved program again on
   waking (a Pico waits and restarts, saving no power yet); `vein.board_woke_from_sleep()`; no
   1.5 s upload window after waking. ABI imports `deep_sleep` and `wake_reason`; vein-sim `--woke`
