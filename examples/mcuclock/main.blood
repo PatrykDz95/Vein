@@ -1,0 +1,96 @@
+namespace mcuclock
+
+// A desk clock: the DS3231's date, time and temperature on a 16x2 LCD with a PCF8574 backpack,
+// redrawn when the second changes. Both sit on the board's I2C pins (GPIO 21 SDA, GPIO 22 SCL
+// on an ESP32), powered from 3.3 V or 5 V (most backpacks want 5 V for contrast).
+//
+//   2026-12-25   Fri
+//   03:50:19  21.50C
+
+/// The LCD backpack's address: 0x27, or 0x3F for one with a PCF8574A.
+pub const LCD: u8 = 0x27
+
+priv const DAYS: str = "MonTueWedThuFriSatSun"
+priv const DIGITS: str = "0123456789"
+
+/// Appends `v` as two digits.
+priv fn push2(mut out: str, v: u32) {
+    let tens: u64 = ((v / 10) % 10).to_u64()
+    let ones: u64 = (v % 10).to_u64()
+    out.push(DIGITS[tens..(tens + 1)])
+    out.push(DIGITS[ones..(ones + 1)])
+}
+
+/// Appends `v` in decimal, without leading zeros.
+priv fn push_number(mut out: str, v: u32) {
+    if v >= 10 { push_number(mut out, v / 10) }
+    let d: u64 = (v % 10).to_u64()
+    out.push(DIGITS[d..(d + 1)])
+}
+
+/// "21.50C", "-3.25C": hundredths of a degree with two decimals, as the DS3231 measures in
+/// quarter degrees.
+pub fn temp_text(centi: i32) -> str {
+    let out: str = if centi < 0 { "-" } else { "" }
+    let a: u32 = if centi < 0 { (0 - centi).to_u32() } else { centi.to_u32() }
+    push_number(mut out, a / 100)
+    out.push(".")
+    push2(mut out, a % 100)
+    out.push("C")
+    out
+}
+
+/// The two rows for `t` and a temperature: the date and weekday, then the time and temperature.
+pub fn rows(t: vein.DateTime, centi: i32) -> [str; 2] {
+    let day: u64 = if t.weekday >= 1 && t.weekday <= 7 { (t.weekday - 1).to_u64() * 3 } else { 0 }
+    let date: str = t.text()
+    let top: str = date[0u64..10u64].clone()
+    top.push("   ")
+    top.push(DAYS[day..(day + 3)])
+    let bottom: str = t.clock_text()
+    bottom.push("  ")
+    bottom.push(temp_text(centi))
+    [top, bottom]
+}
+
+/// Reads the clock and, when its second has moved on from `last`, redraws both rows. Returns the
+/// second it read.
+pub fn tick(lcd: vein.Lcd, last: u8) -> u8 needs { vein.I2c, std.sys.Clock } fails { vein.Error } {
+    let t = vein.ds3231_read(vein.DS3231_ADDR)?
+    if t.second == last { return last }
+    let r = rows(t, vein.ds3231_centi_celsius(vein.DS3231_ADDR)?)
+    lcd.print_line(0, r[0])?
+    lcd.print_line(1, r[1])?
+    t.second
+}
+
+/// Starts the LCD and shows the time forever, checking five times a second.
+pub fn run() needs { vein.I2c, std.sys.Clock, vein.BoardHal } fails { vein.Error } {
+    let lcd = vein.Lcd.open(LCD, 16, 2)?
+    if vein.ds3231_lost_power(vein.DS3231_ADDR)? {
+        vein.board_log("clock: the DS3231 lost power, so its time is wrong until set (vein.ds3231_set)")
+    }
+    let last: u8 = 60
+    let running: bool = true
+    loop {
+        if !running { break }
+        last = tick(lcd, last)?
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+}
+
+/// The firmware calls this after loading the program.
+@export("vein_main")
+pub fn vein_main() -> i32 {
+    provide { std.Unsafe, vein.BoardSys, vein.BoardImports, vein.BoardClock, vein.Board } {
+        try {
+            run()?
+            0i32
+        } catch {
+            e => {
+                vein.board_log("clock: $e")
+                1i32
+            },
+        }
+    }
+}

@@ -1,0 +1,96 @@
+namespace vein
+
+// The DS3231 on `I2cSim`, whose register map with an auto-incrementing pointer is how the chip's
+// registers behave (datasheet figure 1 and the register map).
+
+priv fn christmas() -> DateTime {
+    DateTime { year: 2026, month: 12, day: 25, hour: 3, minute: 50, second: 19, weekday: 0 }
+}
+
+test "the time registers decode as BCD, 24-hour, with the century bit" {
+    let b: [u8; 7] = [0x19u8, 0x50u8, 0x03u8, 0x05u8, 0x25u8, 0x12u8, 0x26u8]
+    let t = ds3231_decode(b)?
+    assert t == DateTime { year: 2026, month: 12, day: 25, hour: 3, minute: 50, second: 19, weekday: 5 }
+    assert t.text() == "2026-12-25 03:50:19"
+    assert t.clock_text() == "03:50:19"
+    let next: [u8; 7] = [0x00u8, 0x00u8, 0x00u8, 0x01u8, 0x01u8, 0x81u8, 0x00u8]
+    assert ds3231_decode(next)?.year == 2100
+}
+
+test "12-hour mode: 12 AM is 0, 12 PM is 12, 11 PM is 23" {
+    let am12: [u8; 7] = [0u8, 0u8, 0x52u8, 1u8, 1u8, 1u8, 0x26u8]
+    let pm12: [u8; 7] = [0u8, 0u8, 0x72u8, 1u8, 1u8, 1u8, 0x26u8]
+    let pm11: [u8; 7] = [0u8, 0u8, 0x71u8, 1u8, 1u8, 1u8, 0x26u8]
+    let am1: [u8; 7] = [0u8, 0u8, 0x41u8, 1u8, 1u8, 1u8, 0x26u8]
+    assert ds3231_decode(am12)?.hour == 0
+    assert ds3231_decode(pm12)?.hour == 12
+    assert ds3231_decode(pm11)?.hour == 23
+    assert ds3231_decode(am1)?.hour == 1
+}
+
+test "weekdays by Sakamoto's method, Monday 1 to Sunday 7, leap years included" {
+    assert weekday_of(2026, 12, 25) == 5
+    assert weekday_of(2000, 1, 1) == 6
+    assert weekday_of(2024, 2, 29) == 4
+    assert weekday_of(2100, 3, 1) == 1
+    assert weekday_of(2199, 12, 31) == 2
+    assert days_in_month(2024, 2) == 29 && days_in_month(2100, 2) == 28 && days_in_month(2000, 2) == 29
+    assert days_in_month(2026, 4) == 30 && days_in_month(2026, 1) == 31
+}
+
+test "setting the clock writes the seven registers from 0x00 and clears the lost-power flag" {
+    provide { I2cSim } {
+        I2cBench.attach(DS3231_ADDR, 0x13)
+        I2cBench.poke(DS3231_ADDR, 0x0F, 0x88)    // OSF set, and EN32kHz (bit 3), which stays
+        assert ds3231_lost_power(DS3231_ADDR)?
+        ds3231_set(DS3231_ADDR, christmas())?
+        assert I2cBench.peek(DS3231_ADDR, 0x00) == 0x19
+        assert I2cBench.peek(DS3231_ADDR, 0x01) == 0x50
+        assert I2cBench.peek(DS3231_ADDR, 0x02) == 0x03
+        assert I2cBench.peek(DS3231_ADDR, 0x03) == 5           // Friday, from the date
+        assert I2cBench.peek(DS3231_ADDR, 0x04) == 0x25
+        assert I2cBench.peek(DS3231_ADDR, 0x05) == 0x12
+        assert I2cBench.peek(DS3231_ADDR, 0x06) == 0x26
+        assert I2cBench.peek(DS3231_ADDR, 0x0F) == 0x08
+        assert !ds3231_lost_power(DS3231_ADDR)?
+        let back = ds3231_read(DS3231_ADDR)?
+        assert back.text() == "2026-12-25 03:50:19" && back.weekday == 5
+    }
+}
+
+test "years from 2100 set the century bit, and dates the clock cannot hold are refused" {
+    let far = DateTime { year: 2104, month: 2, day: 29, hour: 23, minute: 59, second: 59, weekday: 0 }
+    let regs = ds3231_encode(far)?
+    assert regs[5] == 0x82 && regs[6] == 0x04
+    let bad: [DateTime; 5] = [
+        DateTime { year: 1999, month: 1, day: 1, hour: 0, minute: 0, second: 0, weekday: 0 },
+        DateTime { year: 2026, month: 13, day: 1, hour: 0, minute: 0, second: 0, weekday: 0 },
+        DateTime { year: 2026, month: 2, day: 29, hour: 0, minute: 0, second: 0, weekday: 0 },
+        DateTime { year: 2026, month: 1, day: 1, hour: 24, minute: 0, second: 0, weekday: 0 },
+        DateTime { year: 2200, month: 1, day: 1, hour: 0, minute: 0, second: 0, weekday: 0 },
+    ]
+    for t in bad {
+        let r = try ds3231_encode(t)
+        assert r is .Err(.Io { code: 22 })
+    }
+}
+
+test "temperature in quarter degrees, below zero too" {
+    provide { I2cSim } {
+        I2cBench.attach(DS3231_ADDR, 0x13)
+        I2cBench.poke(DS3231_ADDR, 0x11, 0x19)    // 25
+        I2cBench.poke(DS3231_ADDR, 0x12, 0x40)    // + 0.25
+        assert ds3231_centi_celsius(DS3231_ADDR)? == 2525
+        I2cBench.poke(DS3231_ADDR, 0x11, 0xF5)    // -11
+        I2cBench.poke(DS3231_ADDR, 0x12, 0x40)    // + 0.25: -10.75 as the 10-bit -43 quarters
+        assert ds3231_centi_celsius(DS3231_ADDR)? == -1075
+    }
+}
+
+test "reading the clock is one register read of seven bytes from 0x00" {
+    provide { I2cExpect } {
+        I2cExpectBench.expect(I2cOp.write_read(0x68, [0x00u8], [0x19u8, 0x50u8, 0x03u8, 0x05u8, 0x25u8, 0x12u8, 0x26u8]))
+        assert ds3231_read(0x68)?.text() == "2026-12-25 03:50:19"
+        assert I2cExpectBench.done() == ""
+    }
+}

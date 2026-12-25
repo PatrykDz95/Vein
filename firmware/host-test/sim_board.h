@@ -5,6 +5,8 @@ void sim_schedule(uint32_t pin, int level, uint64_t at_us);
 void sim_stop_at(uint64_t at_us);
 void sim_enable_bme280(void);
 void sim_enable_ssd1306(void);
+void sim_enable_ds3231(void);
+void sim_enable_lcd(void);
 uint64_t sim_now_us(void);
 unsigned long sim_oled_bytes(void);
 #include <stddef.h>

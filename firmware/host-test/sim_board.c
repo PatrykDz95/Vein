@@ -48,6 +48,12 @@ static int offline;
 #define TCP_MAX 4
 static int tcp_fds[TCP_MAX] = {-1, -1, -1, -1};
 static int bme280_on, ssd1306_on;
+static int ds3231_on, lcd_on;
+static uint8_t ds3231[0x13], ds3231_ptr;
+// A 16x2 HD44780 behind a PCF8574 backpack at 0x27: its display memory, the address counter, and
+// the first nibble of a byte that has not been completed yet.
+static uint8_t lcd_ddram[128], lcd_ac, lcd_high, lcd_high_rs;
+static int lcd_have_high;
 static uint8_t bme[256];
 static uint8_t bme_ptr;
 static unsigned long oled_bytes;
@@ -166,6 +172,53 @@ void sim_enable_bme280(void) {
 
 void sim_enable_ssd1306(void) { ssd1306_on = 1; }
 
+// A DS3231 at 0x68 that reads 2026-12-25 03:50:19 (a Friday) at the start, its seconds moving
+// with the simulated clock, 21.50 C.
+void sim_enable_ds3231(void) {
+    static const uint8_t start[7] = {0x19, 0x50, 0x03, 0x05, 0x25, 0x12, 0x26};
+    ds3231_on = 1;
+    memset(ds3231, 0, sizeof ds3231);
+    memcpy(ds3231, start, 7);
+    ds3231[0x11] = 21;
+    ds3231[0x12] = 0x80;
+}
+
+void sim_enable_lcd(void) {
+    lcd_on = 1;
+    memset(lcd_ddram, ' ', sizeof lcd_ddram);
+}
+
+static uint8_t bcd(unsigned v) { return (uint8_t)(((v / 10) << 4) | (v % 10)); }
+
+// Seconds, minutes and hours from the start time plus the simulated time (within the day).
+static void ds3231_tick(void) {
+    unsigned t = 3 * 3600 + 50 * 60 + 19 + (unsigned)(now_us / 1000000);
+    ds3231[0] = bcd(t % 60);
+    ds3231[1] = bcd((t / 60) % 60);
+    ds3231[2] = bcd((t / 3600) % 24);
+}
+
+// One byte for the LCD: a character (RS) at the address counter, or a command. A row is printed
+// when its 16th column has been written.
+static void lcd_byte(uint8_t v, int rs) {
+    if (rs) {
+        lcd_ddram[lcd_ac & 0x7F] = v;
+        lcd_ac = (uint8_t)((lcd_ac + 1) & 0x7F);
+        if (lcd_ac == 0x10 || lcd_ac == 0x50) {
+            int row = lcd_ac == 0x50;
+            stamp();
+            printf("LCD row %d: \"%.16s\"\n", row, (const char*)&lcd_ddram[row ? 0x40 : 0]);
+        }
+    } else if (v & 0x80) {
+        lcd_ac = v & 0x7F;
+    } else if (v == 0x01) {
+        memset(lcd_ddram, ' ', sizeof lcd_ddram);
+        lcd_ac = 0;
+    } else if (v == 0x02) {
+        lcd_ac = 0;
+    }
+}
+
 int32_t vb_pin_mode(uint32_t pin, uint32_t mode) {
     if (pin >= PINS) return -1;
     // An input nothing drives reads as its pull leaves it: high with a pull-up, low otherwise.
@@ -206,6 +259,34 @@ int32_t vb_i2c(uint32_t addr, const uint8_t* tx, uint32_t tx_len, uint8_t* rx, u
         }
         for (uint32_t i = 0; i < rx_len; i++) rx[i] = bme[(uint8_t)(bme_ptr + i)];
         bme_ptr = (uint8_t)(bme_ptr + rx_len);
+        return 0;
+    }
+    if (addr == 0x68 && ds3231_on) {
+        ds3231_tick();
+        if (tx_len > 0) {
+            ds3231_ptr = tx[0];
+            for (uint32_t i = 1; i < tx_len; i++) ds3231[(ds3231_ptr + i - 1) % sizeof ds3231] = tx[i];
+            if (tx_len > 1) ds3231_ptr = (uint8_t)((ds3231_ptr + tx_len - 1) % sizeof ds3231);
+        }
+        for (uint32_t i = 0; i < rx_len; i++) rx[i] = ds3231[(ds3231_ptr + i) % sizeof ds3231];
+        return 0;
+    }
+    if (addr == 0x27 && lcd_on) {
+        // A nibble is three port writes: data, data with EN (0x04), data. Other writes set the
+        // backlight or the lines alone.
+        if (tx_len == 3 && (tx[1] & 0x04)) {
+            uint8_t nibble = tx[0] & 0xF0;
+            int rs = tx[0] & 0x01;
+            if (!lcd_have_high) {
+                lcd_high = nibble;
+                lcd_high_rs = (uint8_t)rs;
+                lcd_have_high = 1;
+            } else {
+                lcd_have_high = 0;
+                lcd_byte((uint8_t)(lcd_high | (nibble >> 4)), lcd_high_rs);
+            }
+        }
+        memset(rx, 0xFF, rx_len);
         return 0;
     }
     if (addr == 0x3C && ssd1306_on) {

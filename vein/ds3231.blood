@@ -1,0 +1,171 @@
+namespace vein
+
+// DS3231: a real-time clock with its own temperature-compensated crystal, accurate to about a
+// minute a year, kept running by a coin cell. Its time sits in seven BCD registers from 0x00
+// (seconds, minutes, hours, weekday, date, month with the century bit, year); 0x11-0x12 hold the
+// temperature in quarters of a degree, and bit 7 of the status register (0x0F) says the clock
+// stopped at some point, so its time cannot be trusted.
+
+/// The DS3231's address; it has no address pins.
+pub const DS3231_ADDR: u8 = 0x68
+
+priv const DS3231_STATUS: u8 = 0x0F
+priv const DS3231_OSF: u8 = 0x80
+
+/// A date and time of day as a clock shows it, with no time zone: `weekday` runs from 1, Monday,
+/// to 7, Sunday (ISO 8601).
+@derive(Copy, Show, std.Eq)
+pub struct DateTime {
+    year: u16,
+    month: u8,
+    day: u8,
+    hour: u8,
+    minute: u8,
+    second: u8,
+    weekday: u8,
+}
+
+priv const DIGITS: str = "0123456789"
+
+/// Appends `v` with at least `width` digits, zero-padded.
+priv fn push_padded(mut out: str, v: u32, width: u32) {
+    let digits: [u8; 10] = [0u8; 10]
+    let n: u64 = 0
+    let rest: u32 = v
+    loop {
+        digits[n] = (rest % 10).to_u8()
+        n += 1
+        rest = rest / 10
+        if rest == 0 { break }
+    }
+    while n < width.to_u64() && n < 10 {
+        digits[n] = 0u8
+        n += 1
+    }
+    while n > 0 {
+        n -= 1
+        let d: u64 = digits[n].to_u64()
+        out.push(DIGITS[d..(d + 1)])
+    }
+}
+
+/// "2026-12-25 03:50:19".
+pub fn DateTime.text(t: DateTime) -> str {
+    let out: str = ""
+    push_padded(mut out, t.year.to_u32(), 4)
+    out.push("-")
+    push_padded(mut out, t.month.to_u32(), 2)
+    out.push("-")
+    push_padded(mut out, t.day.to_u32(), 2)
+    out.push(" ")
+    out.push(t.clock_text())
+    out
+}
+
+/// "03:50:19".
+pub fn DateTime.clock_text(t: DateTime) -> str {
+    let out: str = ""
+    push_padded(mut out, t.hour.to_u32(), 2)
+    out.push(":")
+    push_padded(mut out, t.minute.to_u32(), 2)
+    out.push(":")
+    push_padded(mut out, t.second.to_u32(), 2)
+    out
+}
+
+/// The day of the week of a date in the Gregorian calendar, 1 (Monday) to 7 (Sunday), by
+/// Sakamoto's method.
+pub fn weekday_of(year: u16, month: u8, day: u8) -> u8 {
+    let offsets: [u32; 12] = [0u32, 3u32, 2u32, 5u32, 0u32, 3u32, 5u32, 1u32, 4u32, 6u32, 2u32, 4u32]
+    let m: u64 = if month >= 1 && month <= 12 { (month - 1).to_u64() } else { 0 }
+    let y: u32 = if month < 3 { year.to_u32() - 1 } else { year.to_u32() }
+    let sunday0: u32 = (y + y / 4 - y / 100 + y / 400 + offsets[m] + day.to_u32()) % 7
+    if sunday0 == 0 { 7u8 } else { sunday0.to_u8() }
+}
+
+/// Days in `month` of `year`.
+pub fn days_in_month(year: u16, month: u8) -> u8 {
+    match month {
+        2 => if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 { 29u8 } else { 28u8 },
+        4 | 6 | 9 | 11 => 30u8,
+        _ => 31u8,
+    }
+}
+
+priv fn from_bcd(b: u8) -> u8 { (b >> 4) * 10 + (b & 0x0F) }
+priv fn to_bcd(v: u8) -> u8 { ((v / 10) << 4) | (v % 10) }
+
+/// Decodes the seven time registers (0x00-0x06) as the DS3231 keeps them: BCD, 24-hour or 12-hour
+/// mode (bit 6 of the hours register, with bit 5 for PM), and the century bit (bit 7 of the
+/// month) adding 100 to years from 2000.
+pub fn ds3231_decode(b: [u8]) -> DateTime fails { Error } {
+    if b.len() < 7 { fail .Protocol { byte: 0 } }
+    let h: u8 = b[2]
+    let hour: u8 = if (h & 0x40) != 0 {
+        let twelve: u8 = from_bcd(h & 0x1F) % 12
+        if (h & 0x20) != 0 { twelve + 12 } else { twelve }
+    } else {
+        from_bcd(h & 0x3F)
+    }
+    let century: u16 = if (b[5] & 0x80) != 0 { 100 } else { 0 }
+    DateTime {
+        year: 2000 + century + from_bcd(b[6]).to_u16(),
+        month: from_bcd(b[5] & 0x1F),
+        day: from_bcd(b[4] & 0x3F),
+        hour,
+        minute: from_bcd(b[1] & 0x7F),
+        second: from_bcd(b[0] & 0x7F),
+        weekday: b[3] & 0x07,
+    }
+}
+
+/// The time registers for `t`, in 24-hour mode, the weekday worked out from the date. Fails
+/// `Io { code: 22 }` (EINVAL) for a date the clock cannot hold (years 2000-2199) or that does
+/// not exist.
+pub fn ds3231_encode(t: DateTime) -> [u8; 7] fails { Error } {
+    let bad: Error = .Io { code: 22 }
+    if t.year < 2000 || t.year > 2199 || t.month < 1 || t.month > 12 { fail bad }
+    if t.day < 1 || t.day > days_in_month(t.year, t.month) { fail bad }
+    if t.hour > 23 || t.minute > 59 || t.second > 59 { fail bad }
+    let yy: u8 = ((t.year - 2000) % 100).to_u8()
+    let century: u8 = if t.year >= 2100 { 0x80u8 } else { 0u8 }
+    [to_bcd(t.second), to_bcd(t.minute), to_bcd(t.hour), weekday_of(t.year, t.month, t.day),
+     to_bcd(t.day), to_bcd(t.month) | century, to_bcd(yy)]
+}
+
+/// The date and time on the DS3231 at `addr` (0x68), read in one go so they belong together.
+pub fn ds3231_read(addr: u8) -> DateTime needs { I2c } fails { Error } {
+    let b: [u8; 7] = [0u8; 7]
+    read_regs(addr, 0x00, mut b)?
+    ds3231_decode(b)?
+}
+
+/// Sets the DS3231 at `addr` to `t` (24-hour mode, weekday from the date; `t.weekday` is not
+/// used) and clears its lost-power flag, since the time is right again.
+pub fn ds3231_set(addr: u8, t: DateTime) needs { I2c } fails { Error } {
+    let regs: [u8; 7] = ds3231_encode(t)?
+    let tx: [u8; 8] = [0x00u8, regs[0], regs[1], regs[2], regs[3], regs[4], regs[5], regs[6]]
+    I2c.write(addr, tx)?
+    ds3231_clear_lost_power(addr)?
+}
+
+/// Whether the DS3231's oscillator has stopped since its time was last set (status bit OSF): set
+/// at first power-up, and when the coin cell is missing or flat. Its time is wrong until set.
+pub fn ds3231_lost_power(addr: u8) -> bool needs { I2c } fails { Error } {
+    (read_reg(addr, DS3231_STATUS)? & DS3231_OSF) != 0
+}
+
+/// Clears the lost-power flag and keeps the status register's other bits.
+pub fn ds3231_clear_lost_power(addr: u8) needs { I2c } fails { Error } {
+    let status: u8 = read_reg(addr, DS3231_STATUS)?
+    write_reg(addr, DS3231_STATUS, status & (DS3231_OSF ^ 0xFF))?
+}
+
+/// The DS3231's own temperature in hundredths of a degree Celsius, in steps of 25 (it measures
+/// every 64 seconds; registers 0x11-0x12, a 10-bit two's-complement number of quarter degrees).
+pub fn ds3231_centi_celsius(addr: u8) -> i32 needs { I2c } fails { Error } {
+    let b: [u8; 2] = [0u8, 0u8]
+    read_regs(addr, 0x11, mut b)?
+    let quarters: i32 = (b[0].to_i8().to_i32() * 4) + (b[1] >> 6).to_i32()
+    quarters * 25
+}

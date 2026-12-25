@@ -1,6 +1,6 @@
 // vein-sim: runs a Blood program built for vein-runner on a simulated board.
 //
-//   vein-sim [--at MS:PIN=LEVEL]... [--stop-after MS] [--bme280] [--ssd1306]
+//   vein-sim [--at MS:PIN=LEVEL]... [--stop-after MS] [--bme280] [--ssd1306] [--ds3231] [--lcd]
 //            [--c-stack BYTES] PROGRAM.wasm
 //   vein-sim --pty [options]       behaves like vein-runner on a serial port: prints "PTY <path>",
 //                                  takes a program over it, runs it in real time with its log
@@ -192,6 +192,10 @@ int main(int argc, char** argv) {
             sim_enable_bme280();
         } else if (!strcmp(argv[i], "--ssd1306")) {
             sim_enable_ssd1306();
+        } else if (!strcmp(argv[i], "--ds3231")) {
+            sim_enable_ds3231();
+        } else if (!strcmp(argv[i], "--lcd")) {
+            sim_enable_lcd();
         } else if (!strcmp(argv[i], "--pty")) {
             use_pty = 1;
         } else if (!strcmp(argv[i], "--uploads") && i + 1 < argc) {

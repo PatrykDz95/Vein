@@ -11,7 +11,7 @@ trap 'rm -rf "$out"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 expect() { grep -qF -- "$2" "$1" || { cat "$1" >&2; fail "expected '$2' in $(basename "$1")"; }; }
 
-for p in mcublink mculamp mcuweather mcuparking mcunet mcutoggle mcucloud mcuknob; do
+for p in mcublink mculamp mcuweather mcuparking mcunet mcutoggle mcucloud mcuknob mcuclock; do
     "$root/tools/build-mcu.sh" "$p.vein_main" "$out/$p.wasm" > /dev/null
 done
 # wasm3 compiles what a program calls, so its size shows up several times over in RAM. The MQTT
@@ -20,9 +20,9 @@ size=$(wc -c < "$out/mcunet.wasm")
 [ "$size" -lt 65536 ] || fail "the MQTT example is $size bytes of WebAssembly; it was 49 KB"
 # Programs that use pins were 70 KB while vein.Board kept its pin modes in a Mutex, whose wait
 # path pulls in std's thread pool (tools/wasm-size.py shows what a program is made of).
-for p in mcublink mculamp mcuparking mcutoggle mcuknob; do
+for p in mcublink mculamp mcuparking mcutoggle mcuknob mcuclock; do
     size=$(wc -c < "$out/$p.wasm")
-    [ "$size" -lt 32768 ] || fail "$p is $size bytes of WebAssembly; it was 19-23 KB (a Mutex on the board path?)"
+    [ "$size" -lt 32768 ] || fail "$p is $size bytes of WebAssembly; they were 19-28 KB (a Mutex on the board path?)"
 done
 # The runner's built-in program is the blink as the library builds it now.
 built=$(sed -n 's/^static const uint32_t vein_default_app_len = \([0-9]*\)u;$/\1/p' "$here/../vein-runner/src/default_app.h")
@@ -44,6 +44,13 @@ expect "$out/knob.txt" "[    2.500s] PWM 13: 50 Hz, duty 4915/65535"
 # whose four changes all land within one millisecond, too fast for polling to see any of them,
 # still turns the servo.
 expect "$out/knob.txt" "encoder counter 0 on GPIO 18 and 19"
+
+# The desk clock: a DS3231 and a 16x2 LCD on a PCF8574 backpack, both on the sim's I2C bus; the
+# time is redrawn as the clock's second moves on.
+"$out/vein-sim" --ds3231 --lcd --stop-after 2500 "$out/mcuclock.wasm" > "$out/clock.txt"
+expect "$out/clock.txt" "LCD row 0: \"2026-12-25   Fri\""
+expect "$out/clock.txt" "LCD row 1: \"03:50:19  21.50C\""
+expect "$out/clock.txt" "LCD row 1: \"03:50:21  21.50C\""
 "$out/vein-sim" --at 1000:18=0 --at 1000:19=0 --at 1000:18=1 --at 1000:19=1 --stop-after 1500 \
     "$out/mcuknob.wasm" > "$out/knob-fast.txt"
 expect "$out/knob-fast.txt" "[    1.000s] PWM 13: 50 Hz, duty 5095/65535"
@@ -83,8 +90,8 @@ CC="${CC:-cc} -m32" "$here/build.sh" "$out/vein-sim-notail" -DM3_HAS_TAIL_CALL=0
 CC="${TAIL_CC:-clang} -m32" "$here/build.sh" "$out/vein-sim-tail" > /dev/null \
     || fail "no compiler with musttail for the reference sim (set TAIL_CC, e.g. to clang)"
 if nm "$out/vein-sim-tail" | grep -q " m3_bounce$"; then fail "the reference sim uses the trampoline: its compiler lacks musttail"; fi
-for p in mcublink mculamp mcuparking mcuweather mcutoggle mcuknob; do
-    set -- --bme280 --ssd1306 --pulse 5=1166 --at 1500:17=1 --at 1000:4=0 --at 1100:4=1 --stop-after 3000 "$out/$p.wasm"
+for p in mcublink mculamp mcuparking mcuweather mcutoggle mcuknob mcuclock; do
+    set -- --bme280 --ssd1306 --ds3231 --lcd --pulse 5=1166 --at 1500:17=1 --at 1000:4=0 --at 1100:4=1 --stop-after 3000 "$out/$p.wasm"
     "$out/vein-sim-notail" "$@" > "$out/notail-$p.txt" 2>&1 || true
     "$out/vein-sim-tail" "$@" > "$out/tail-$p.txt" 2>&1 || true
     grep -v "^C stack used\|^heap peak" "$out/tail-$p.txt" > "$out/tail-$p.cmp"
@@ -102,7 +109,7 @@ expect "$out/notail-mcunet.txt" "log: mqtt: connected"
 echo "C stack without tail calls, mcunet: $(sed -n 's/^C stack used: \([0-9]*\) bytes$/\1/p' "$out/notail-mcunet.txt") bytes"
 # Every example fits a plain ESP32's 48 KiB with the 16 KiB margin to spare (it took 133 KiB
 # before the trampoline).
-for p in mcublink mculamp mcuparking mcuweather mcutoggle mcuknob mcunet; do
+for p in mcublink mculamp mcuparking mcuweather mcutoggle mcuknob mcuclock mcunet; do
     stack=$(sed -n 's/^C stack used: \([0-9]*\) bytes$/\1/p' "$out/notail-$p.txt")
     [ "$stack" -lt 32768 ] || fail "$p needs $stack bytes of C stack without tail calls; a plain ESP32 gives it 48 KiB"
 done

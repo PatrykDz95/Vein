@@ -1,0 +1,221 @@
+namespace vein
+
+// HD44780 through the PCF8574 backpack. Port bits: 0x01 RS, 0x04 EN, 0x08 backlight, 0xF0 the
+// nibble on D4-D7. Each nibble is one write of three bytes: data, data with EN, data again.
+
+/// The three bytes of one nibble as the backpack sees them, backlight on.
+priv fn nib(bits: u8, rs: u8) -> [u8; 3] {
+    let port: u8 = (bits & 0xF0) | rs | 0x08u8
+    [port, port | 0x04u8, port]
+}
+
+/// Expects one byte (two nibbles) to the LCD at 0x27.
+priv fn expect_byte(value: u8, rs: u8) needs { I2cExpectBench } {
+    I2cExpectBench.expect(I2cOp.write(0x27, nib(value, rs)))
+    I2cExpectBench.expect(I2cOp.write(0x27, nib(((value.to_u16() << 4) & 0xF0).to_u8(), rs)))
+}
+
+test "a 16x2 LCD starts as the HD44780 datasheet's 4-bit sequence says" {
+    provide { I2cExpect, std.sys.Clock.Test } {
+        // EN low before anything, as the expander powers up with every pin high.
+        I2cExpectBench.expect(I2cOp.write(0x27, [0x08u8]))
+        // Figure 24: 0x3 three times, then 0x2, each a lone nibble.
+        I2cExpectBench.expect(I2cOp.write(0x27, [0x38u8, 0x3Cu8, 0x38u8]))
+        I2cExpectBench.expect(I2cOp.write(0x27, [0x38u8, 0x3Cu8, 0x38u8]))
+        I2cExpectBench.expect(I2cOp.write(0x27, [0x38u8, 0x3Cu8, 0x38u8]))
+        I2cExpectBench.expect(I2cOp.write(0x27, [0x28u8, 0x2Cu8, 0x28u8]))
+        // Function set 0x28 (4 bits, 2 lines, 5x8): 0x2, then 0x8.
+        I2cExpectBench.expect(I2cOp.write(0x27, [0x28u8, 0x2Cu8, 0x28u8]))
+        I2cExpectBench.expect(I2cOp.write(0x27, [0x88u8, 0x8Cu8, 0x88u8]))
+        // Display off 0x08, clear 0x01, entry mode 0x06, display on 0x0C.
+        I2cExpectBench.expect(I2cOp.write(0x27, [0x08u8, 0x0Cu8, 0x08u8]))
+        I2cExpectBench.expect(I2cOp.write(0x27, [0x88u8, 0x8Cu8, 0x88u8]))
+        I2cExpectBench.expect(I2cOp.write(0x27, [0x08u8, 0x0Cu8, 0x08u8]))
+        I2cExpectBench.expect(I2cOp.write(0x27, [0x18u8, 0x1Cu8, 0x18u8]))
+        I2cExpectBench.expect(I2cOp.write(0x27, [0x08u8, 0x0Cu8, 0x08u8]))
+        I2cExpectBench.expect(I2cOp.write(0x27, [0x68u8, 0x6Cu8, 0x68u8]))
+        I2cExpectBench.expect(I2cOp.write(0x27, [0x08u8, 0x0Cu8, 0x08u8]))
+        I2cExpectBench.expect(I2cOp.write(0x27, [0xC8u8, 0xCCu8, 0xC8u8]))
+        let start: u64 = std.sys.Clock.now()
+        let l = Lcd.open(LCD_ADDR, 16, 2)?
+        assert I2cExpectBench.done() == ""
+        // At least 40 ms + 4.1 ms + 2 x 100 us of waits, and 1.52 ms for the clear.
+        assert std.sys.Clock.now() - start >= 45_820_000
+        assert l.lit && l.control == 0x04
+    }
+}
+
+test "\"Hi\" at the start of the second row: set DDRAM address 0x40, then two characters with RS" {
+    provide { I2cExpect, std.sys.Clock.Test } {
+        let l = Lcd { addr: 0x27, cols: 16, rows: 2, lit: true, control: 0x04 }
+        // 0x80 | 0x40: 0xC, then 0x0.
+        I2cExpectBench.expect(I2cOp.write(0x27, [0xC8u8, 0xCCu8, 0xC8u8]))
+        I2cExpectBench.expect(I2cOp.write(0x27, [0x08u8, 0x0Cu8, 0x08u8]))
+        // 'H' 0x48 and 'i' 0x69 with RS (0x01).
+        I2cExpectBench.expect(I2cOp.write(0x27, [0x49u8, 0x4Du8, 0x49u8]))
+        I2cExpectBench.expect(I2cOp.write(0x27, [0x89u8, 0x8Du8, 0x89u8]))
+        I2cExpectBench.expect(I2cOp.write(0x27, [0x69u8, 0x6Du8, 0x69u8]))
+        I2cExpectBench.expect(I2cOp.write(0x27, [0x99u8, 0x9Du8, 0x99u8]))
+        l.set_cursor(0, 1)?
+        l.print("Hi")?
+        assert I2cExpectBench.done() == ""
+    }
+}
+
+test "the backlight bit rides on every byte, and backlight(false) clears it at once" {
+    provide { I2cExpect, std.sys.Clock.Test } {
+        let l = Lcd { addr: 0x27, cols: 16, rows: 2, lit: true, control: 0x04 }
+        I2cExpectBench.expect(I2cOp.write(0x27, [0x00u8]))
+        // 'A' 0x41 without the backlight: 0x41 and 0x11 with RS, never bit 3.
+        I2cExpectBench.expect(I2cOp.write(0x27, [0x41u8, 0x45u8, 0x41u8]))
+        I2cExpectBench.expect(I2cOp.write(0x27, [0x11u8, 0x15u8, 0x11u8]))
+        l.backlight(false)?
+        l.write_char(0x41)?
+        assert I2cExpectBench.done() == ""
+        assert !l.lit
+    }
+}
+
+test "display, cursor and blink set their bits of the display-control command" {
+    provide { I2cExpect, std.sys.Clock.Test } {
+        let l = Lcd { addr: 0x27, cols: 16, rows: 2, lit: true, control: 0x04 }
+        expect_byte(0x0E, 0)    // cursor on
+        expect_byte(0x0F, 0)    // and blinking
+        expect_byte(0x0B, 0)    // display off, both kept
+        l.cursor(true)?
+        l.blink(true)?
+        l.display(false)?
+        assert I2cExpectBench.done() == ""
+        assert l.control == 0x03
+    }
+}
+
+test "a custom character goes to CGRAM at slot x 8, five dots a row, then the cursor goes home" {
+    provide { I2cExpect, std.sys.Clock.Test } {
+        let l = Lcd { addr: 0x27, cols: 16, rows: 2, lit: true, control: 0x04 }
+        let heart: [u8; 8] = [0x00u8, 0x0Au8, 0x1Fu8, 0x1Fu8, 0x0Eu8, 0x04u8, 0x00u8, 0xE0u8]
+        expect_byte(0x58, 0)        // set CGRAM address 3 x 8
+        for r in heart { expect_byte(r & 0x1F, 1) }
+        expect_byte(0x80, 0)        // back to DDRAM 0
+        l.custom_char(3, heart)?
+        assert I2cExpectBench.done() == ""
+        let r = try l.custom_char(8, heart)
+        assert r is .Err(.BadLine { line: 8 })
+    }
+}
+
+// ---- a model of the display, fed from what reached the backpack ----
+
+/// What an HD44780 would show after the bytes written to its backpack, as one string per row of
+/// a `cols` x `rows` display (DDRAM rows at 0x00, 0x40, cols and 0x40 + cols).
+priv fn shown(writes: Vec<Vec<u8>>, cols: u64, rows: u64) -> Vec<str> {
+    let ddram: [u8; 128] = [0x20u8; 128]
+    let addr: u64 = 0
+    let high: Option<u8> = .None
+    let rs_of_high: bool = false
+    for w in writes {
+        // One nibble a write: data, data with EN, data. Anything else (a lone byte) moves no data.
+        if w.len() != 3 || (w[1] & 0x04) == 0 { continue }
+        let nibble: u8 = w[0] & 0xF0
+        let rs: bool = (w[0] & 0x01) != 0
+        let .Some(hi) = high else {
+            high = .Some(nibble)
+            rs_of_high = rs
+            continue
+        }
+        high = .None
+        let value: u8 = hi | (nibble >> 4)
+        if rs_of_high {
+            ddram[addr % 128] = value
+            addr += 1
+        } else if (value & 0x80) != 0 {
+            addr = (value & 0x7F).to_u64()
+        } else if value == 0x01 {
+            for i in 0..128u64 { ddram[i] = 0x20u8 }
+            addr = 0
+        } else if value == 0x02 {
+            addr = 0
+        }
+    }
+    let out: Vec<str> = []
+    for r in 0..rows {
+        let base: u64 = match r { 0 => 0u64, 1 => 0x40u64, 2 => cols, _ => 0x40u64 + cols }
+        let line: str = ""
+        for c in 0..cols {
+            let b: u8 = ddram[base + c]
+            let one: [u8; 1] = [b]
+            line.push(std.bytes.to_str_ascii(one) ?? "?")
+        }
+        out.push(line)
+    }
+    out
+}
+
+/// The writes `CmdBench` logged for 0x27 since the init (its first 15 writes).
+priv fn after_init(all: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for i in 0..all.len() {
+        if i >= 15 { out.push(all[i].clone()) }
+    }
+    out
+}
+
+test "print_line fills a whole row, cutting long text and padding short text" {
+    provide { I2cCmdSim, std.sys.Clock.Test } {
+        CmdBench.attach(0x27)
+        let l = Lcd.open(0x27, 16, 2)?
+        l.print("left over text!!")?
+        l.print_line(0, "12:34:56")?
+        l.print_line(1, "a line far too long for it")?
+        let rows: Vec<str> = shown(after_init(CmdBench.writes_to(0x27)), 16, 2)
+        assert rows[0] == "12:34:56        "
+        assert rows[1] == "a line far too l"
+    }
+}
+
+test "the four rows of a 20x4 display, and of a 16x4 one, sit where their controllers keep them" {
+    provide { I2cCmdSim, std.sys.Clock.Test } {
+        CmdBench.attach(0x27)
+        let l = Lcd.open(0x27, 20, 4)?
+        for r in 0..4u64 { l.print_line(r.to_u8(), "row ${r}")? }
+        l.set_cursor(19, 3)?
+        l.print("!")?
+        let rows: Vec<str> = shown(after_init(CmdBench.writes_to(0x27)), 20, 4)
+        assert rows[0] == "row 0               "
+        assert rows[2] == "row 2               "
+        assert rows[3] == "row 3              !"
+        let off = try l.set_cursor(0, 4)
+        assert off is .Err(.BadLine { line: 4 })
+        let wide = try l.set_cursor(20, 0)
+        assert wide is .Err(.BadLine { line: 20 })
+    }
+    provide { I2cCmdSim, std.sys.Clock.Test } {
+        CmdBench.attach(0x27)
+        let l = Lcd.open(0x27, 16, 4)?
+        l.print_line(2, "third")?
+        l.print_line(3, "fourth")?
+        let rows: Vec<str> = shown(after_init(CmdBench.writes_to(0x27)), 16, 4)
+        assert rows[2] == "third           " && rows[3] == "fourth          "
+    }
+}
+
+test "characters beyond ASCII become one '?' each, control characters too" {
+    assert lcd_code(0x41) == 0x41 && lcd_code(0x7E) == 0x7E
+    assert lcd_code(0x0A) == 0x3F && lcd_code(0x7F) == 0x3F
+    provide { I2cCmdSim, std.sys.Clock.Test } {
+        CmdBench.attach(0x27)
+        let l = Lcd.open(0x27, 16, 2)?
+        l.print_line(0, "21.5°C ok\n")?
+        let rows: Vec<str> = shown(after_init(CmdBench.writes_to(0x27)), 16, 2)
+        assert rows[0] == "21.5?C ok?      "
+    }
+}
+
+test "a missing backpack fails NoAck on the first write" {
+    provide { I2cExpect, std.sys.Clock.Test } {
+        I2cExpectBench.expect(I2cOp.write(0x3F, [0x08u8]).failing(.NoAck { addr: 0x3F }))
+        let r = try Lcd.open(0x3F, 16, 2)
+        assert r is .Err(.NoAck { addr: 0x3F })
+        assert I2cExpectBench.done() == ""
+    }
+}

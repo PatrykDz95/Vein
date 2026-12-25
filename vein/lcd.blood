@@ -1,0 +1,181 @@
+namespace vein
+
+// HD44780 character LCDs (16x2, 20x4 and the like) through the common PCF8574 "I2C backpack",
+// wired as LiquidCrystal_I2C expects: P0 = RS, P1 = RW, P2 = EN, P3 = backlight, P4-P7 = D4-D7.
+// The display runs in 4-bit mode: each byte goes as two nibbles, high first, each latched by a
+// pulse on EN. One nibble is one I2C write of three bytes (data with EN low, EN high, EN low
+// again), so EN stays high for a whole byte time on the bus, far above the 450 ns the datasheet
+// asks, and the data is set up before EN rises. RW stays low: Vein never reads the busy flag, it
+// waits instead (50 us after a command, 2 ms after clear and home).
+
+/// The backpack's usual address (PCF8574 with A2-A0 high); 0x3F on PCF8574A backpacks.
+pub const LCD_ADDR: u8 = 0x27
+
+priv const LCD_RS: u8 = 0x01
+priv const LCD_EN: u8 = 0x04
+priv const LCD_BACKLIGHT: u8 = 0x08
+
+/// A character LCD behind a PCF8574 backpack: where it is, its size, and the backlight and
+/// display settings Vein last sent it.
+@derive(Copy, Show, std.Eq)
+pub struct Lcd {
+    addr: u8,
+    cols: u8,
+    rows: u8,
+    lit: bool,
+    /// The display-control bits: 0x04 display on, 0x02 cursor shown, 0x01 cursor blinking.
+    control: u8,
+}
+
+priv fn lcd_light(l: Lcd) -> u8 { if l.lit { LCD_BACKLIGHT } else { 0u8 } }
+
+/// Sends the high nibble of `bits` with RS from `rs`: data with EN low, EN high, EN low.
+priv fn lcd_nibble(l: Lcd, bits: u8, rs: u8) needs { I2c } fails { Error } {
+    let port: u8 = (bits & 0xF0) | rs | lcd_light(l)
+    let tx: [u8; 3] = [port, port | LCD_EN, port]
+    I2c.write(l.addr, tx)?
+}
+
+/// Sends one byte, high nibble first, then gives the controller 50 us to take it.
+priv fn lcd_byte(l: Lcd, value: u8, rs: u8) needs { I2c, std.sys.Clock } fails { Error } {
+    lcd_nibble(l, value, rs)?
+    lcd_nibble(l, ((value.to_u16() << 4) & 0xF0).to_u8(), rs)?
+    std.sys.Clock.sleep(std.time.nanos(50_000))
+}
+
+/// Sends an instruction (RS low).
+pub fn Lcd.command(l: Lcd, cmd: u8) needs { I2c, std.sys.Clock } fails { Error } {
+    lcd_byte(l, cmd, 0u8)?
+}
+
+/// Writes one character code at the cursor: 0x20-0x7E are ASCII as the display's ROM has them
+/// (most ROMs put a yen sign at 0x5C and arrows at 0x7E and 0x7F), 0-7 are the custom characters.
+pub fn Lcd.write_char(l: Lcd, code: u8) needs { I2c, std.sys.Clock } fails { Error } {
+    lcd_byte(l, code, LCD_RS)?
+}
+
+/// Wakes the LCD on the backpack at `addr` (0x27 or 0x3F) and sets it up as the HD44780 datasheet
+/// says for 4-bit mode (figure 24): after 50 ms, 0x3 three times with 5 ms and 150 us between,
+/// 0x2 for 4-bit mode, then function set (two lines unless `rows` is 1, 5x8 dots), display off,
+/// clear, entry mode (left to right, no shift) and display on, with the backlight on and the
+/// cursor hidden. Fails `NoAck` when nothing answers at `addr`.
+pub fn Lcd.open(addr: u8, cols: u8, rows: u8) -> Lcd needs { I2c, std.sys.Clock } fails { Error } {
+    let l = Lcd { addr, cols, rows, lit: true, control: 0x04 }
+    // The expander starts with every pin high, EN included: pull them low first.
+    pcf8574_write(addr, LCD_BACKLIGHT)?
+    std.sys.Clock.sleep(std.time.millis(50))
+    lcd_nibble(l, 0x30, 0u8)?
+    std.sys.Clock.sleep(std.time.millis(5))
+    lcd_nibble(l, 0x30, 0u8)?
+    std.sys.Clock.sleep(std.time.nanos(150_000))
+    lcd_nibble(l, 0x30, 0u8)?
+    std.sys.Clock.sleep(std.time.nanos(150_000))
+    lcd_nibble(l, 0x20, 0u8)?
+    std.sys.Clock.sleep(std.time.nanos(150_000))
+    l.command(if rows > 1 { 0x28u8 } else { 0x20u8 })?
+    l.command(0x08)?
+    l.clear()?
+    l.command(0x06)?
+    l.command(0x0C)?
+    l
+}
+
+/// Blanks the display and puts the cursor at the top left (2 ms).
+pub fn Lcd.clear(l: Lcd) needs { I2c, std.sys.Clock } fails { Error } {
+    l.command(0x01)?
+    std.sys.Clock.sleep(std.time.millis(2))
+}
+
+/// Puts the cursor at the top left and undoes any shift (2 ms).
+pub fn Lcd.home(l: Lcd) needs { I2c, std.sys.Clock } fails { Error } {
+    l.command(0x02)?
+    std.sys.Clock.sleep(std.time.millis(2))
+}
+
+/// Moves the cursor to column `col` of row `row`, both from 0. Rows 2 and 3 of a four-row display
+/// continue rows 0 and 1 in the controller's memory, `cols` further on (0x14 and 0x54 on a 20x4).
+/// Fails `BadLine` with the row or column when it is off the display.
+pub fn Lcd.set_cursor(l: Lcd, col: u8, row: u8) needs { I2c, std.sys.Clock } fails { Error } {
+    if row >= l.rows { fail .BadLine { line: row.to_u32() } }
+    if col >= l.cols { fail .BadLine { line: col.to_u32() } }
+    let base: u8 = match row {
+        0 => 0x00u8,
+        1 => 0x40u8,
+        2 => l.cols,
+        _ => 0x40u8 + l.cols,
+    }
+    l.command(0x80u8 | (base + col))?
+}
+
+/// The character code `print` sends for byte `b` of a string: printable ASCII as it is, '?' for
+/// anything else; 0 for the continuation bytes of a UTF-8 character, which are skipped.
+pub fn lcd_code(b: u8) -> u8 {
+    if b >= 0x20 && b <= 0x7E { return b }
+    if b >= 0x80 && b < 0xC0 { return 0u8 }
+    0x3Fu8
+}
+
+/// Writes `text` at the cursor, one character after the other: printable ASCII as it is, '?' for
+/// a control character or one beyond ASCII. It does not wrap to the next row.
+pub fn Lcd.print(l: Lcd, text: str) needs { I2c, std.sys.Clock } fails { Error } {
+    for i in 0..text.len() {
+        let code: u8 = lcd_code(text.byte(i))
+        if code != 0 { l.write_char(code)? }
+    }
+}
+
+/// Writes `text` over the whole of row `row`: from its first column, cut or padded with spaces to
+/// the display's width, so nothing of what was there before is left. Redrawing a row this way
+/// does not flicker the way `clear` does.
+pub fn Lcd.print_line(l: Lcd, row: u8, text: str) needs { I2c, std.sys.Clock } fails { Error } {
+    l.set_cursor(0, row)?
+    let written: u8 = 0
+    for i in 0..text.len() {
+        if written >= l.cols { break }
+        let code: u8 = lcd_code(text.byte(i))
+        if code != 0 {
+            l.write_char(code)?
+            written += 1
+        }
+    }
+    while written < l.cols {
+        l.write_char(0x20)?
+        written += 1
+    }
+}
+
+/// Turns the backlight on or off (bit 3 of the expander; the next byte sent keeps it).
+pub fn Lcd.backlight(mut l: Lcd, on: bool) needs { I2c } fails { Error } {
+    l.lit = on
+    pcf8574_write(l.addr, lcd_light(l))?
+}
+
+priv fn lcd_control(mut l: Lcd, bit: u8, on: bool) needs { I2c, std.sys.Clock } fails { Error } {
+    l.control = if on { l.control | bit } else { l.control & (bit ^ 0xFF) }
+    l.command(0x08u8 | l.control)?
+}
+
+/// Shows or hides what the display holds, without losing it.
+pub fn Lcd.display(mut l: Lcd, on: bool) needs { I2c, std.sys.Clock } fails { Error } {
+    lcd_control(mut l, 0x04, on)?
+}
+
+/// Shows or hides the underline cursor.
+pub fn Lcd.cursor(mut l: Lcd, on: bool) needs { I2c, std.sys.Clock } fails { Error } {
+    lcd_control(mut l, 0x02, on)?
+}
+
+/// Makes the character at the cursor blink, or stop.
+pub fn Lcd.blink(mut l: Lcd, on: bool) needs { I2c, std.sys.Clock } fails { Error } {
+    lcd_control(mut l, 0x01, on)?
+}
+
+/// Defines custom character `slot` (0-7) from eight rows of five dots, top row first, bit 4 the
+/// leftmost dot; `write_char(slot)` then shows it. The cursor goes to the top left afterwards.
+/// Fails `BadLine` with the slot when it is above 7.
+pub fn Lcd.custom_char(l: Lcd, slot: u8, rows: [u8; 8]) needs { I2c, std.sys.Clock } fails { Error } {
+    if slot > 7 { fail .BadLine { line: slot.to_u32() } }
+    l.command(0x40u8 | (slot << 3))?
+    for r in rows { lcd_byte(l, r & 0x1F, LCD_RS)? }
+    l.command(0x80)?
+}
