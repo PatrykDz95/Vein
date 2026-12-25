@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Drivers: HD44780 character LCDs (16x2, 20x4) on a PCF8574 backpack (`vein.Lcd`), the PCF8574
+  expander itself (`pcf8574_write`/`read`, and `vein.Pcf8574Gpio` to use its pins as `vein.Gpio`),
+  the DS3231 clock (`ds3231_read`/`set`, `DateTime`, lost-power flag, temperature).
+  `examples/mcuclock` shows the time on an LCD; vein-sim gains `--ds3231` and `--lcd`
 - Encoders counted in hardware where the board can: the pulse counter on the ESP32, S3 and C6, a
   PIO program on the Picos (A and B on neighbouring pins). `vein.QuadCounter`, which `vein.Board`
   provides; `Encoder.read()` and `wait(d)` take a counter and fall back to polling elsewhere, and

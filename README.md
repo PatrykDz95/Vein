@@ -104,6 +104,12 @@ provide { std.sys.Host, vein.I2cSys, vein.LinuxI2c("/dev/i2c-1") } {
 - **INA219** current and power: `vein.Ina219.open(0x40, shunt_mohm, max_ma)?.read()?` gives mV, µV,
   mA and mW.
 - **ADS1115** 16-bit ADC: `vein.ads1115_read_uv(0x48, .Single0, .Fs2048mv, .Sps128)?`.
+- **LCD 1602 / 2004** (HD44780 on a PCF8574 I2C backpack): `vein.Lcd.open(0x27, 16, 2)?`, then
+  `print`, `print_line`, `set_cursor`, `backlight`, `custom_char`.
+- **PCF8574** 8-pin I/O expander: `vein.pcf8574_write`/`read`, or `provide { vein.Pcf8574Gpio(0x20) }`
+  to use its pins as `vein.Gpio` lines 0-7 (a `vein.Button` on one works).
+- **DS3231** real-time clock: `vein.ds3231_read(0x68)?.text()`, `vein.ds3231_set`, the lost-power
+  flag and the chip's temperature.
 - **PCA9685** 16-channel PWM: `vein.pca9685_set`, or `provide { vein.Pca9685Pwm(0x40) }` to drive
   16 servos or LEDs through the ordinary `vein.Pwm` service, from a Pi too.
 
@@ -207,6 +213,7 @@ tools/mcu run examples/mcunet /dev/ttyUSB0       # BME280 readings to an MQTT br
 tools/mcu run examples/mcucloud /dev/ttyUSB0     # the same to a cloud broker over TLS
 tools/mcu run examples/mcutoggle /dev/ttyUSB0    # a button switches the LED (the tutorial's)
 tools/mcu run examples/mcuknob /dev/ttyUSB0      # a rotary encoder turns a servo; click to recenter
+tools/mcu run examples/mcuclock /dev/ttyUSB0     # a DS3231's date and time on a 16x2 LCD
 ```
 
 ## Raspberry Pi

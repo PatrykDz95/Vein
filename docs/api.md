@@ -141,6 +141,24 @@ pub fn pca9685_set(addr: u8, ch: u32, on: u32) needs { I2c } fails { Error }  //
 pub struct MotionReading  // One MPU6050 reading at the default ranges (±2 g, ±250 °/s): acceleration in thousandths of g, rotation in thousandths of a degree per second, temperature in hundredths of °C.
 ```
 
+## ds3231
+
+```blood
+pub const DS3231_ADDR: u8  // The DS3231's address; it has no address pins.
+pub fn days_in_month(year: u16, month: u8) -> u8  // Days in `month` of `year`.
+pub fn ds3231_centi_celsius(addr: u8) -> i32 needs { I2c } fails { Error }  // The DS3231's own temperature in hundredths of a degree Celsius, in steps of 25 (it measures every 64 seconds; registers 0x11-0x12, a 10-bit two's-complement number of quarter degrees).
+pub fn ds3231_clear_lost_power(addr: u8) needs { I2c } fails { Error }  // Clears the lost-power flag and keeps the status register's other bits.
+pub fn ds3231_decode(b: [u8]) -> DateTime fails { Error }  // Decodes the seven time registers (0x00-0x06) as the DS3231 keeps them: BCD, 24-hour or 12-hour mode (bit 6 of the hours register, with bit 5 for PM), and the century bit (bit 7 of the month) adding 100 to years from 2000.
+pub fn ds3231_encode(t: DateTime) -> [u8; 7] fails { Error }  // The time registers for `t`, in 24-hour mode, the weekday worked out from the date.
+pub fn ds3231_lost_power(addr: u8) -> bool needs { I2c } fails { Error }  // Whether the DS3231's oscillator has stopped since its time was last set (status bit OSF): set at first power-up, and when the coin cell is missing or flat.
+pub fn ds3231_read(addr: u8) -> DateTime needs { I2c } fails { Error }  // The date and time on the DS3231 at `addr` (0x68), read in one go so they belong together.
+pub fn ds3231_set(addr: u8, t: DateTime) needs { I2c } fails { Error }  // Sets the DS3231 at `addr` to `t` (24-hour mode, weekday from the date; `t.weekday` is not used) and clears its lost-power flag, since the time is right again.
+pub fn weekday_of(year: u16, month: u8, day: u8) -> u8  // The day of the week of a date in the Gregorian calendar, 1 (Monday) to 7 (Sunday), by Sakamoto's method.
+pub struct DateTime  // A date and time of day as a clock shows it, with no time zone: `weekday` runs from 1, Monday, to 7, Sunday (ISO 8601).
+pub fn DateTime.clock_text(t: DateTime) -> str  // "03:50:19".
+pub fn DateTime.text(t: DateTime) -> str  // "2026-12-25 03:50:19".
+```
+
 ## encoder
 
 ```blood
@@ -374,6 +392,27 @@ pub service WordBench  // Test-only control over `I2cWordSim`.
     fn writes_to(addr: u8) -> std.Vec<std.Vec<u8>>
 ```
 
+## lcd
+
+```blood
+pub const LCD_ADDR: u8  // The backpack's usual address (PCF8574 with A2-A0 high); 0x3F on PCF8574A backpacks.
+pub fn lcd_code(b: u8) -> u8  // The character code `print` sends for byte `b` of a string: printable ASCII as it is, '?' for anything else; 0 for the continuation bytes of a UTF-8 character, which are skipped.
+pub struct Lcd  // A character LCD behind a PCF8574 backpack: where it is, its size, and the backlight and display settings Vein last sent it.
+pub fn Lcd.backlight(mut l: Lcd, on: bool) needs { I2c } fails { Error }  // Turns the backlight on or off (bit 3 of the expander; the next byte sent keeps it).
+pub fn Lcd.blink(mut l: Lcd, on: bool) needs { I2c, std.sys.Clock } fails { Error }  // Makes the character at the cursor blink, or stop.
+pub fn Lcd.clear(l: Lcd) needs { I2c, std.sys.Clock } fails { Error }  // Blanks the display and puts the cursor at the top left (2 ms).
+pub fn Lcd.command(l: Lcd, cmd: u8) needs { I2c, std.sys.Clock } fails { Error }  // Sends an instruction (RS low).
+pub fn Lcd.cursor(mut l: Lcd, on: bool) needs { I2c, std.sys.Clock } fails { Error }  // Shows or hides the underline cursor.
+pub fn Lcd.custom_char(l: Lcd, slot: u8, rows: [u8; 8]) needs { I2c, std.sys.Clock } fails { Error }  // Defines custom character `slot` (0-7) from eight rows of five dots, top row first, bit 4 the leftmost dot; `write_char(slot)` then shows it.
+pub fn Lcd.display(mut l: Lcd, on: bool) needs { I2c, std.sys.Clock } fails { Error }  // Shows or hides what the display holds, without losing it.
+pub fn Lcd.home(l: Lcd) needs { I2c, std.sys.Clock } fails { Error }  // Puts the cursor at the top left and undoes any shift (2 ms).
+pub fn Lcd.open(addr: u8, cols: u8, rows: u8) -> Lcd needs { I2c, std.sys.Clock } fails { Error }  // Wakes the LCD on the backpack at `addr` (0x27 or 0x3F) and sets it up as the HD44780 datasheet says for 4-bit mode (figure 24): after 50 ms, 0x3 three times with 5 ms and 150 us between, 0x2 for 4-bit mode, then function set (two lines unless `rows` is 1, 5x8 dots), display off, clear, entry mode (left to right, no shift) and display on, with the backlight on and the cursor hidden.
+pub fn Lcd.print(l: Lcd, text: str) needs { I2c, std.sys.Clock } fails { Error }  // Writes `text` at the cursor, one character after the other: printable ASCII as it is, '?' for a control character or one beyond ASCII.
+pub fn Lcd.print_line(l: Lcd, row: u8, text: str) needs { I2c, std.sys.Clock } fails { Error }  // Writes `text` over the whole of row `row`: from its first column, cut or padded with spaces to the display's width, so nothing of what was there before is left.
+pub fn Lcd.set_cursor(l: Lcd, col: u8, row: u8) needs { I2c, std.sys.Clock } fails { Error }  // Moves the cursor to column `col` of row `row`, both from 0.
+pub fn Lcd.write_char(l: Lcd, code: u8) needs { I2c, std.sys.Clock } fails { Error }  // Writes one character code at the cursor: 0x20-0x7E are ASCII as the display's ROM has them (most ROMs put a yen sign at 0x5C and arrows at 0x7E and 0x7F), 0-7 are the custom characters.
+```
+
 ## lib
 
 ```blood
@@ -483,6 +522,16 @@ pub service Net  // TCP connections by handle.
     fn close(conn: u32)
 pub service Tls  // TLS connections, whose handles the same layer's `Net.send`, `Net.receive` and `Net.close` take.
     fn open(host: str, port: u16, ca_pem: str, timeout: std.time.Duration) -> u32 fails { Error }
+```
+
+## pcf8574
+
+```blood
+pub const PCF8574A_ADDR: u8  // The PCF8574A's first address; 0x38-0x3F with the address pins.
+pub const PCF8574_ADDR: u8  // The PCF8574's first address (A2-A0 low); 0x20-0x27 with the address pins.
+pub layer Pcf8574Gpio(addr: u8): Gpio needs { I2c, std.sys.Clock }  // The PCF8574 at `addr` as `vein.Gpio`: its pins P0-P7 are lines 0-7, so `vein.Button` and any driver that takes `vein.Gpio` work through it.
+pub fn pcf8574_read(addr: u8) -> u8 needs { I2c } fails { Error }  // The levels of the eight pins of the PCF8574 at `addr`, bit 0 for P0.
+pub fn pcf8574_write(addr: u8, port: u8) needs { I2c } fails { Error }  // Sets the eight pins of the PCF8574 at `addr` to the bits of `port` (bit 0 is P0).
 ```
 
 ## pwm
