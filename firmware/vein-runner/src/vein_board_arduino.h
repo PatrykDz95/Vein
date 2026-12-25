@@ -11,6 +11,10 @@
 // The TCP port vein-runner takes uploads on.
 #define VEIN_UPLOAD_PORT 4242
 
+// Starts the serial console: Serial and, on an ESP32-C3, C6 or S3 whose Serial is UART0, the chip's
+// own USB port too. vb_log writes to all of them and to a connected uploader.
+void vein_console_begin(unsigned long baud);
+
 // What arrived on the serial console or the network: VP_UPLOAD, VP_WIFI or 0, and where from.
 int vein_pending_kind();
 Stream* vein_pending_stream();
@@ -32,3 +36,8 @@ void vein_net_reset();
 
 // Frees the encoder counters a program started (PCNT units, PIO state machines).
 void vein_encoders_reset();
+
+// Gives back the PWM channels, the RMT channels of LED strips, I2C and SPI after a program: a
+// servo or motor stops, and the drivers' memory (3 KB for I2C on an ESP32, in the middle of its
+// largest block) is free for the next one. Plain outputs keep their level, as on an Arduino.
+void vein_peripherals_reset();

@@ -20,6 +20,7 @@ extern "C" {
 typedef struct {
     uint32_t size;  // bytes of C stack the program got; 0: it ran on the caller's stack
     uint32_t used;  // the most of it the program used
+    uint32_t memory_limit;  // bytes of its 64 KB page the program got, when RAM is short; else 0
 } vein_stack_report;
 
 void vein_run(const uint8_t* wasm, size_t len, vein_run_result* out, vein_stack_report* stack);

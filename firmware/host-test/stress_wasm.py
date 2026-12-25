@@ -9,6 +9,9 @@
     stress_wasm.py badload OUT.wasm        has a data segment past the end of its memory, so it parses
                                            but fails to load
 
+    stress_wasm.py touch ADDR OUT.wasm     stores to and loads from byte ADDR of its 64 KB page, then asks
+                                           for another page: returns 1 if it got one, 0 if refused
+
 Each must end with a result, "out of C stack" or a return, never a crash. (From the review of
 vein-runner 0.3.0, which found both overran the C stack before the checks were added.)
 """
@@ -65,6 +68,14 @@ def badload():
     return module(types, vec([leb(0)]), [body]) + data
 
 
+def touch(addr):
+    types = vec([b"\x60" + vec([]) + vec([b"\x7f"])])
+    body = vec([]) + b"\x41" + sleb(addr) + b"\x41\x2a\x3a\x00\x00"      # mem[addr] = 42
+    body += b"\x41" + sleb(addr) + b"\x2d\x00\x00\x1a"                    # load it back, drop
+    body += b"\x41\x01\x40\x00\x41\x7f\x47\x0b"                         # memory.grow(1) != -1
+    return module(types, vec([leb(0)]), [body])
+
+
 def straight(n):
     types = vec([b"\x60" + vec([]) + vec([b"\x7f"])])
     body = bytearray(vec([leb(2) + b"\x7f"]))
@@ -87,6 +98,8 @@ def recurse(depth, nest):
 if __name__ == "__main__":
     if sys.argv[1] == "badload":
         data, out = badload(), sys.argv[2]
+    elif sys.argv[1] == "touch":
+        data, out = touch(int(sys.argv[2])), sys.argv[3]
     elif sys.argv[1] == "straight":
         data, out = straight(int(sys.argv[2])), sys.argv[3]
     else:

@@ -4,7 +4,7 @@
 #   tools/build-mcu.sh mculamp.vein_main lamp.wasm
 #
 # ENTRY is the program's `@export("vein_main")` function. The result has no SIMD (wasm3 has
-# none), a 32 KiB stack (VEIN_STACK_SIZE to change), and is optimised for size.
+# none), a 16 KiB stack (VEIN_STACK_SIZE to change), and is optimised for size.
 set -eu
 if [ $# -ne 2 ]; then
     echo "usage: $0 ENTRY OUT.wasm" >&2

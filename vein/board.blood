@@ -328,7 +328,9 @@ pub layer Board(): Gpio, Pwm, I2c, Adc, Pulse, Dht, LedStrip, OneWire, Net, Tls,
         if period_ns == 0 || duty_ns > period_ns { fail .BadLine { line: channel } }
         let freq: u64 = std.num.max(1_000_000_000 / period_ns, 1)
         let duty: u64 = duty_ns * 65535 / period_ns
-        if BoardHal.pwm(channel, freq.to_u32(), duty.to_u32()) < 0 { fail .BadLine { line: channel } }
+        let r: i32 = BoardHal.pwm(channel, freq.to_u32(), duty.to_u32())
+        if r == -1 { fail .BadLine { line: channel } }
+        if r < 0 { fail board_code(r) }     // Io 16 (EBUSY): no free PWM channel or timer left
     }
     fn stop(channel: u32) fails { Error } {
         board_pin(channel)?

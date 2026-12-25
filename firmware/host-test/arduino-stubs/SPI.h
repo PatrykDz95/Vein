@@ -11,6 +11,7 @@ class SPISettings {
 };
 class SPIClass {
   public:
+    void end();
     void begin();
     void beginTransaction(SPISettings settings);
     uint8_t transfer(uint8_t data);

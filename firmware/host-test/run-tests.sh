@@ -124,6 +124,23 @@ python3 "$here/stress_wasm.py" badload "$out/badload.wasm"
 "$out/vein-sim" --stop-after 1000 "$out/badload.wasm" > "$out/badload.txt" 2>&1 || true
 expect "$out/badload.txt" "result: load: "
 
+# A board short of RAM gives a program part of its 64 KB page. The examples need 21 KB of it at
+# most, so they behave the same with 24 KB; a program that goes past what there is says so, and
+# is refused more pages rather than given ones that are not there.
+for p in mcublink mculamp mcuparking mcuweather mcutoggle mcuknob mcuclock; do
+    set -- --bme280 --ssd1306 --ds3231 --lcd --pulse 5=1166 --at 1500:17=1 --at 1000:4=0 --at 1100:4=1 --stop-after 3000 "$out/$p.wasm"
+    "$out/vein-sim" "$@" 2>&1 | grep -v "^heap peak" > "$out/page-$p.cmp" || true
+    "$out/vein-sim" --memory 24576 "$@" 2>&1 | grep -v "^heap peak" > "$out/short-$p.cmp" || true
+    cmp -s "$out/page-$p.cmp" "$out/short-$p.cmp" || { diff "$out/page-$p.cmp" "$out/short-$p.cmp" >&2; fail "$p behaves differently with 24 KB of memory"; }
+done
+python3 "$here/stress_wasm.py" touch 30000 "$out/touch.wasm"
+"$out/vein-sim" --memory 24576 "$out/touch.wasm" > "$out/touch.txt" 2>&1 || true
+expect "$out/touch.txt" "result: out of memory: the program went past the 24 KB this board could give it"
+"$out/vein-sim" --memory 32768 "$out/touch.wasm" > "$out/touch.txt" 2>&1 || true
+expect "$out/touch.txt" "result: vein_main returned 0"
+"$out/vein-sim" "$out/touch.wasm" > "$out/touch.txt" 2>&1 || true
+expect "$out/touch.txt" "result: vein_main returned 1"
+
 # Programs built to push the C stack end with a result, never a crash. Long code with no call,
 # loop or branch costs no stack now; a deep recursion that then compiles a deeply nested function
 # still runs out, and must say so. (wasm3 checks at calls and loops and keeps a margin below for
@@ -245,7 +262,7 @@ expect "$out/scan.txt" "tcp:vein-a1b2c3.local	192.168.1.57 port 4242"
 # The firmware's C and C++ against the Arduino API as the ESP32 and Pico cores declare it.
 src="$root/firmware/vein-runner/src"
 stubs="$here/arduino-stubs"
-for board in -DESP32 -DARDUINO_ARCH_RP2040 "-DARDUINO_ARCH_RP2040 -DARDUINO_RASPBERRY_PI_PICO_W" -DARDUINO_GENERIC; do
+for board in -DESP32 "-DESP32 -DVEIN_STUB_USB_PORT" -DARDUINO_ARCH_RP2040 "-DARDUINO_ARCH_RP2040 -DARDUINO_RASPBERRY_PI_PICO_W" -DARDUINO_GENERIC; do
     # shellcheck disable=SC2086 # $board may hold two defines
     for f in vein_board_arduino.cpp vein_store.cpp vein_run.cpp; do
         c++ -std=gnu++17 -Wall -Wextra -Werror -Wno-unused-parameter -fsyntax-only -DARDUINO=10819 $board \

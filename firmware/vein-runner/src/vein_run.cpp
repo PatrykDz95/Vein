@@ -15,20 +15,13 @@ const uint8_t PAINT = 0xA5;
 
 // How much C stack to give the next program.
 uint32_t choose_stack() {
-#if defined(ESP32) && defined(__XTENSA__)
-    // No tail calls, but wasm3 bounces between operations (wasm3/m3_exec_defs.h), so programs
-    // need what calls and loops take: 9-23 KB for the examples, the MQTT one 19 KB (estimates
-    // from the 32-bit sim, which err high). 64 KB with PSRAM, for the full 16 KB margin, and
-    // 48 KB without, which leaves internal RAM to wasm3 and Wi-Fi (12 KB margin).
-    uint32_t size = psramFound() ? 64u * 1024u : 48u * 1024u;
-    size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    if (size + 8u * 1024u > largest) size = largest > 40u * 1024u ? (uint32_t)largest - 8u * 1024u : 32u * 1024u;
-    return size & ~15u;
-#elif defined(ESP32) || defined(PICO_RP2350)
-    // RISC-V and Cortex-M33 make tail calls with the cores' GCC 15/16 (musttail), and programs need
-    // 7-18 KB; these boards have RAM to spare, so 64 KB, which leaves the full 16 KB margin under
-    // the limit (vein_run.h).
-    return 64u * 1024u;
+#if defined(ESP32)
+    // The examples use 4-14 KB on an emulated ESP32 and 4-12 KB on an ESP32-C3
+    // (firmware/emu-test). 40 KB leaves wasm3 a 10 KB margin below its limit for the board's own
+    // functions, and the rest of the RAM to the program; with PSRAM there is enough for 64 KB.
+    return (psramFound() ? 64u : 40u) * 1024u;
+#elif defined(PICO_RP2350)
+    return 64u * 1024u;  // 520 KB of RAM, and tail calls: the full 16 KB margin (vein_run.h)
 #elif defined(ARDUINO_ARCH_RP2040)
     // No tail calls, but wasm3 bounces between operations, as on Xtensa; 264 KB in all.
     return 40u * 1024u;
@@ -46,19 +39,47 @@ uint8_t* alloc_stack(uint32_t& size) {
 #if defined(ESP32)
     const uint32_t caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
     if (psramFound()) return (uint8_t*)heap_caps_malloc(size, caps);  // the memory goes to PSRAM
-    const uint32_t memory = 64u * 1024u + 512u;  // one page, wasm3's header and the heap's own
+    const uint32_t page = 64u * 1024u + 1024u;  // and wasm3's header, and the heap's own
     for (uint32_t s = size; s >= 32u * 1024u; s -= 2u * 1024u) {
         uint8_t* stack = (uint8_t*)heap_caps_malloc(s, caps);
-        if (stack != nullptr && heap_caps_get_largest_free_block(caps) >= memory) {
+        if (stack != nullptr && heap_caps_get_largest_free_block(caps) >= page) {
             size = s;
             return stack;
         }
         free(stack);
     }
-    return (uint8_t*)heap_caps_malloc(size, caps);  // wasm3 then says what it could not allocate
+    // No room for a whole page anyway (Wi-Fi is on, say): the smallest stack, so the rest gets more.
+    size = 32u * 1024u;
+    return (uint8_t*)heap_caps_malloc(size, caps);
 #else
     return (uint8_t*)malloc(size);
 #endif
+}
+
+// How much of its 64 KB page to give the program, 0 for all of it: less where that would leave
+// too little for the rest. wasm3 compiles the program into RAM as it runs, up to 2.4 times its
+// size for the examples, and needs 28 KB more for its own; 16 KB stay free for Wi-Fi and TCP.
+// The examples touch 21 KB at most, 16 KB of that their stack (tools/wasm-ld-mcu).
+uint32_t choose_memory(uint32_t len) {
+#if defined(ESP32)
+    if (psramFound()) return 0;
+    uint32_t free_now = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    uint32_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+#elif defined(ARDUINO_ARCH_RP2040)
+    uint32_t free_now = rp2040.getFreeHeap();
+    uint32_t largest = free_now;
+#else
+    uint32_t free_now = 0xFFFFFFFFu;
+    uint32_t largest = free_now;
+    (void)len;
+#endif
+    const uint32_t page = 64u * 1024u, least = 24u * 1024u;
+    uint32_t rest = len * 12u / 5u + 44u * 1024u;
+    uint32_t give = free_now > rest ? free_now - rest : 0;
+    if (largest < give + 1024u) give = largest > 1024u ? largest - 1024u : 0;
+    if (give >= page) return 0;
+    if (give < least) give = least;
+    return give & ~1023u;
 }
 
 uint32_t used_of(const uint8_t* stack, uint32_t size) {
@@ -180,6 +201,7 @@ static bool run_on(uint8_t*, uint32_t, Job*) { return false; }
 void vein_run(const uint8_t* wasm, size_t len, vein_run_result* out, vein_stack_report* report) {
     report->size = 0;
     report->used = 0;
+    report->memory_limit = 0;
     Job job = {};
     job.wasm = wasm;
     job.len = len;
@@ -196,6 +218,8 @@ void vein_run(const uint8_t* wasm, size_t len, vein_run_result* out, vein_stack_
     if (stack != nullptr) {
         memset(stack, PAINT, size);
         vein_host_set_stack(stack);
+        report->memory_limit = choose_memory((uint32_t)len);
+        vein_host_set_memory_limit(report->memory_limit);
         bool ran = run_on(stack, size, &job);
         vein_host_set_stack(nullptr);
         if (ran) {

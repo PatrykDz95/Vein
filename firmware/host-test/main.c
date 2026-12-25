@@ -1,7 +1,7 @@
 // vein-sim: runs a Blood program built for vein-runner on a simulated board.
 //
 //   vein-sim [--at MS:PIN=LEVEL]... [--stop-after MS] [--bme280] [--ssd1306] [--ds3231] [--lcd]
-//            [--c-stack BYTES] PROGRAM.wasm
+//            [--c-stack BYTES] [--memory BYTES] PROGRAM.wasm
 //   vein-sim --pty [options]       behaves like vein-runner on a serial port: prints "PTY <path>",
 //                                  takes a program over it, runs it in real time with its log
 //                                  on the port, and takes the next upload while it runs
@@ -186,6 +186,9 @@ int main(int argc, char** argv) {
             i++;
         } else if (!strcmp(argv[i], "--stop-after") && i + 1 < argc) {
             sim_stop_at(strtoull(argv[++i], NULL, 10) * 1000);
+        } else if (!strcmp(argv[i], "--memory") && i + 1 < argc) {
+            // as a board short of RAM gives a program less than its 64 KB page
+            vein_host_set_memory_limit((uint32_t)strtoul(argv[++i], NULL, 10));
         } else if (!strcmp(argv[i], "--c-stack") && i + 1 < argc) {
             c_stack = strtoul(argv[++i], NULL, 10);
         } else if (!strcmp(argv[i], "--bme280")) {

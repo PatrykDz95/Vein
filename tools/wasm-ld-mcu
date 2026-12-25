@@ -9,4 +9,4 @@ if [ "${VEIN_KEEP_NAMES:-}" = 1 ]; then
         [ "$a" = --strip-all ] || set -- "$@" "$a"
     done
 fi
-exec "${VEIN_WASM_LD:-wasm-ld}" "$@" -z "stack-size=${VEIN_STACK_SIZE:-32768}" --allow-undefined
+exec "${VEIN_WASM_LD:-wasm-ld}" "$@" -z "stack-size=${VEIN_STACK_SIZE:-16384}" --allow-undefined

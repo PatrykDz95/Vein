@@ -41,6 +41,21 @@ static portMUX_TYPE vein_mux = portMUX_INITIALIZER_UNLOCKED;
 #define VEIN_PIN_COUNT 64
 #endif
 
+// ESP32-C3, C6 and S3 boards come with a USB-serial chip on UART0, with the chip's own USB port, or
+// with both, and Arduino's Serial is only one of them (UART0 unless "USB CDC On Boot" is on). One
+// firmware file has to talk to all of them, so the runner uses the other port as well.
+#if defined(ESP32)
+#include <soc/soc_caps.h>
+#endif
+#if defined(ESP32) && defined(SOC_USB_SERIAL_JTAG_SUPPORTED) && SOC_USB_SERIAL_JTAG_SUPPORTED && !ARDUINO_USB_CDC_ON_BOOT
+#define VEIN_USB_PORT 1
+#include <HWCDC.h>
+static HWCDC usb_port;
+static vp_magic usb_magic;
+#else
+#define VEIN_USB_PORT 0
+#endif
+
 static bool wire_started = false;
 static bool spi_started = false;
 static vp_magic serial_magic;
@@ -87,11 +102,19 @@ extern "C" int32_t vb_digital_read(uint32_t pin) {
     return digitalRead(pin) == HIGH ? 1 : 0;
 }
 
+// The frequency each pin's PWM runs at, 0 for none.
+static uint32_t pwm_hz[VEIN_PIN_COUNT];
+
 extern "C" int32_t vb_pwm(uint32_t pin, uint32_t freq_hz, uint32_t duty) {
     if (!valid_pin(pin)) return -1;
+    if (duty > 65535) duty = 65535;
+#if defined(ESP32)
+    uint32_t running_hz = pin < VEIN_PIN_COUNT ? pwm_hz[pin] : 0;
+#endif
+    if (pin < VEIN_PIN_COUNT) pwm_hz[pin] = freq_hz;
     if (freq_hz == 0) {
 #if defined(ESP32)
-        ledcDetach(pin);
+        if (running_hz != 0) ledcDetach(pin);
 #else
         analogWrite(pin, 0);
 #endif
@@ -103,9 +126,19 @@ extern "C" int32_t vb_pwm(uint32_t pin, uint32_t freq_hz, uint32_t duty) {
     // LEDC: frequency x 2^bits must stay within its 80 MHz clock.
     uint8_t bits = 14;
     while (bits > 1 && ((uint64_t)freq_hz << bits) > 80000000ull) bits--;
-    analogWriteResolution(pin, bits);
-    analogWriteFrequency(pin, freq_hz);
-    analogWrite(pin, (int)(((uint64_t)duty * ((1u << bits) - 1)) / 65535u));
+    // Not analogWriteFrequency/Resolution: they keep one frequency for all pins, so with a servo at
+    // 50 Hz and an LED at 1 kHz each write put the pin on the other's frequency for a moment and
+    // restarted its timer, which makes a servo twitch. A pin is attached once and then only its duty
+    // changes; pins with the same frequency share a timer, others get one of their own.
+    uint32_t level = (uint32_t)((((uint64_t)duty << bits) + 32767u) / 65535u);  // 0 .. 2^bits, fully on
+    if (running_hz == freq_hz && ledcWrite(pin, level)) return 0;
+    // Not on yet, on at another frequency, or taken since by another use of the pin (pinMode).
+    if (running_hz != 0) ledcDetach(pin);
+    if (!ledcAttach(pin, freq_hz, bits)) {
+        pwm_hz[pin] = 0;
+        return -16;  // EBUSY: no free channel, or no free timer for one more frequency
+    }
+    if (!ledcWrite(pin, level)) return -5;
 #elif defined(ARDUINO_ARCH_RP2040)
     // One frequency for every PWM pin on the Pico.
     analogWriteFreq(freq_hz);
@@ -187,9 +220,26 @@ extern "C" void vb_sleep_us(uint64_t us) {
     if (us % 1000) delayMicroseconds((unsigned int)(us % 1000));
 }
 
+void vein_console_begin(unsigned long baud) {
+#if defined(ESP32)
+    Serial.setRxBufferSize(1024);
+#endif
+    Serial.begin(baud);
+#if VEIN_USB_PORT
+    usb_port.setRxBufferSize(1024);
+    usb_port.setTxBufferSize(1024);  // with no computer attached it keeps the latest lines
+    usb_port.begin();
+    usb_port.setTxTimeoutMs(10);     // a terminal that stopped reading must not hold programs up
+#endif
+}
+
 extern "C" void vb_log(const char* text, uint32_t len) {
     Serial.write((const uint8_t*)text, len);
     Serial.write('\n');
+#if VEIN_USB_PORT
+    usb_port.write((const uint8_t*)text, len);
+    usb_port.write('\n');
+#endif
 #if VEIN_HAS_WIFI
     if (console && console.connected()) {
         console.write((const uint8_t*)text, len);
@@ -265,6 +315,15 @@ extern "C" int vb_poll(void) {
             pending_stream = &Serial;
         }
     }
+#if VEIN_USB_PORT
+    while (!pending_kind && usb_port.available() > 0) {
+        int kind = vp_magic_feed(&usb_magic, (uint8_t)usb_port.read());
+        if (kind) {
+            pending_kind = kind;
+            pending_stream = &usb_port;
+        }
+    }
+#endif
 #if VEIN_HAS_WIFI && !defined(ESP32)
     if (server_started) MDNS.update();  // LEAmDNS answers queries from here
 #endif
@@ -296,6 +355,9 @@ void vein_pending_clear() {
     pending_kind = 0;
     pending_stream = nullptr;
     serial_magic.matched = 0;
+#if VEIN_USB_PORT
+    usb_magic.matched = 0;
+#endif
 }
 
 #if VEIN_HAS_WIFI && !defined(ESP32)
@@ -331,6 +393,9 @@ void vein_net_started(const char* name) {
 
 extern "C" int32_t vb_deep_sleep(uint64_t us) {
     Serial.flush();
+#if VEIN_USB_PORT
+    usb_port.flush();
+#endif
 #if defined(ESP32)
     esp_sleep_enable_timer_wakeup(us);
     esp_deep_sleep_start();  // does not return: the board starts afresh when the timer fires
@@ -502,10 +567,9 @@ extern "C" int32_t vb_ws2812(uint32_t pin, const uint8_t* grb, uint32_t len) {
 #if defined(ESP32)
     if (len == 0) return 0;
     if (pin >= 64) return VEIN_UNSUPPORTED;
-    if (!rmt_ready[pin]) {
-        if (!rmtInit(pin, RMT_TX_MODE, RMT_MEM_NUM_BLOCKS_1, 10000000)) return -5;
-        rmt_ready[pin] = true;
-    }
+    // Does nothing when the pin is set up already; sets it up again if pinMode took it since.
+    if (!rmtInit(pin, RMT_TX_MODE, RMT_MEM_NUM_BLOCKS_1, 10000000)) return -5;
+    rmt_ready[pin] = true;
     size_t n = (size_t)len * 8;
     rmt_data_t* bits = (rmt_data_t*)malloc(n * sizeof(rmt_data_t));
     if (!bits) return -12;
@@ -520,7 +584,13 @@ extern "C" int32_t vb_ws2812(uint32_t pin, const uint8_t* grb, uint32_t len) {
             bits[k].duration1 = one ? 4 : 8;
         }
     }
-    bool ok = rmtWrite(pin, bits, n, RMT_WAIT_FOR_EVER);
+    // 30 us an LED. Not RMT_WAIT_FOR_EVER: if the peripheral never finished, the board would take
+    // no more uploads. Then the channel is given up first, as it still reads from `bits`.
+    bool ok = rmtWrite(pin, bits, n, 100 + len / 50);
+    if (!ok) {
+        rmtDeinit(pin);
+        rmt_ready[pin] = false;
+    }
     free(bits);
     delayMicroseconds(300);  // latch: newer WS2812B need 280 us low
     return ok ? 0 : -5;
@@ -889,6 +959,24 @@ extern "C" int32_t vb_net_status(void) {
 #else
     return 0;
 #endif
+}
+
+// ---- after a program ----
+
+void vein_peripherals_reset() {
+    for (uint32_t pin = 0; pin < VEIN_PIN_COUNT; pin++) {
+        if (pwm_hz[pin] != 0) vb_pwm(pin, 0, 0);
+    }
+#if defined(ESP32)
+    for (uint32_t pin = 0; pin < 64; pin++) {
+        if (rmt_ready[pin]) rmtDeinit(pin);
+        rmt_ready[pin] = false;
+    }
+#endif
+    if (wire_started) Wire.end();
+    wire_started = false;
+    if (spi_started) SPI.end();
+    spi_started = false;
 }
 
 // ---- encoder counters ----

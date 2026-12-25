@@ -1085,6 +1085,11 @@ M3Result ResizeMemory (IM3Runtime io_runtime, IM3Memory memory, u64 i_numPages)
                  numPageBytes > (u64)d_m3MaxLinearMemoryPages * d_m3DefaultMemPageSize);
 #endif
 
+        // vein-runner: the limit may leave the first page short, but growing past it would hand
+        // the program pages that are not there: refuse, so its allocator reports it.
+        _throwif(m3Err_memoryLimitExceeded, io_runtime->memoryLimit and memory->mallocated and
+                                              numPageBytes > (u64)io_runtime->memoryLimit);
+
         // Limit the amount of memory that gets actually allocated
         if (io_runtime->memoryLimit) {
             numPageBytes = M3_MIN(numPageBytes, (u64)io_runtime->memoryLimit);

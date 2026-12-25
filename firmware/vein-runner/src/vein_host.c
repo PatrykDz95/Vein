@@ -330,12 +330,19 @@ void vein_host_set_stack(void* low_end) {
     m3_hostStackBase = low_end;
 }
 
+static uint32_t memory_limit;
+
+void vein_host_set_memory_limit(uint32_t bytes) {
+    memory_limit = bytes;
+}
+
 void vein_host_run(const uint8_t* wasm, size_t len, vein_run_result* out) {
     memset(out, 0, sizeof *out);
     IM3Environment env = m3_NewEnvironment();
     if (!env) { fail(out, VEIN_RUN_BAD_MODULE, "wasm3", "out of memory"); return; }
     IM3Runtime runtime = m3_NewRuntime(env, VEIN_WASM3_STACK, NULL);
     if (!runtime) { fail(out, VEIN_RUN_BAD_MODULE, "wasm3", "out of memory"); m3_FreeEnvironment(env); return; }
+    runtime->memoryLimit = memory_limit;
     IM3Module module = NULL;
     M3Result r = m3_ParseModule(env, &module, wasm, (uint32_t)len);
     if (r) { fail(out, VEIN_RUN_BAD_MODULE, "parse", r); goto done; }
@@ -373,6 +380,10 @@ void vein_host_run(const uint8_t* wasm, size_t len, vein_run_result* out) {
         out->status = VEIN_RUN_TRAP;
         snprintf(out->message, sizeof out->message, "out of wasm3 stack (%u KB): calls nest too deep",
                  (unsigned)(VEIN_WASM3_STACK / 1024));
+    } else if (r == m3Err_trapOutOfBoundsMemoryAccess && memory_limit != 0 && memory_limit < 65536) {
+        out->status = VEIN_RUN_TRAP;
+        snprintf(out->message, sizeof out->message, "out of memory: the program went past the %u KB this board could give it",
+                 (unsigned)(memory_limit / 1024));
     } else if (r) {
         M3ErrorInfo info;
         m3_GetErrorInfo(runtime, &info);

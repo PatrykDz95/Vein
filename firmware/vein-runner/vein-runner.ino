@@ -52,9 +52,10 @@ static uint8_t* receiving = nullptr;
 static bool finished = false;
 
 static void say(const char* a, const char* b = "") {
-    Serial.print("vein: ");
-    Serial.print(a);
-    Serial.println(b);
+    char line[176];
+    int n = snprintf(line, sizeof line, "vein: %s%s", a, b);
+    if (n >= (int)sizeof line) n = (int)sizeof line - 1;
+    if (n > 0) vb_log(line, (uint32_t)n);
 }
 
 static unsigned long free_heap() {
@@ -200,20 +201,17 @@ static bool crashed_last_time() {
 }
 
 void setup() {
-#if defined(ESP32)
-    Serial.setRxBufferSize(1024);
-#endif
-    Serial.begin(VEIN_BAUD);
+    vein_console_begin(VEIN_BAUD);
     unsigned long start = millis();
     while (!Serial && millis() - start < 1500) delay(10);  // boards with native USB
 #if defined(ESP32) || defined(ARDUINO_ARCH_RP2040) || defined(ARDUINO_ARCH_SAMD)
     analogReadResolution(12);
 #endif
-    Serial.println();
-    Serial.print("vein-runner " VEIN_RUNNER_VERSION " ready: ABI 2, programs up to ");
-    Serial.print(VEIN_MAX_PROGRAM / 1024);
-    Serial.print(" KB, free heap ");
-    Serial.println(free_heap());
+    char hello[112];
+    vb_log("", 0);
+    int n = snprintf(hello, sizeof hello, "vein-runner " VEIN_RUNNER_VERSION " ready: ABI 2, programs up to %lu KB, free heap %lu",
+                     (unsigned long)(VEIN_MAX_PROGRAM / 1024), free_heap());
+    if (n > 0) vb_log(hello, (uint32_t)n);
     if (!vein_store_begin(VEIN_MAX_PROGRAM)) say("nowhere to save programs: uploads last until the next reset");
     bool crashed = crashed_last_time();
     // The uploader resets most boards when it opens the port: listen before anything else. Not
@@ -264,6 +262,7 @@ void loop() {
 #endif
     vein_net_reset();  // connections a program left open would use up the pool
     vein_encoders_reset();
+    vein_peripherals_reset();
     say(r.message);
     if (vein_memory_lowest()) {
         snprintf(line, sizeof line, "lowest free memory while it ran: %lu KB", (unsigned long)(vein_memory_lowest() / 1024));
@@ -272,6 +271,11 @@ void loop() {
     if (stack.size) {
         snprintf(line, sizeof line, "C stack: %lu KB used of %lu KB", (unsigned long)((stack.used + 1023) / 1024),
                  (unsigned long)(stack.size / 1024));
+        say(line);
+    }
+    if (stack.memory_limit) {
+        snprintf(line, sizeof line, "RAM is short here: the program had %lu KB of memory instead of 64",
+                 (unsigned long)(stack.memory_limit / 1024));
         say(line);
     }
     if (r.status == VEIN_RUN_TRAP && strstr(r.message, "C stack")) {

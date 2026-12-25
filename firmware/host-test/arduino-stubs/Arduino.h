@@ -44,8 +44,8 @@ class Stream {
 #define ESP_ARDUINO_VERSION_MAJOR 3
 #define SOC_GPIO_PIN_COUNT 40
 #define SET_LOOP_TASK_STACK_SIZE(sz) size_t getArduinoLoopTaskStackSize(void) { return sz; }
-void analogWriteResolution(uint8_t pin, uint8_t bits);
-void analogWriteFrequency(uint8_t pin, uint32_t freq);
+bool ledcAttach(uint8_t pin, uint32_t freq, uint8_t resolution);
+bool ledcWrite(uint8_t pin, uint32_t duty);
 bool ledcDetach(uint8_t pin);
 // FreeRTOS as ESP-IDF has it: stack sizes in bytes.
 typedef void* TaskHandle_t;
@@ -88,6 +88,7 @@ typedef union {
 typedef enum { RMT_RX_MODE, RMT_TX_MODE } rmt_ch_dir_t;
 typedef enum { RMT_MEM_NUM_BLOCKS_1 = 1 } rmt_reserve_memsize_t;
 #define RMT_WAIT_FOR_EVER 0xFFFFFFFF
+bool rmtDeinit(int pin);
 bool rmtInit(int pin, rmt_ch_dir_t channel_direction, rmt_reserve_memsize_t memsize, uint32_t frequency_Hz);
 bool rmtWrite(int pin, rmt_data_t* data, size_t num_rmt_symbols, uint32_t timeout_ms);
 #endif
