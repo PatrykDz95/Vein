@@ -26,3 +26,5 @@ Changes, each marked "vein-runner":
   they need not.)
 - m3_config_platforms.h: no thread-local storage on microcontrollers: arduino-pico cannot link
   it, and the stack base must not be cached between programs.
+- m3_config_platforms.h: on a plain ESP32 with arduino-esp32 older than 4.0 the operations go
+  without IRAM_ATTR (M3_OPS_IN_FLASH): 3.3.13 leaves 11 KB too little IRAM for them.

@@ -207,7 +207,20 @@ typedef int8_t         i8;
 #  include <c_types.h>
 #  define vectorcall   //ICACHE_FLASH_ATTR
 #elif defined(ESP32)
-#  if defined(M3_IN_IRAM)  // the interpreter is in IRAM, attribute not needed
+// vein-runner: arduino-esp32 3.x leaves too little IRAM on a plain ESP32 for every operation
+// (11 KB short on 3.3.13), so there they run from flash, through the cache; 4.0 has room.
+#  if defined(__has_include)
+#    if __has_include("esp_arduino_version.h")
+#      include "esp_arduino_version.h"
+#    endif
+#    if __has_include("sdkconfig.h")
+#      include "sdkconfig.h"
+#    endif
+#  endif
+#  if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR < 4 && defined(CONFIG_IDF_TARGET_ESP32)
+#    define M3_OPS_IN_FLASH 1
+#  endif
+#  if defined(M3_IN_IRAM) || defined(M3_OPS_IN_FLASH)  // in IRAM already, or kept in flash
 #    define vectorcall
 #  else
 #    include "esp_system.h"
