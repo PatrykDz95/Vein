@@ -1,9 +1,9 @@
 namespace vein
 
-// TCP for programs, and the clients built on it in Blood: MQTT 3.1.1 and plain HTTP/1.0. The
-// same code runs on an ESP32 or Pico W (through `vein.Board` and the firmware's Wi-Fi), on a
-// Raspberry Pi or a computer (`vein.HostNet`), and in tests (`vein.BoardSim`). No TLS: this is for
-// brokers and services on your own network.
+// TCP for programs, and the clients built on it in Blood: MQTT 3.1.1 and HTTP/1.0. The same
+// code runs on an ESP32 or Pico W (through `vein.Board` and the firmware's Wi-Fi), on a Raspberry
+// Pi or a computer (`vein.HostNet`), and in tests (`vein.BoardSim`). TLS (`vein.Tls`, for cloud
+// brokers and https) is the firmware's: on boards only, as Blood's std has no TLS client.
 
 /// Bytes from the network as text. ASCII, the usual case, goes through std's small ASCII check;
 /// only other text reaches std's full UTF-8 validator, which is about 55 KB of WebAssembly that
@@ -21,6 +21,18 @@ pub service Net {
     /// the other side has closed and everything has been read.
     fn receive(conn: u32, mut into: std.bytes.Bytes, timeout: std.time.Duration) -> u64 fails { Error };
     fn close(conn: u32);
+}
+
+/// TLS connections, whose handles the same layer's `Net.send`, `Net.receive` and `Net.close`
+/// take. The server's certificate is always checked: against `ca_pem`, one or more PEM
+/// certificates of the authority that signed it (`vein.ISRG_ROOT_X1` for Let's Encrypt). A board
+/// keeps two open at most, about 40 KB of RAM each.
+pub service Tls {
+    /// Connects to `host` on `port` and completes the handshake. Fails `Io { code: 22 }` without
+    /// a PEM certificate, `Io { code: 71 }` when the connection, the handshake or the certificate
+    /// check fails (the board's log says which), `Io { code: 62 }` when a Pico W got no time from
+    /// NTP to check the certificate's dates with, and `Unsupported` off a board.
+    fn open(host: str, port: u16, ca_pem: str, timeout: std.time.Duration) -> u32 fails { Error };
 }
 
 // ---- on a computer or a Raspberry Pi ----
@@ -96,8 +108,9 @@ priv fn host_fd(st: std.sync.Shared<std.sync.Mutex<HostNetState>>, conn: u32) ->
 }
 
 /// `vein.Net` over the operating system's sockets, for a Raspberry Pi, a computer or tests
-/// against real servers. Connections still open when it goes out of scope are closed.
-pub layer HostNet(): Net needs { std.sys.Net, std.sys.Dns, std.sys.Clock } {
+/// against real servers. Connections still open when it goes out of scope are closed. Its `Tls`
+/// fails `Unsupported`: Blood's std has no TLS client yet.
+pub layer HostNet(): Net, Tls needs { std.sys.Net, std.sys.Dns, std.sys.Clock } {
     let st: std.sync.Shared<std.sync.Mutex<HostNetState>> = std.sync.Shared.new_mutex<HostNetState>(HostNetState { fds: [] });
     defer host_net_close_all(st);
     fn connect(host: str, port: u16, timeout: std.time.Duration) -> u32 fails { Error } {
@@ -122,6 +135,9 @@ pub layer HostNet(): Net needs { std.sys.Net, std.sys.Dns, std.sys.Clock } {
             r
         })
         if raw >= 0 { tcp_close_raw(raw) }
+    }
+    fn open(host: str, port: u16, ca_pem: str, timeout: std.time.Duration) -> u32 fails { Error } {
+        fail .Unsupported
     }
 }
 
@@ -191,6 +207,28 @@ pub fn mqtt_connect_packet(client_id: str, keepalive_s: u16) -> Vec<u8> {
     body.push((keepalive_s >> 8).to_u8())
     body.push((keepalive_s & 0xFF).to_u8())
     put_str(mut body, client_id)
+    mqtt_packet(0x10, body.view_of())
+}
+
+/// A user name and password, which cloud brokers such as HiveMQ Cloud ask for. Send them only
+/// over TLS (`Mqtt.connect_tls_login`): MQTT carries them as plain text.
+pub struct MqttLogin {
+    user: str,
+    password: str,
+}
+
+/// The CONNECT packet with a user name and password: flags user name (bit 7) and password
+/// (bit 6), and both after the client id.
+pub fn mqtt_connect_login_packet(client_id: str, keepalive_s: u16, login: MqttLogin) -> Vec<u8> {
+    let body: Vec<u8> = []
+    put_str(mut body, "MQTT")
+    body.push(4)
+    body.push(0xC2)
+    body.push((keepalive_s >> 8).to_u8())
+    body.push((keepalive_s & 0xFF).to_u8())
+    put_str(mut body, client_id)
+    put_str(mut body, login.user)
+    put_str(mut body, login.password)
     mqtt_packet(0x10, body.view_of())
 }
 
@@ -276,10 +314,37 @@ pub fn Mqtt.connect_with_will(host: str, port: u16, client_id: str, keepalive_s:
     mqtt_open(host, port, mqtt_connect_will_packet(client_id, keepalive_s, will))?
 }
 
+/// Connects to the broker over TLS (port 8883 usually), checking its certificate against
+/// `ca_pem` (`vein.ISRG_ROOT_X1` for HiveMQ Cloud and other brokers with Let's Encrypt
+/// certificates). On a board only; fails as `vein.Tls.open` does, or as `Mqtt.connect`.
+pub fn Mqtt.connect_tls(host: str, port: u16, client_id: str, keepalive_s: u16, ca_pem: str) -> Mqtt needs { Net, Tls, std.sys.Clock } fails { Error } {
+    let conn: u32 = Tls.open(host, port, ca_pem, std.time.seconds(10))?
+    mqtt_start(conn, mqtt_connect_packet(client_id, keepalive_s))?
+}
+
+/// `Mqtt.connect_tls` with a user name and password, as HiveMQ Cloud and other hosted brokers
+/// require (port 8883, `vein.ISRG_ROOT_X1`).
+pub fn Mqtt.connect_tls_login(host: str, port: u16, client_id: str, keepalive_s: u16, login: MqttLogin, ca_pem: str) -> Mqtt needs { Net, Tls, std.sys.Clock } fails { Error } {
+    let conn: u32 = Tls.open(host, port, ca_pem, std.time.seconds(10))?
+    mqtt_start(conn, mqtt_connect_login_packet(client_id, keepalive_s, login))?
+}
+
+/// `Mqtt.connect_tls` with a last will, as `Mqtt.connect_with_will`.
+pub fn Mqtt.connect_tls_with_will(host: str, port: u16, client_id: str, keepalive_s: u16, will: MqttWill, ca_pem: str) -> Mqtt needs { Net, Tls, std.sys.Clock } fails { Error } {
+    let conn: u32 = Tls.open(host, port, ca_pem, std.time.seconds(10))?
+    mqtt_start(conn, mqtt_connect_will_packet(client_id, keepalive_s, will))?
+}
+
 /// Opens the connection, sends `connect` and waits for the broker's CONNACK; closes the
 /// connection again if that fails.
 priv fn mqtt_open(host: str, port: u16, connect: Vec<u8>) -> Mqtt needs { Net, std.sys.Clock } fails { Error } {
     let conn: u32 = Net.connect(host, port, std.time.seconds(5))?
+    mqtt_start(conn, connect)?
+}
+
+/// Sends `connect` on the open connection `conn` and waits for the CONNACK; closes it if that
+/// fails.
+priv fn mqtt_start(conn: u32, connect: Vec<u8>) -> Mqtt needs { Net, std.sys.Clock } fails { Error } {
     let m: Mqtt = Mqtt { conn, next_id: 1, inbox: [] }
     let done = try mqtt_handshake(mut m, connect)
     if done is .Err(e) {
@@ -415,6 +480,17 @@ pub fn http_parse(raw: [u8]) -> HttpResponse fails { Error } {
 /// One HTTP request to a plain-HTTP server; reads until the server closes or `timeout` passes.
 pub fn http_request(req: HttpRequest, body: [u8], timeout: std.time.Duration) -> HttpResponse needs { Net, std.sys.Clock } fails { Error } {
     let conn: u32 = Net.connect(req.host, req.port, timeout)?
+    http_exchange(conn, req, body, timeout)?
+}
+
+/// One HTTPS request, the server's certificate checked against `ca_pem`; on a board only.
+pub fn https_request(req: HttpRequest, body: [u8], ca_pem: str, timeout: std.time.Duration) -> HttpResponse needs { Net, Tls, std.sys.Clock } fails { Error } {
+    let conn: u32 = Tls.open(req.host, req.port, ca_pem, timeout)?
+    http_exchange(conn, req, body, timeout)?
+}
+
+/// Sends the request on the open connection `conn`, reads the whole response and closes it.
+priv fn http_exchange(conn: u32, req: HttpRequest, body: [u8], timeout: std.time.Duration) -> HttpResponse needs { Net, std.sys.Clock } fails { Error } {
     let sent = try Net.send(conn, http_request_bytes(req, body).view_of())
     if sent is .Err(e) {
         Net.close(conn)
@@ -448,4 +524,15 @@ pub fn http_get(host: str, port: u16, path: str) -> HttpResponse needs { Net, st
 /// POSTs `body`, labelled `content_type` (such as "application/json").
 pub fn http_post(host: str, port: u16, path: str, content_type: str, body: [u8]) -> HttpResponse needs { Net, std.sys.Clock } fails { Error } {
     http_request(HttpRequest { method: "POST", host: host.clone(), port, path: path.clone(), content_type: content_type.clone() }, body, std.time.seconds(10))?
+}
+
+/// GETs `path` over HTTPS (port 443 usually), checking the server against `ca_pem`.
+pub fn https_get(host: str, port: u16, path: str, ca_pem: str) -> HttpResponse needs { Net, Tls, std.sys.Clock } fails { Error } {
+    let none: [u8; 0] = []
+    https_request(HttpRequest { method: "GET", host: host.clone(), port, path: path.clone(), content_type: "" }, none, ca_pem, std.time.seconds(15))?
+}
+
+/// POSTs `body` over HTTPS, labelled `content_type`, checking the server against `ca_pem`.
+pub fn https_post(host: str, port: u16, path: str, content_type: str, body: [u8], ca_pem: str) -> HttpResponse needs { Net, Tls, std.sys.Clock } fails { Error } {
+    https_request(HttpRequest { method: "POST", host: host.clone(), port, path: path.clone(), content_type: content_type.clone() }, body, ca_pem, std.time.seconds(15))?
 }

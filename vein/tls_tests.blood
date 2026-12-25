@@ -1,0 +1,102 @@
+namespace vein
+
+test "ISRG Root X1 is the certificate its fingerprint says" {
+    let pem: str = vein.ISRG_ROOT_X1
+    assert pem.starts_with("-----BEGIN CERTIFICATE-----\n") && pem.ends_with("-----END CERTIFICATE-----\n")
+    let body: Vec<u8> = []
+    for line in pem.split("\n") {
+        if !line.starts_with("-----") { for i in 0..line.len() { body.push(line.byte(i)) } }
+    }
+    let der: Vec<u8> = std.enc.base64_decode_vec(body.view_of(), .Standard)?
+    let h = std.crypto.Sha256.new()
+    h.update(der.view_of())
+    assert std.enc.hex_32(h.finish()) == "96bcec06264976f37460779acf28c5a7cfe8a3c0aae11a8ffcee05c0bddf08c6"
+}
+
+test "MQTT over TLS on the board: the CA reaches the firmware, the protocol is unchanged" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        let connack: [u8; 4] = [0x20u8, 2u8, 0u8, 0u8]
+        vein.BoardBench.net_reply(connack, false)
+        let m = vein.Mqtt.connect_tls("abc.s1.eu.hivemq.cloud", 8883, "vein", 60, vein.ISRG_ROOT_X1)?
+        assert vein.BoardBench.net_hosts()[0] == "abc.s1.eu.hivemq.cloud:8883"
+        let cas = vein.BoardBench.tls_cas()
+        assert cas.len() == 1 && cas[0] == vein.ISRG_ROOT_X1
+        m.publish("home/temp", b"22.5", false)?
+        let sent = vein.BoardBench.net_sent()
+        // CONNECT is 18 bytes; the PUBLISH follows it, as over plain TCP
+        assert sent[0] == 0x10 && sent[18] == 0x30
+    }
+}
+
+test "MQTT over TLS with a last will" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        let connack: [u8; 4] = [0x20u8, 2u8, 0u8, 0u8]
+        vein.BoardBench.net_reply(connack, false)
+        let will = vein.MqttWill { topic: "garden/status", payload: "offline", retain: true }
+        let _ = vein.Mqtt.connect_tls_with_will("broker.example", 8883, "garden", 60, will, vein.ISRG_ROOT_X1)?
+        let sent = vein.BoardBench.net_sent()
+        // the will flag (0x04) and will retain (0x20) are set in CONNECT's flags byte
+        assert (sent[9] & 0x24) == 0x24
+        assert vein.BoardBench.tls_cas().len() == 1
+    }
+}
+
+test "MQTT CONNECT with a login carries user name and password after the client id" {
+    let p = vein.mqtt_connect_login_packet("v", 60, vein.MqttLogin { user: "u", password: "pw" })
+    // fixed header, 10 bytes of variable header, then client id, user, password: 2+1, 2+1, 2+2
+    assert p[0] == 0x10 && p[1] == 10 + 3 + 3 + 4 && p[9] == 0xC2
+    assert p[15] == 0 && p[16] == 1 && p[17] == 0x75 && p[20] == 0x70 && p[21] == 0x77
+}
+
+test "MQTT over TLS with a login, as a hosted broker wants" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        let connack: [u8; 4] = [0x20u8, 2u8, 0u8, 0u8]
+        vein.BoardBench.net_reply(connack, false)
+        let _ = vein.Mqtt.connect_tls_login("abc.s1.eu.hivemq.cloud", 8883, "vein", 60, vein.MqttLogin { user: "garden", password: "secret" }, vein.ISRG_ROOT_X1)?
+        let sent = vein.BoardBench.net_sent()
+        assert sent[9] == 0xC2
+        assert vein.BoardBench.tls_cas().len() == 1
+    }
+}
+
+test "HTTPS GET goes over TLS and reads the response as HTTP does" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        vein.BoardBench.net_reply(b"HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\n\r\nsecure", true)
+        let r = vein.https_get("api.example.com", 443, "/v1/now", vein.ISRG_ROOT_X1)?
+        assert r.status == 200 && r.text() == "secure"
+        assert vein.BoardBench.net_hosts()[0] == "api.example.com:443"
+        let req: str = std.bytes.to_str(vein.BoardBench.net_sent().view_of()) ?? ""
+        assert req.starts_with("GET /v1/now HTTP/1.0\r\nHost: api.example.com\r\n")
+    }
+}
+
+test "TLS without a PEM certificate fails Io 22 and connects nowhere" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        let empty = try { let _ = vein.Tls.open("broker.example", 8883, "", std.time.seconds(5))?; 0i32 } catch { vein.Error.Io { code } => code, _ => ? }
+        assert empty == 22
+        let junk = try { let _ = vein.Tls.open("broker.example", 8883, "not a certificate", std.time.seconds(5))?; 0i32 } catch { vein.Error.Io { code } => code, _ => ? }
+        assert junk == 22
+        assert vein.BoardBench.net_hosts().is_empty()
+    }
+}
+
+test "TLS fails as TCP does without Wi-Fi or when the connection is refused" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        vein.BoardBench.set_online(false)
+        let off = try { let _ = vein.Mqtt.connect_tls("broker.example", 8883, "vein", 60, vein.ISRG_ROOT_X1)?; false } catch { vein.Error.NoNetwork => true, _ => ? }
+        assert off
+        vein.BoardBench.set_online(true)
+        vein.BoardBench.fail_connects(.Some(vein.Error.Io { code: 71 }))
+        let refused = try { let _ = vein.https_get("api.example.com", 443, "/", vein.ISRG_ROOT_X1)?; 0i32 } catch { vein.Error.Io { code } => code, _ => ? }
+        assert refused == 71
+    }
+}
+
+test "off a board, Tls is Unsupported" {
+    provide { std.sys.Host } {
+        provide { vein.HostNet } {
+            let no = try { let _ = vein.Tls.open("example.com", 443, vein.ISRG_ROOT_X1, std.time.seconds(1))?; false } catch { vein.Error.Unsupported => true, _ => ? }
+            assert no
+        }
+    }
+}

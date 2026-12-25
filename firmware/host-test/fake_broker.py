@@ -4,7 +4,8 @@
     fake_broker.py PORT [COUNT]
 
 Prints "PORT n" once listening, then "CONNECT client-id" (with "will TOPIC PAYLOAD" and
-"(retained)" when the client sets a last will), "PUBLISH topic payload" for each message
+"(retained)" when the client sets a last will, "login USER" and "password of N bytes" when it
+logs in), "PUBLISH topic payload" for each message
 ("PUBLISH (retained) ..." for retained ones), and exits after COUNT publishes (default 3) or
 when the client goes.
 """
@@ -67,6 +68,12 @@ def main():
                     line += ["will", will_topic.decode(), will_payload.decode()]
                     if flags & 0x20:
                         line.append("(retained)")
+                if flags & 0x80:
+                    user, at = field(body, at)
+                    line += ["login", user.decode()]
+                if flags & 0x40:
+                    password, at = field(body, at)
+                    line += ["password of", str(len(password)), "bytes"]
                 print(*line, flush=True)
                 conn.sendall(bytes([0x20, 2, 0, 0]))
             elif kind == 3:  # PUBLISH

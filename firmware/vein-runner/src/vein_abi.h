@@ -34,11 +34,14 @@
     X(vein_board_tcp_recv,      "i(i*ii)",    h_tcp_recv)      \
     X(vein_board_tcp_close,     "v(i)",       h_tcp_close)     \
     X(vein_board_net_status,    "i()",        h_net_status)    \
+    X(vein_board_tls_connect,   "i(*iii*i)",  h_tls_connect)   \
     X(vein_board_deep_sleep,    "i(I)",       h_deep_sleep)    \
     X(vein_board_wake_reason,   "i()",        h_wake_reason)
 
 // Negative results the program understands (Vein's Error): -1 nothing came, -2 no network,
-// -3 unknown host, -4 connection closed, -38 not supported on this board.
+// -3 unknown host, -4 connection closed, -38 not supported on this board. Other negatives are
+// errno values: for a TLS connect, -22 no CA given, -24 no TLS slot free, -12 not enough memory,
+// -62 no time from NTP to check certificates with, -71 the connection or its handshake failed.
 #define VEIN_NONE -1
 #define VEIN_NO_NETWORK -2
 #define VEIN_UNKNOWN_HOST -3

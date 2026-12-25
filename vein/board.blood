@@ -55,6 +55,11 @@ pub shareable service BoardHal {
     /// Bytes read, 0 on timeout, -4 once closed and drained.
     fn tcp_recv(conn: u32, mut into: [u8], timeout_ms: u32) -> i32;
     fn tcp_close(conn: u32);
+    /// Opens a TLS connection, checking the server's certificate against `ca` (PEM): a handle
+    /// that `tcp_send`, `tcp_recv` and `tcp_close` take, or a negative code as for `tcp_connect`
+    /// (-22: no PEM certificate in `ca`, -24: no TLS slot free, -12: not enough memory, -62: no
+    /// time to check certificates with, -71: the connection or its handshake failed).
+    fn tls_connect(host: [u8], port: u32, timeout_ms: u32, ca: [u8]) -> i32;
     /// 1 when the board is on a network.
     fn net_status() -> i32;
     /// Deep sleep for `us` microseconds: the board powers down and starts afresh when it wakes.
@@ -90,6 +95,7 @@ pub shareable extern service BoardSys {
     fn tcp_send(conn: u32, bytes: [u8]) -> i32 = "vein_board_tcp_send";
     fn tcp_recv(conn: u32, mut into: [u8], timeout_ms: u32) -> i32 = "vein_board_tcp_recv";
     fn tcp_close(conn: u32) = "vein_board_tcp_close";
+    fn tls_connect(host: [u8], port: u32, timeout_ms: u32, ca: [u8]) -> i32 = "vein_board_tls_connect";
     fn net_status() -> i32 = "vein_board_net_status";
     fn deep_sleep(us: i64) -> i32 = "vein_board_deep_sleep";
     fn wake_reason() -> i32 = "vein_board_wake_reason";
@@ -120,6 +126,7 @@ pub layer BoardImports(): BoardHal needs { BoardSys } {
     fn tcp_send(conn: u32, bytes: [u8]) -> i32 { BoardSys.tcp_send(conn, bytes) }
     fn tcp_recv(conn: u32, mut into: [u8], timeout_ms: u32) -> i32 { BoardSys.tcp_recv(conn, mut into, timeout_ms) }
     fn tcp_close(conn: u32) { BoardSys.tcp_close(conn) }
+    fn tls_connect(host: [u8], port: u32, timeout_ms: u32, ca: [u8]) -> i32 { BoardSys.tls_connect(host, port, timeout_ms, ca) }
     fn net_status() -> i32 { BoardSys.net_status() }
     fn deep_sleep(us: i64) -> i32 { BoardSys.deep_sleep(us) }
     fn wake_reason() -> i32 { BoardSys.wake_reason() }
@@ -276,10 +283,10 @@ priv fn i2c_status(addr: u8, status: i32) fails { Error } {
 }
 
 /// Everything the board the program runs on can do, over `BoardHal`: pins, PWM, I2C, ADC,
-/// pulse timing, DHT sensors, WS2812 strips, 1-Wire and TCP. Pin numbers are the board's GPIO
-/// numbers. Edges are polled by the firmware about once a millisecond, so a pulse shorter than
-/// that can be missed by `wait_edge` (use `Pulse.measure` for short pulses).
-pub layer Board(): Gpio, Pwm, I2c, Adc, Pulse, Dht, LedStrip, OneWire, Net needs { BoardHal } {
+/// pulse timing, DHT sensors, WS2812 strips, 1-Wire, TCP and TLS. Pin numbers are the board's
+/// GPIO numbers. Edges are polled by the firmware about once a millisecond, so a pulse shorter
+/// than that can be missed by `wait_edge` (use `Pulse.measure` for short pulses).
+pub layer Board(): Gpio, Pwm, I2c, Adc, Pulse, Dht, LedStrip, OneWire, Net, Tls needs { BoardHal } {
     let st: std.sync.Shared<McuModes> = modes_new();
     fn set(line: u32, high: bool) fails { Error } {
         board_pin(line)?
@@ -393,6 +400,12 @@ pub layer Board(): Gpio, Pwm, I2c, Adc, Pulse, Dht, LedStrip, OneWire, Net needs
         n.to_u64()
     }
     fn close(conn: u32) { BoardHal.tcp_close(conn) }
+    fn open(host: str, port: u16, ca_pem: str, timeout: std.time.Duration) -> u32 fails { Error } {
+        if ca_pem.len() == 0 { fail .Io { code: 22 } }
+        let h: i32 = BoardHal.tls_connect(host, port.to_u32(), timeout_ms(timeout), ca_pem)
+        if h < 0 { fail board_code(h) }
+        h.to_u32()
+    }
 }
 
 /// SPI on the board, one device: chip select `cs`, clock `speed_hz`, clock mode 0-3.

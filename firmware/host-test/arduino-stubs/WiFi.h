@@ -37,3 +37,11 @@ class WiFiClass {
     int hostByName(const char* host, IPAddress& ip);
 };
 extern WiFiClass WiFi;
+#if !defined(ESP32)
+// arduino-pico's SNTP client.
+class NTPClass {
+  public:
+    bool begin(const char* server1, const char* server2, int timeout = 3600);
+};
+extern NTPClass NTP;
+#endif

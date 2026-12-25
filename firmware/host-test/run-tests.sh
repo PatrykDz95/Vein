@@ -11,7 +11,7 @@ trap 'rm -rf "$out"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 expect() { grep -qF -- "$2" "$1" || { cat "$1" >&2; fail "expected '$2' in $(basename "$1")"; }; }
 
-for p in mcublink mculamp mcuweather mcuparking mcunet mcutoggle; do
+for p in mcublink mculamp mcuweather mcuparking mcunet mcutoggle mcucloud; do
     "$root/tools/build-mcu.sh" "$p.vein_main" "$out/$p.wasm" > /dev/null
 done
 # wasm3 compiles what a program calls, so its size shows up several times over in RAM. The MQTT
@@ -125,6 +125,18 @@ expect "$out/broker.txt" 'PUBLISH (retained) homeassistant/sensor/vein_weather/t
 expect "$out/broker.txt" "PUBLISH (retained) homeassistant/sensor/vein_weather/humidity/config"
 expect "$out/broker.txt" 'PUBLISH vein/weather {"temperature":25.08,"pressure":1006.53,"humidity":54.9}'
 expect "$out/broker.txt" "DONE 7"
+# The hosted-broker program: TLS (plain TCP in the sim, which says what a board would check the
+# server against), a login, then readings.
+python3 "$here/fake_broker.py" 18889 3 > "$out/cloud-broker.txt" 2>&1 &
+broker=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q '^PORT ' "$out/cloud-broker.txt" && break; sleep 0.3; done
+"$out/vein-sim" --bme280 --connect-to 127.0.0.1:18889 --stop-after 40000 "$out/mcucloud.wasm" > "$out/cloud.txt" || true
+wait "$broker" || true
+expect "$out/cloud.txt" "tls: your-cluster.s1.eu.hivemq.cloud:8883 with a CA of 1939 bytes"
+expect "$out/cloud.txt" "log: mqtt: connected to your-cluster.s1.eu.hivemq.cloud over TLS"
+expect "$out/cloud-broker.txt" "CONNECT vein-garden login vein password of 9 bytes"
+expect "$out/cloud-broker.txt" 'PUBLISH vein/garden {"temperature":25.08,"pressure":1006.53}'
+expect "$out/cloud-broker.txt" "DONE 3"
 "$out/vein-sim" --bme280 --offline --stop-after 40000 "$out/mcunet.wasm" > "$out/mqtt-offline.txt" || true
 expect "$out/mqtt-offline.txt" "log: mqtt: no Wi-Fi; set it once with: tools/mcu wifi PORT SSID PASSWORD"
 

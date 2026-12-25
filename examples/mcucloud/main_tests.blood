@@ -1,0 +1,39 @@
+namespace mcucloud
+
+test "readings go to the hosted broker over TLS, logged in" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        vein.BoardBench.attach_i2c(0x76, 256)
+        vein.BoardBench.poke_i2c(0x76, 0xD0, 0x60)
+        // CONNACK, then an answer to each of the two pings.
+        let replies: [u8; 8] = [0x20u8, 2u8, 0u8, 0u8, 0xD0u8, 0u8, 0xD0u8, 0u8]
+        vein.BoardBench.net_reply(replies, false)
+        assert publish(2, std.time.seconds(10))? == 2
+        assert vein.BoardBench.net_hosts()[0] == "your-cluster.s1.eu.hivemq.cloud:8883"
+        let cas = vein.BoardBench.tls_cas()
+        assert cas.len() == 1 && cas[0] == vein.ISRG_ROOT_X1
+        let sent = vein.BoardBench.net_sent()
+        // CONNECT with user name and password (flags 0xC2), then the readings.
+        assert sent[0] == 0x10 && sent[9] == 0xC2
+        assert has(sent.view_of(), "change-me") && has(sent.view_of(), "\"temperature\":")
+    }
+}
+
+test "JSON of a reading" {
+    let r = vein.Bme280Reading { centi_celsius: 2241, pascals: 100312, milli_percent: .None }
+    assert json(r) == "{\"temperature\":22.41,\"pressure\":1003.12}"
+}
+
+priv fn has(hay: [u8], needle: [u8]) -> bool {
+    if needle.len > hay.len { return false }
+    for i in 0..(hay.len - needle.len + 1) {
+        let same: bool = true
+        for j in 0..needle.len {
+            if hay[i + j] != needle[j] {
+                same = false
+                break
+            }
+        }
+        if same { return true }
+    }
+    false
+}

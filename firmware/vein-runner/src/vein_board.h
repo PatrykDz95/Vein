@@ -54,6 +54,10 @@ int32_t vb_tcp_connect(const char* host, uint32_t host_len, uint32_t port, uint3
 int32_t vb_tcp_send(uint32_t conn, const uint8_t* bytes, uint32_t len);
 int32_t vb_tcp_recv(uint32_t conn, uint8_t* into, uint32_t cap, uint32_t timeout_ms);
 void vb_tcp_close(uint32_t conn);
+// TLS over the board's network, checking the server's certificate against `ca` (PEM, one or more
+// certificates; required). Returns a handle that vb_tcp_send/recv/close take, like a TCP one.
+int32_t vb_tls_connect(const char* host, uint32_t host_len, uint32_t port, uint32_t timeout_ms,
+                       const char* ca, uint32_t ca_len);
 // 1 on a network, 0 not.
 int32_t vb_net_status(void);
 
