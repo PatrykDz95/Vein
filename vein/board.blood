@@ -182,33 +182,62 @@ priv const BOARD_OUTPUT: u32 = 1
 priv const BOARD_INPUT_PULLUP: u32 = 2
 priv const BOARD_INPUT_PULLDOWN: u32 = 3
 
-priv struct McuState {
-    modes: Vec<u32>,
+/// The mode Vein last set on each of the `BOARD_PINS` pins, four bits each (0xF: none yet),
+/// sixteen to an atomic word. A board runs one program on one thread, and a `Mutex` here pulled
+/// std's whole thread pool in for its wait path: about 45 KB of WebAssembly, which wasm3 compiles
+/// into RAM.
+priv struct McuModes {
+    words: [std.sync.Atomic<u64>; 8],
+}
+
+priv const MODES_NONE: u64 = 0xFFFF_FFFF_FFFF_FFFF
+
+priv fn modes_new() -> std.sync.Shared<McuModes> {
+    std.sync.Shared.new<McuModes>(McuModes { words: [
+        std.sync.Atomic.new<u64>(MODES_NONE), std.sync.Atomic.new<u64>(MODES_NONE),
+        std.sync.Atomic.new<u64>(MODES_NONE), std.sync.Atomic.new<u64>(MODES_NONE),
+        std.sync.Atomic.new<u64>(MODES_NONE), std.sync.Atomic.new<u64>(MODES_NONE),
+        std.sync.Atomic.new<u64>(MODES_NONE), std.sync.Atomic.new<u64>(MODES_NONE),
+    ] })
+}
+
+/// The mode Vein last set on `pin` (checked against `BOARD_PINS`), or `MODE_NONE`.
+priv fn mode_of(st: std.sync.Shared<McuModes>, pin: u32) -> u32 {
+    std.sync.Shared.with<McuModes, u32>(st, |w: McuModes| -> u32 {
+        let word: u64 = w.words[(pin / 16).to_u64()].load(.Relaxed)
+        let v: u64 = (word >> ((pin % 16) * 4).to_u64()) & 0xF
+        if v == 0xF { MODE_NONE } else { v.to_u32() }
+    })
+}
+
+/// Notes `mode` (or `MODE_NONE`) as `pin`'s.
+priv fn set_mode_of(st: std.sync.Shared<McuModes>, pin: u32, mode: u32) {
+    std.sync.Shared.with<McuModes, ()>(st, |w: McuModes| {
+        let i: u64 = (pin / 16).to_u64()
+        let shift: u64 = ((pin % 16) * 4).to_u64()
+        let old: u64 = w.words[i].load(.Relaxed)
+        w.words[i].store((old & ((0xFu64 << shift) ^ MODES_NONE)) | ((mode & 0xF).to_u64() << shift), .Relaxed)
+    })
 }
 
 priv fn board_pin(pin: u32) fails { Error } {
     if pin.to_u64() >= BOARD_PINS { fail .BadLine { line: pin } }
 }
 
-priv fn board_mode(st: std.sync.Shared<std.sync.Mutex<McuState>>, pin: u32, mode: u32) needs { BoardHal } fails { Error } {
-    let changed: bool = std.sync.Shared.with_mutex<McuState, bool>(st, |mut s: McuState| -> bool {
-        let i: u64 = pin.to_u64()
-        if s.modes[i] == mode { return false }
-        s.modes[i] = mode
-        true
-    })
-    if !changed { return }
+priv fn board_mode(st: std.sync.Shared<McuModes>, pin: u32, mode: u32) needs { BoardHal } fails { Error } {
+    if mode_of(st, pin) == mode { return }
+    set_mode_of(st, pin, mode)
     let code: i32 = BoardHal.pin_mode(pin, mode)
     if code < 0 {
-        std.sync.Shared.with_mutex<McuState, ()>(st, |mut s: McuState| { s.modes[pin.to_u64()] = MODE_NONE })
+        set_mode_of(st, pin, MODE_NONE)
         if code == -38 { fail .Unsupported }
         fail .BadLine { line: pin }
     }
 }
 
 /// Makes `pin` an input unless it already is one (with whatever pull it was given).
-priv fn board_input(st: std.sync.Shared<std.sync.Mutex<McuState>>, pin: u32) needs { BoardHal } fails { Error } {
-    let mode: u32 = std.sync.Shared.with_mutex<McuState, u32>(st, |mut s: McuState| -> u32 { s.modes[pin.to_u64()] })
+priv fn board_input(st: std.sync.Shared<McuModes>, pin: u32) needs { BoardHal } fails { Error } {
+    let mode: u32 = mode_of(st, pin)
     if mode == MODE_NONE || mode == BOARD_OUTPUT { board_mode(st, pin, BOARD_INPUT)? }
 }
 
@@ -251,7 +280,7 @@ priv fn i2c_status(addr: u8, status: i32) fails { Error } {
 /// numbers. Edges are polled by the firmware about once a millisecond, so a pulse shorter than
 /// that can be missed by `wait_edge` (use `Pulse.measure` for short pulses).
 pub layer Board(): Gpio, Pwm, I2c, Adc, Pulse, Dht, LedStrip, OneWire, Net needs { BoardHal } {
-    let st: std.sync.Shared<std.sync.Mutex<McuState>> = std.sync.Shared.new_mutex<McuState>(McuState { modes: Vec.filled<u32>(BOARD_PINS, MODE_NONE) });
+    let st: std.sync.Shared<McuModes> = modes_new();
     fn set(line: u32, high: bool) fails { Error } {
         board_pin(line)?
         board_mode(st, line, BOARD_OUTPUT)?
@@ -319,20 +348,20 @@ pub layer Board(): Gpio, Pwm, I2c, Adc, Pulse, Dht, LedStrip, OneWire, Net needs
         board_pin(pin)?
         if into.len() < 5 { fail .Io { code: 22 } }
         // The firmware drives the pin itself; forget the mode Vein last set.
-        std.sync.Shared.with_mutex<McuState, ()>(st, |mut s: McuState| { s.modes[pin.to_u64()] = MODE_NONE })
+        set_mode_of(st, pin, MODE_NONE)
         let code: i32 = BoardHal.dht(pin, match model { .Dht11 => 11u32, .Dht22 => 22u32 }, mut into)
         if code == -1 { fail .NoAck { addr: 0 } }
         if code < 0 { fail board_code(code) }
     }
     fn show(pin: u32, grb: [u8]) fails { Error } {
         board_pin(pin)?
-        std.sync.Shared.with_mutex<McuState, ()>(st, |mut s: McuState| { s.modes[pin.to_u64()] = MODE_NONE })
+        set_mode_of(st, pin, MODE_NONE)
         let code: i32 = BoardHal.ws2812(pin, grb)
         if code < 0 { fail board_code(code) }
     }
     fn bus_reset(pin: u32) -> bool fails { Error } {
         board_pin(pin)?
-        std.sync.Shared.with_mutex<McuState, ()>(st, |mut s: McuState| { s.modes[pin.to_u64()] = MODE_NONE })
+        set_mode_of(st, pin, MODE_NONE)
         let code: i32 = BoardHal.ow_reset(pin)
         if code < 0 { fail board_code(code) }
         code == 1
