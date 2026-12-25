@@ -866,3 +866,252 @@ extern "C" int32_t vb_net_status(void) {
     return 0;
 #endif
 }
+
+// ---- encoder counters ----
+//
+// A quadrature encoder counted in hardware, every change of A and B (x4), so a knob turned fast
+// loses nothing between the program's reads. ESP32, ESP32-S3 and C6: the pulse counter (PCNT),
+// two channels as in ESP-IDF's rotary encoder example, with a 1 us glitch filter, and the
+// driver accumulating past the unit's 16-bit limits. Pico: the pico-examples quadrature encoder
+// PIO program, which needs A and B on neighbouring pins. Elsewhere (the ESP32-C3 has no PCNT)
+// the program polls the pins instead.
+
+#if defined(ESP32)
+#include <soc/soc_caps.h>
+#if SOC_PCNT_SUPPORTED && __has_include(<driver/pulse_cnt.h>)
+#include <driver/gpio.h>
+#include <driver/pulse_cnt.h>
+#include <esp_idf_version.h>
+#define VEIN_ENC_PCNT 1
+#endif
+#elif defined(ARDUINO_ARCH_RP2040)
+#include <hardware/gpio.h>
+#include <hardware/pio.h>
+#define VEIN_ENC_PIO 1
+#endif
+
+#if defined(VEIN_ENC_PCNT) || defined(VEIN_ENC_PIO)
+#define VEIN_ENC_MAX 4
+
+struct VeinEncoder {
+    bool used;
+    uint32_t a, b;
+#if defined(VEIN_ENC_PCNT)
+    pcnt_unit_handle_t unit;
+    pcnt_channel_handle_t chan_a, chan_b;
+#else
+    PIO pio;
+    int pio_index;
+    int sm;
+    int sign;  // the program counts up when the higher pin leads; Vein counts up when A does
+#endif
+};
+static VeinEncoder encoders[VEIN_ENC_MAX];
+
+#if defined(VEIN_ENC_PCNT)
+// Within the unit's 16 bits; the driver carries the count on past it (accum_count).
+#define VEIN_PCNT_LIMIT 30000
+
+static void enc_free(VeinEncoder& e) {
+    if (e.unit) {
+        pcnt_unit_stop(e.unit);
+        pcnt_unit_disable(e.unit);
+        if (e.chan_a) pcnt_del_channel(e.chan_a);
+        if (e.chan_b) pcnt_del_channel(e.chan_b);
+        pcnt_del_unit(e.unit);
+    }
+    e = VeinEncoder();
+}
+
+static int32_t enc_start(VeinEncoder& e, uint32_t a, uint32_t b) {
+    pcnt_unit_config_t unit = {};
+    unit.low_limit = -VEIN_PCNT_LIMIT;
+    unit.high_limit = VEIN_PCNT_LIMIT;
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 1, 0)
+    unit.flags.accum_count = 1;
+#endif
+    if (pcnt_new_unit(&unit, &e.unit) != ESP_OK) {
+        e.unit = nullptr;
+        return -16;  // EBUSY: every unit is taken
+    }
+    pcnt_glitch_filter_config_t filter = {};
+    filter.max_glitch_ns = 1000;
+    pcnt_unit_set_glitch_filter(e.unit, &filter);
+    // A's edges counted with B's level, and B's with A's: up when A leads.
+    pcnt_chan_config_t on_a = {};
+    on_a.edge_gpio_num = (int)a;
+    on_a.level_gpio_num = (int)b;
+    pcnt_chan_config_t on_b = {};
+    on_b.edge_gpio_num = (int)b;
+    on_b.level_gpio_num = (int)a;
+    if (pcnt_new_channel(e.unit, &on_a, &e.chan_a) != ESP_OK || pcnt_new_channel(e.unit, &on_b, &e.chan_b) != ESP_OK) {
+        enc_free(e);
+        return -22;
+    }
+    pcnt_channel_set_edge_action(e.chan_a, PCNT_CHANNEL_EDGE_ACTION_DECREASE, PCNT_CHANNEL_EDGE_ACTION_INCREASE);
+    pcnt_channel_set_level_action(e.chan_a, PCNT_CHANNEL_LEVEL_ACTION_KEEP, PCNT_CHANNEL_LEVEL_ACTION_INVERSE);
+    pcnt_channel_set_edge_action(e.chan_b, PCNT_CHANNEL_EDGE_ACTION_INCREASE, PCNT_CHANNEL_EDGE_ACTION_DECREASE);
+    pcnt_channel_set_level_action(e.chan_b, PCNT_CHANNEL_LEVEL_ACTION_KEEP, PCNT_CHANNEL_LEVEL_ACTION_INVERSE);
+    // Watch points at the limits are what let the driver accumulate.
+    pcnt_unit_add_watch_point(e.unit, VEIN_PCNT_LIMIT);
+    pcnt_unit_add_watch_point(e.unit, -VEIN_PCNT_LIMIT);
+    gpio_pullup_en((gpio_num_t)a);
+    gpio_pullup_en((gpio_num_t)b);
+    if (pcnt_unit_enable(e.unit) != ESP_OK || pcnt_unit_clear_count(e.unit) != ESP_OK || pcnt_unit_start(e.unit) != ESP_OK) {
+        enc_free(e);
+        return -5;
+    }
+    return 0;
+}
+
+static int64_t enc_read(VeinEncoder& e) {
+    int count = 0;
+    pcnt_unit_get_count(e.unit, &count);
+    return count;
+}
+#else
+// pico-examples, pio/quadrature_encoder/quadrature_encoder.pio (Raspberry Pi, BSD-3-Clause),
+// assembled. It must sit at address 0: `mov pc, isr` jumps into the table at 0-15 with the old
+// and new pin states (old << 2 | new). Y holds the count, pushed to the RX FIFO without blocking
+// on every loop.
+static const uint16_t quad_code[24] = {
+    0x000f,  //  0: jmp    15          (state 00, read 00)
+    0x000e,  //  1: jmp    14          (00 -> 01: decrement)
+    0x0015,  //  2: jmp    21          (00 -> 10: increment)
+    0x000f,  //  3: jmp    15
+    0x0015,  //  4: jmp    21          (01 -> 00)
+    0x000f,  //  5: jmp    15
+    0x000f,  //  6: jmp    15
+    0x000e,  //  7: jmp    14          (01 -> 11)
+    0x000e,  //  8: jmp    14          (10 -> 00)
+    0x000f,  //  9: jmp    15
+    0x000f,  // 10: jmp    15
+    0x0015,  // 11: jmp    21          (10 -> 11)
+    0x000f,  // 12: jmp    15
+    0x0015,  // 13: jmp    21          (11 -> 01)
+    0x008f,  // 14: jmp    y--, 15     (11 -> 10; decrement)
+    0xa0c2,  // 15: mov    isr, y      (.wrap_target)
+    0x8000,  // 16: push   noblock
+    0x60c2,  // 17: out    isr, 2
+    0x4002,  // 18: in     pins, 2
+    0xa0e6,  // 19: mov    osr, isr
+    0xa0a6,  // 20: mov    pc, isr
+    0xa04a,  // 21: mov    y, !y       (increment: negate, decrement, negate)
+    0x0097,  // 22: jmp    y--, 23
+    0xa04a,  // 23: mov    y, !y       (.wrap)
+};
+static pio_program_t quad_program;  // filled in on first use
+static int quad_users[NUM_PIOS];
+
+static int32_t enc_start(VeinEncoder& e, uint32_t a, uint32_t b) {
+    if (a >= NUM_BANK0_GPIOS || b >= NUM_BANK0_GPIOS) return VEIN_UNSUPPORTED;
+    // `in pins, 2` reads the pin at `base` as bit 0: with B above A the program counts down when
+    // A leads, with A above B up.
+    uint base;
+    int sign;
+    if (b == a + 1) {
+        base = a;
+        sign = -1;
+    } else if (a == b + 1) {
+        base = b;
+        sign = 1;
+    } else {
+        return VEIN_UNSUPPORTED;
+    }
+    quad_program.instructions = quad_code;
+    quad_program.length = 24;
+    quad_program.origin = 0;
+    PIO pios[] = {
+        pio0, pio1,
+#if NUM_PIOS > 2
+        pio2,
+#endif
+    };
+    for (int i = 0; i < (int)(sizeof pios / sizeof pios[0]); i++) {
+        PIO pio = pios[i];
+        if (quad_users[i] == 0 && !pio_can_add_program(pio, &quad_program)) continue;
+        int sm = pio_claim_unused_sm(pio, false);
+        if (sm < 0) continue;
+        if (quad_users[i] == 0) pio_add_program(pio, &quad_program);
+        quad_users[i]++;
+        pio_sm_set_consecutive_pindirs(pio, (uint)sm, base, 2, false);
+        pio_gpio_init(pio, base);
+        pio_gpio_init(pio, base + 1);
+        gpio_pull_up(base);
+        gpio_pull_up(base + 1);
+        pio_sm_config c = pio_get_default_sm_config();
+        sm_config_set_wrap(&c, 15, 23);
+        sm_config_set_in_pins(&c, base);
+        sm_config_set_in_shift(&c, false, false, 32);  // left, no autopush
+        sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_NONE);
+        sm_config_set_clkdiv(&c, 1.0f);  // sampling at the system clock: up to sysclk / 10 changes a second
+        pio_sm_init(pio, (uint)sm, 0, &c);
+        pio_sm_set_enabled(pio, (uint)sm, true);
+        e.pio = pio;
+        e.pio_index = i;
+        e.sm = sm;
+        e.sign = sign;
+        return 0;
+    }
+    return -16;  // EBUSY: no PIO with a free state machine and room at address 0
+}
+
+static void enc_free(VeinEncoder& e) {
+    if (e.pio) {
+        pio_sm_set_enabled(e.pio, (uint)e.sm, false);
+        pio_sm_unclaim(e.pio, (uint)e.sm);
+        if (--quad_users[e.pio_index] == 0) pio_remove_program(e.pio, &quad_program, 0);
+    }
+    e = VeinEncoder();
+}
+
+// Drains the FIFO and takes one fresh push, as the example's quadrature_encoder_get_count does.
+static int64_t enc_read(VeinEncoder& e) {
+    uint n = pio_sm_get_rx_fifo_level(e.pio, (uint)e.sm) + 1;
+    uint32_t v = 0;
+    while (n-- > 0) v = pio_sm_get_blocking(e.pio, (uint)e.sm);
+    return (int64_t)e.sign * (int64_t)(int32_t)v;
+}
+#endif
+#endif
+
+extern "C" int32_t vb_encoder_open(uint32_t a, uint32_t b) {
+#if defined(VEIN_ENC_PCNT) || defined(VEIN_ENC_PIO)
+    if (a == b || !valid_pin(a) || !valid_pin(b)) return -22;
+    int slot = -1;
+    for (int i = 0; i < VEIN_ENC_MAX; i++) {
+        if (encoders[i].used && encoders[i].a == a && encoders[i].b == b) return i;
+        if (!encoders[i].used && slot < 0) slot = i;
+    }
+    if (slot < 0) return -16;
+    VeinEncoder e = VeinEncoder();
+    int32_t r = enc_start(e, a, b);
+    if (r < 0) return r;
+    e.used = true;
+    e.a = a;
+    e.b = b;
+    encoders[slot] = e;
+    return slot;
+#else
+    (void)a; (void)b;
+    return VEIN_UNSUPPORTED;
+#endif
+}
+
+extern "C" int64_t vb_encoder_count(uint32_t handle) {
+#if defined(VEIN_ENC_PCNT) || defined(VEIN_ENC_PIO)
+    if (handle >= VEIN_ENC_MAX || !encoders[handle].used) return 0;
+    return enc_read(encoders[handle]);
+#else
+    (void)handle;
+    return 0;
+#endif
+}
+
+void vein_encoders_reset() {
+#if defined(VEIN_ENC_PCNT) || defined(VEIN_ENC_PIO)
+    for (int i = 0; i < VEIN_ENC_MAX; i++) {
+        if (encoders[i].used) enc_free(encoders[i]);
+    }
+#endif
+}

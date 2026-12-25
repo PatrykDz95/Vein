@@ -263,6 +263,7 @@ void loop() {
     vein_running = 0;
 #endif
     vein_net_reset();  // connections a program left open would use up the pool
+    vein_encoders_reset();
     say(r.message);
     if (vein_memory_lowest()) {
         snprintf(line, sizeof line, "lowest free memory while it ran: %lu KB", (unsigned long)(vein_memory_lowest() / 1024));

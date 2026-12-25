@@ -40,6 +40,13 @@ expect "$out/blink.txt" "[    2.000s] GPIO 2 -> 1"
     --stop-after 3000 "$out/mcuknob.wasm" > "$out/knob.txt"
 expect "$out/knob.txt" "[    1.010s] PWM 13: 50 Hz, duty 5095/65535"
 expect "$out/knob.txt" "[    2.500s] PWM 13: 50 Hz, duty 4915/65535"
+# It counts the knob with the board's hardware counter, through the firmware's imports: a click
+# whose four changes all land within one millisecond, too fast for polling to see any of them,
+# still turns the servo.
+expect "$out/knob.txt" "encoder counter 0 on GPIO 18 and 19"
+"$out/vein-sim" --at 1000:18=0 --at 1000:19=0 --at 1000:18=1 --at 1000:19=1 --stop-after 1500 \
+    "$out/mcuknob.wasm" > "$out/knob-fast.txt"
+expect "$out/knob-fast.txt" "[    1.000s] PWM 13: 50 Hz, duty 5095/65535"
 
 # The tutorial's program: the pull-up holds the button high until the scripted click.
 "$out/vein-sim" --at 1000:4=0 --at 1100:4=1 --at 2000:4=0 --at 2100:4=1 --stop-after 3000 "$out/mcutoggle.wasm" > "$out/toggle.txt"

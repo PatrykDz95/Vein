@@ -16,9 +16,32 @@ namespace vein
 // Wiring: A and B to two GPIO pins, C (or GND) to ground; `poll` turns on the pins' pull-ups (a
 // KY-040 has its own as well). If it counts the wrong way, swap A and B.
 //
-// The encoder is read by polling, so a knob turned faster than the polls can lose steps: poll
-// every millisecond or so (a KY-040 turned briskly changes every 2-3 ms). Counting with pin
-// interrupts, or the ESP32's pulse counter, in the firmware is not there yet.
+// `poll` and `track` read the pins, so a knob turned faster than the polls can lose steps: poll
+// every millisecond or so (a KY-040 turned briskly changes every 2-3 ms). `read` and `wait` use
+// the board's hardware counter instead where it has one (`QuadCounter`: the pulse counter on an
+// ESP32, ESP32-S3 or C6, a PIO state machine on a Pico), which counts every change as it happens,
+// however long between reads; elsewhere they poll as `poll` and `track` do.
+//
+//   let e = vein.Encoder.new(18, 19)
+//   loop {
+//       let turned: i32 = e.wait(std.time.millis(20))?   // counted in hardware where it can be
+//       ...
+//   }
+
+/// A hardware counter for a quadrature encoder: it counts every change of A and B as it happens,
+/// so nothing is lost between reads. `Board` provides it, with the pulse counter (PCNT) on an
+/// ESP32, ESP32-S3 or C6 and a PIO state machine on a Pico; `Encoder.read` and `Encoder.wait` use
+/// it where the board has one.
+pub service QuadCounter {
+    /// Starts counting the encoder with A on `a` and B on `b`, the pins' pull-ups on, and returns
+    /// a handle for `count`; the same pins again give the same counter. Fails `Unsupported` where
+    /// the board cannot (an ESP32-C3; a Pico unless A and B are neighbouring pins), `Busy` when
+    /// every counter is taken.
+    fn attach(a: u32, b: u32) -> u32 fails { Error };
+    /// Every change of A or B the counter has seen, four to a full cycle: up when A changes first
+    /// (clockwise, as `Encoder` counts), down when B does.
+    fn count(handle: u32) -> i64 fails { Error };
+}
 
 /// How many counts an encoder gives for each full cycle of its outputs (four changes of A and B).
 @derive(Copy, Show, std.Eq)
@@ -67,12 +90,21 @@ pub struct Encoder {
     state: u8,
     last: u8,
     position: i64,
+    /// The hardware counter's handle; -1 before `read` has asked for one, -2 when the board has
+    /// none to give.
+    counter: i64,
+    /// The counter's value when it was attached, and the steps it has given since.
+    counter_base: i64,
+    counter_steps: i64,
 }
 
 /// An encoder with A on `a` and B on `b`, one count a click (`EncoderStep.Full`). Clockwise, as
 /// a KY-040 is usually wired, A changes before B and counts up.
 pub fn Encoder.new(a: u32, b: u32) -> Encoder {
-    Encoder { a, b, step: .Full, pull: true, started: false, state: 0, last: 3, position: 0 }
+    Encoder {
+        a, b, step: .Full, pull: true, started: false, state: 0, last: 3, position: 0,
+        counter: -1, counter_base: 0, counter_steps: 0,
+    }
 }
 
 /// The same encoder counting `step` at a time.
@@ -165,4 +197,70 @@ pub fn Encoder.track(mut e: Encoder, d: std.time.Duration) -> i32 needs { Gpio, 
         std.sys.Clock.sleep(std.time.nanos(500_000))
     }
     total
+}
+
+/// Changes of A and B a step takes: four for `Full`, two for `Half`, one for `Quarter`.
+priv fn encoder_changes(step: EncoderStep) -> i64 {
+    match step {
+        .Full => 4,
+        .Half => 2,
+        .Quarter => 1,
+    }
+}
+
+/// `n / d` rounded down, and up, for `d` > 0.
+priv fn floor_div(n: i64, d: i64) -> i64 { if n >= 0 { n / d } else { -((d - 1 - n) / d) } }
+priv fn ceil_div(n: i64, d: i64) -> i64 { if n >= 0 { (n + d - 1) / d } else { -((-n) / d) } }
+
+/// The steps `changes` (counted from where the knob rested at the start) amount to, given that
+/// `steps` have been counted so far: a step counts once its changes are all there, either way, so
+/// a knob nudged and let back counts nothing, as Buxton's tables do.
+priv fn encoder_steps_at(changes: i64, steps: i64, per: i64) -> i64 {
+    if changes >= (steps + 1) * per { return floor_div(changes, per) }
+    if changes <= (steps - 1) * per { return ceil_div(changes, per) }
+    steps
+}
+
+/// Whether `read` and `wait` are counting in hardware (known after the first of them).
+pub fn Encoder.in_hardware(e: Encoder) -> bool {
+    e.counter >= 0
+}
+
+/// Takes the board's hardware counter for this encoder, if it has one to give.
+priv fn encoder_attach(mut e: Encoder) needs { QuadCounter } fails { Error } {
+    let got: Result<u32, Error> = try QuadCounter.attach(e.a, e.b)
+    if got is .Ok(h) {
+        e.counter = h.to_i64()
+        e.counter_base = QuadCounter.count(h)?
+        e.counter_steps = 0
+        return
+    }
+    if got is .Err(err) {
+        if err != .Unsupported && !(err is .Busy { .. }) { fail err }
+    }
+    e.counter = -2
+}
+
+/// The counts since the last read: +1 a click clockwise, -1 anticlockwise (more than one if the
+/// knob turned further). From the board's hardware counter where it has one, so it can be called
+/// as seldom as the program likes; otherwise it polls the pins once, as `poll` does, and wants
+/// calling every millisecond or so.
+pub fn Encoder.read(mut e: Encoder) -> i32 needs { QuadCounter, Gpio } fails { Error } {
+    if e.counter == -1 { encoder_attach(mut e)? }
+    if e.counter < 0 { return e.poll()? }
+    let changes: i64 = QuadCounter.count(e.counter.to_u32())? - e.counter_base
+    let steps: i64 = encoder_steps_at(changes, e.counter_steps, encoder_changes(e.step))
+    let counted: i64 = steps - e.counter_steps
+    e.counter_steps = steps
+    e.position += counted
+    counted.to_i32()
+}
+
+/// The counts over the next `d`. With a hardware counter it sleeps through `d` and reads once;
+/// otherwise it polls every half millisecond meanwhile, as `track` does.
+pub fn Encoder.wait(mut e: Encoder, d: std.time.Duration) -> i32 needs { QuadCounter, Gpio, std.sys.Clock } fails { Error } {
+    if e.counter == -1 { encoder_attach(mut e)? }
+    if e.counter < 0 { return e.track(d)? }
+    std.sys.Clock.sleep(d)
+    e.read()?
 }

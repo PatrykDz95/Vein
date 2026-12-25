@@ -287,6 +287,19 @@ static m3ApiRawFunction(h_wake_reason) {
     m3ApiReturn(vb_wake_reason());
 }
 
+static m3ApiRawFunction(h_encoder_open) {
+    m3ApiReturnType(int32_t)
+    m3ApiGetArg(uint32_t, a)
+    m3ApiGetArg(uint32_t, b)
+    m3ApiReturn(vb_encoder_open(a, b));
+}
+
+static m3ApiRawFunction(h_encoder_count) {
+    m3ApiReturnType(int64_t)
+    m3ApiGetArg(uint32_t, handle)
+    m3ApiReturn(vb_encoder_count(handle));
+}
+
 static void fail(vein_run_result* out, vein_run_status status, const char* what, const char* why) {
     out->status = status;
     snprintf(out->message, sizeof out->message, "%s: %s", what, why ? why : "?");

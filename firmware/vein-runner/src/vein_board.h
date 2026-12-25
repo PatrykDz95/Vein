@@ -68,6 +68,14 @@ int32_t vb_deep_sleep(uint64_t us);
 // Why the board started: 0 power-on or reset, 1 waking from deep sleep.
 int32_t vb_wake_reason(void);
 
+// A hardware counter for the quadrature encoder on pins a and b (pull-ups on): a handle, the same
+// one again for the same pins; -38 where the board has no counter for them, -16 when every
+// counter is taken, -22 for pins it cannot use. Counting is x4 (every change of A or B), up when
+// A changes first.
+int32_t vb_encoder_open(uint32_t a, uint32_t b);
+// The count since the counter started; 0 for a handle never given out.
+int64_t vb_encoder_count(uint32_t handle);
+
 #ifdef __cplusplus
 }
 #endif
