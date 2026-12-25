@@ -48,8 +48,10 @@ def connect():
     client = WokwiClientSync(token)
     version = client.connect().get("version")
     try:
-        client.upload_text("hello.txt", "hello")
-    except WokwiError as e:
+        for _ in range(4):  # it takes the first commands before it has looked at the token
+            client.upload_text("hello.txt", "hello")
+            time.sleep(1)
+    except (WokwiError, RuntimeError) as e:
         raise SystemExit("wokwi: Wokwi refused the token (%s). A token from https://wokwi.com/dashboard/ci starts with wok_ "
                          "and has 44 characters; this one %s and has %d%s." % (
                              e, "does" if token.startswith("wok_") else "does not", len(token),
