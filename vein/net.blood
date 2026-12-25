@@ -374,7 +374,7 @@ priv fn mqtt_start(conn: u32, connect: Vec<u8>) -> Mqtt needs { Net, std.sys.Clo
 
 priv fn mqtt_handshake(mut m: Mqtt, connect: Vec<u8>) needs { Net, std.sys.Clock } fails { Error } {
     Net.send(m.conn, connect.view_of())?
-    let .Some(ack) = mqtt_next(mut m, std.time.seconds(5))? else { fail .Disconnected }
+    let .Some(ack) = mqtt_next(mut m, std.time.seconds(15))? else { fail .Disconnected }
     if (ack.kind & 0xF0) != 0x20 || ack.body.len() < 2 { fail .Protocol { byte: ack.kind } }
     if ack.body[1] != 0 { fail .Protocol { byte: ack.body[1] } }
 }

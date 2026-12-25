@@ -1,0 +1,95 @@
+namespace picheck
+
+// The parts that need jumper wires, which an emulated Pi (../pi-test) has not, with the wires in
+// place, missing and loose.
+
+priv struct Pins {
+    levels: Vec<bool>,
+    edges: Vec<vein.EdgeEvent>,
+    waited: bool,
+}
+
+/// Pins with a wire from OUT to IN, or without one. As on Linux, edges count from the first wait on.
+priv layer Bench(wired: bool): vein.Gpio needs { std.sys.Clock } {
+    let st: std.sync.Shared<std.sync.Mutex<Pins>> = std.sync.Shared.new_mutex<Pins>(Pins { levels: Vec.filled<bool>(32, false), edges: [], waited: false });
+    fn set(line: u32, high: bool) fails { vein.Error } {
+        if line >= 32 { fail .BadLine { line } }
+        let at: u64 = std.sys.Clock.now()
+        std.sync.Shared.with_mutex<Pins, ()>(st, |mut p: Pins| {
+            let changed: bool = p.levels[line.to_u64()] != high
+            p.levels[line.to_u64()] = high
+            if wired && line == OUT {
+                p.levels[IN.to_u64()] = high
+                if p.waited && changed { p.edges.push(vein.EdgeEvent { line: IN, rising: high, at_ns: at }) }
+            }
+        })
+    }
+    fn get(line: u32) -> bool fails { vein.Error } {
+        std.sync.Shared.with_mutex<Pins, bool>(st, |mut p: Pins| -> bool { p.levels[line.to_u64()] })
+    }
+    fn input(line: u32, pull: vein.Pull) fails { vein.Error } {
+        std.sync.Shared.with_mutex<Pins, ()>(st, |mut p: Pins| {
+            if wired && line == IN { p.levels[line.to_u64()] = p.levels[OUT.to_u64()] } else { p.levels[line.to_u64()] = pull == .Up }
+        })
+    }
+    fn wait_edge(line: u32, edge: vein.Edge, timeout: std.time.Duration) -> Option<vein.EdgeEvent> fails { vein.Error } {
+        let got: Option<vein.EdgeEvent> = std.sync.Shared.with_mutex<Pins, Option<vein.EdgeEvent>>(st, |mut p: Pins| -> Option<vein.EdgeEvent> {
+            p.waited = true
+            if p.edges.len() == 0 { return .None }
+            let first: vein.EdgeEvent = p.edges[0u64]
+            let rest: Vec<vein.EdgeEvent> = []
+            for i in 1..p.edges.len() { rest.push(p.edges[i]) }
+            p.edges = rest
+            .Some(first)
+        })
+        if got.is_none() { std.sys.Clock.sleep(timeout) }
+        got
+    }
+}
+
+/// MOSI wired to MISO, with every `loose`th byte lost (0: none).
+priv layer Loop(loose: u64): vein.Spi {
+    fn transfer(tx: [u8], mut rx: [u8]) fails { vein.Error } {
+        for i in 0..tx.len() {
+            rx[i] = if loose > 0 && i % loose == loose - 1 { 0xFFu8 } else { tx[i] }
+        }
+    }
+}
+
+test "pins with nothing connected pass" {
+    provide { std.sys.Host } {
+        provide { std.sys.Clock.Test, Bench(false) } {
+            let bad = pins()?
+            assert bad == 0
+        }
+    }
+}
+
+test "a wire between the two pins passes" {
+    provide { std.sys.Host } {
+        provide { std.sys.Clock.Test, Bench(true) } {
+            let bad = wire()?
+            assert bad == 0
+        }
+    }
+}
+
+test "without the wire, one failure and no more" {
+    provide { std.sys.Host } {
+        provide { std.sys.Clock.Test, Bench(false) } {
+            let bad = wire()?
+            assert bad == 1
+        }
+    }
+}
+
+test "SPI with its wire passes, and a loose one shows" {
+    provide { std.sys.Host, Loop(0) } {
+        let bad = looped("loop")?
+        assert bad == 0
+    }
+    provide { std.sys.Host, Loop(16) } {
+        let bad = looped("loop")?
+        assert bad == 2
+    }
+}

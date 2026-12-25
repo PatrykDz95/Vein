@@ -1,0 +1,197 @@
+namespace picheck
+
+// Checks a real Raspberry Pi with Vein's Linux backends: pi_test.sh runs its parts one after another
+// and writes a report. ../pi-test does the same kind of thing on an emulated Pi, where the devices on
+// the buses are known; here nothing is, but for the jumper wires pi_test.sh asks for.
+
+/// Header pins with nothing else to do on a stock Raspberry Pi OS: 16, 18 and 22 of the header.
+pub const PINS: [u32; 3] = [23, 24, 25]
+/// The two a jumper wire joins, next to each other on the header (16 and 18).
+pub const OUT: u32 = 23
+pub const IN: u32 = 24
+
+/// One line per check; returns 1 for a failed one, to add up.
+pub fn check(name: str, passed: bool) -> u32 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(if passed { "ok    $name" } else { "FAIL  $name" })
+    if passed { 0 } else { 1 }
+}
+
+fn check_text(name: str, got: str, want: str) -> u32 needs { std.sys.Stdio } {
+    let bad: u32 = check(name, got == want)
+    if bad > 0 { std.sys.Stdio.eprintln("      got $got, want $want") }
+    bad
+}
+
+/// What an operation ended with, as text: "ok" or the error.
+fn outcome(r: Result<(), vein.Error>) -> str {
+    match r {
+        .Ok(_) => "ok",
+        .Err(e) => "$e",
+    }
+}
+
+fn since(start: u64) -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now() - start
+}
+
+/// Pins with nothing connected: what they drive reads back, and the pulls hold them.
+pub fn pins() -> u32 needs { vein.Gpio, std.sys.Stdio, std.sys.Clock } fails { vein.Error } {
+    let bad: u32 = 0
+    for p in PINS {
+        vein.Gpio.input(p, .Up)?
+        std.sys.Clock.sleep(std.time.millis(2))
+        let up: bool = vein.Gpio.get(p)?
+        vein.Gpio.input(p, .Down)?
+        std.sys.Clock.sleep(std.time.millis(2))
+        let down: bool = vein.Gpio.get(p)?
+        bad += check("GPIO $p: high with its pull-up, low with its pull-down (read $up, $down)", up && !down)
+        vein.Gpio.set(p, true)?
+        let high: bool = vein.Gpio.get(p)?
+        vein.Gpio.set(p, false)?
+        let low: bool = vein.Gpio.get(p)?
+        bad += check("GPIO $p: driven high and low (read $high, $low)", high && !low)
+        vein.Gpio.input(p, .None)?
+    }
+    bad += check_text("a pin the Pi does not have", outcome(try vein.Gpio.set(999, true)), "Error.BadLine { line: 999 }")
+    bad
+}
+
+/// With a wire from OUT to IN: levels arrive, and so do edges, in order and on time.
+pub fn wire() -> u32 needs { vein.Gpio, std.sys.Stdio, std.sys.Clock } fails { vein.Error } {
+    let bad: u32 = 0
+    vein.Gpio.set(OUT, false)?
+    vein.Gpio.input(IN, .Up)?
+    std.sys.Clock.sleep(std.time.millis(2))
+    let low: bool = vein.Gpio.get(IN)?
+    vein.Gpio.set(OUT, true)?
+    vein.Gpio.input(IN, .Down)?
+    std.sys.Clock.sleep(std.time.millis(2))
+    let high: bool = vein.Gpio.get(IN)?
+    bad += check("GPIO $OUT to GPIO $IN: both levels arrive (read $low, $high)", !low && high)
+    if bad > 0 { return bad }
+
+    // The kernel queues edges from the first wait on.
+    vein.Gpio.set(OUT, false)?
+    let quiet = vein.Gpio.wait_edge(IN, .Both, std.time.millis(50))?
+    bad += check("no edge while nothing changes", quiet.is_none())
+    let sent: u64 = std.sys.Clock.now()
+    vein.Gpio.set(OUT, true)?
+    let up = vein.Gpio.wait_edge(IN, .Both, std.time.millis(500))?
+    vein.Gpio.set(OUT, false)?
+    let down = vein.Gpio.wait_edge(IN, .Both, std.time.millis(500))?
+    if up is .Some(r) && down is .Some(f) {
+        bad += check("a rising edge, then a falling one", r.rising && !f.rising && f.at_ns >= r.at_ns)
+        let late: u64 = if r.at_ns > sent { (r.at_ns - sent) / 1000 } else { 0 }
+        bad += check("stamped when it happened (${late} us after)", r.at_ns >= sent && late < 20_000)
+    } else {
+        bad += check("a rising edge, then a falling one", false)
+    }
+
+    let rounds: u32 = 1000
+    let wrong: u32 = 0
+    let start: u64 = std.sys.Clock.now()
+    for i in 0..rounds {
+        let level: bool = i % 2 == 0
+        vein.Gpio.set(OUT, level)?
+        if vein.Gpio.get(IN)? != level { wrong += 1 }
+    }
+    let each: u64 = since(start) / rounds.to_u64() / 1000
+    bad += check("$rounds changes in a row, each set and read in $each us", wrong == 0)
+    vein.Gpio.input(OUT, .None)?
+    bad
+}
+
+/// What is on the I2C bus, and what a BME280 there measures.
+pub fn bus() -> u32 needs { vein.I2c, std.sys.Stdio, std.sys.Clock } fails { vein.Error } {
+    let bad: u32 = 0
+    let start: u64 = std.sys.Clock.now()
+    let found = vein.scan()?
+    std.sys.Stdio.eprintln("ok    the bus was scanned in ${since(start) / 1_000_000} ms: ${found.len()} device(s) $found")
+    let empty: u8 = 0x08
+    let taken: bool = false
+    for a in found { if a == empty { taken = true } }
+    if !taken {
+        bad += check_text("nobody at 0x08", outcome(try vein.I2c.write(empty, [0u8])), "Error.NoAck { addr: 8 }")
+    }
+    for a in found {
+        if a != 0x76 && a != 0x77 { continue }
+        let r = try {
+            let dev = vein.Bme280.open(a)?
+            dev.read()?
+        }
+        match r {
+            .Ok(v) => {
+                bad += check("a BME280 or BMP280: ${vein.fixed(v.centi_celsius, 100, 2)} C, ${vein.fixed(v.pascals, 100, 2)} hPa",
+                    v.centi_celsius > -4000 && v.centi_celsius < 8500 && v.pascals > 80_000 && v.pascals < 110_000)
+            },
+            .Err(e) => std.sys.Stdio.eprintln("      a device at 118 or 119, but no BME280: $e"),
+        }
+    }
+    bad
+}
+
+/// With a wire from MOSI to MISO: what goes out comes back.
+pub fn looped(what: str) -> u32 needs { vein.Spi, std.sys.Stdio } fails { vein.Error } {
+    let bad: u32 = 0
+    for n in [1u64, 40, 4096] {
+        let out: Vec<u8> = Vec.new<u8>()
+        for i in 0..n { out.push(((i * 7 + 3) % 256).to_u8()) }
+        let back: Vec<u8> = Vec.filled<u8>(n, 0)
+        vein.Spi.transfer(out.view_of(), mut back)?
+        let same: u64 = 0
+        for i in 0..n { if out[i] == back[i] { same += 1 } }
+        bad += check("SPI $what: $same of $n bytes came back", same == n)
+    }
+    bad
+}
+
+/// A PWM channel through sysfs; whether pulses come out only a wire or a scope can tell.
+pub fn pulses(chip: str) -> u32 needs { vein.Pwm, std.sys.Stdio } {
+    let bad: u32 = 0
+    bad += check_text("PWM: half brightness", outcome(try vein.brightness(0, 50)), "ok")
+    bad += check_text("PWM: a servo's pulses", outcome(try vein.servo_angle(vein.Servo { channel: 0 }, 90)), "ok")
+    bad += check_text("PWM: stops", outcome(try vein.Pwm.stop(0)), "ok")
+    bad += check_text("PWM: a channel $chip does not have", outcome(try vein.brightness(99, 50)), "Error.BadLine { line: 99 }")
+    bad
+}
+
+/// `picheck pins|wire|i2c DEVICE|spi DEVICE|pwm CHIP`: 0 if every check passed, 1 if not.
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let done = try {
+        provide { std.sys.Host } {
+            let args = std.os.args()
+            let part: str = args.get_cloned(0) ?? ""
+            let at: str = args.get_cloned(1) ?? ""
+            let bad: u32 = 0
+            if part == "pins" {
+                provide { vein.GpioSys, vein.Linux } {
+                    bad += pins()?
+                    let second = try { provide { vein.Linux } { vein.Gpio.set(OUT, true)? } }
+                    bad += check_text("a pin already in use", outcome(second), "Error.Busy { line: $OUT }")
+                }
+            } else if part == "wire" {
+                provide { vein.GpioSys, vein.Linux } { bad += wire()? }
+            } else if part == "i2c" {
+                provide { vein.I2cSys, vein.LinuxI2c(at) } { bad += bus()? }
+            } else if part == "spi" {
+                for hz in [100_000u32, 1_000_000, 10_000_000] {
+                    provide { vein.SpiSys, vein.LinuxSpi(at, hz, 0) } { bad += looped("at ${hz / 1000} kHz")? }
+                }
+                provide { vein.SpiSys, vein.LinuxSpi(at, 1_000_000, 3) } { bad += looped("in mode 3")? }
+            } else if part == "pwm" {
+                provide { vein.PwmSysfs(at) } { bad += pulses(at) }
+            } else {
+                std.sys.Stdio.eprintln("picheck: no part \"$part\"")
+                bad = 1
+            }
+            bad
+        }
+    }
+    match done {
+        .Ok(bad) => if bad > 0 { 1u8 } else { 0u8 },
+        .Err(e) => {
+            std.sys.Stdio.eprintln("FAIL  stopped: $e")
+            1u8
+        },
+    }
+}

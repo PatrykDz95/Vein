@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A real Raspberry Pi is tested with one command too (`tools/pi-check`, `vein-pi-test.tar.gz` in
+  releases): pins, I2C, SPI and PWM, with two jumper wires if you have them, and a report to send. CI
+  tries the script on an emulated Pi 3 and Pi 4
+- `PwmSysfs`: a channel's first use could fail with `Io { code: 13 }` for a user who is not root, while
+  the system was still handing the channel's files over
 - A real ESP32 is tested with one command (`tools/board-test`, `vein-board-test.zip` in releases):
   it flashes the runner, repeats the emulator's checks on the board, tries your Wi-Fi if you like and
   writes a report to send. CI tries the script on an emulated ESP32

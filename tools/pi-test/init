@@ -32,13 +32,17 @@ for p in $(cat /parts); do
         pwm) part pwm /sys/class/pwm/pwmchip0 ;;
         pwm-user)
             # Not root: as on Raspberry Pi OS, udev hands a new channel's files over a moment
-            # after the kernel made them.
+            # after the kernel made them, one by one.
             cd /sys/class/pwm/pwmchip0
             echo 1 > unexport
             chown 1000 export
-            (while [ ! -d pwm1 ]; do :; done; usleep 200000; chown -R 1000 pwm1/) &
+            (while [ ! -d pwm1 ]; do :; done; usleep 100000; for f in pwm1/ pwm1/period pwm1/duty_cycle pwm1/enable; do chown 1000 $f; done) &
             cd /
             as="start-stop-daemon -S -c pi -x" sep=-- part pwm-user /sys/class/pwm/pwmchip0
+            ;;
+        kit)
+            echo "--- kit"
+            VEIN_GPIOCHIP=/dev/$chip sh /vein-pi-test/pi_test.sh --unattended --report /report.txt && echo "=== kit passed"
             ;;
         *) part "$p" ;;
     esac

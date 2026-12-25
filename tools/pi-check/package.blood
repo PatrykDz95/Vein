@@ -1,0 +1,6 @@
+Package {
+    name: "picheck"
+    version: "0.1.0"
+    entry: "picheck.main"
+    deps: [Dep { name: "vein", caps: [.Clock, .Fs, .Env, .Net], allow_ffi: true }]
+}

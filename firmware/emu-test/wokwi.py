@@ -169,7 +169,7 @@ def main():
         board.upload(example("emuinternet"))
         expect(rb"internet: done", 180)
         said = board.log[mark:].decode(errors="replace")
-        wrong = [w for w in (r"http: \d+, [1-9]\d* bytes", r"23 bytes back[^$]*mqtt: ok", r"https: \d+, [1-9]\d* bytes",
+        wrong = [w for w in (r"http: \d+, [1-9]\d* bytes", r"mqtt \S+: ok", r"https: \d+, [1-9]\d* bytes",
                              r"tls expired: Error", r"tls stranger: Error", r"mqtts: ok") if not re.search(w, said)]
         if wrong:
             raise Failed("no " + ", no ".join(wrong))

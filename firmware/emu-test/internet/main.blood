@@ -3,12 +3,13 @@ namespace emuinternet
 // Reaches servers on the internet over Wi-Fi and logs what came of it: for wokwi.py, whose simulated
 // chips have a radio. Let's Encrypt and Mosquitto run these servers for tests like this one.
 
-const VALID: str = "valid-isrgrootx1.letsencrypt.org"
-const EXPIRED: str = "expired-isrgrootx1.letsencrypt.org"
+const VALID: str = "valid.x1.test-certs.letsencrypt.org"
+const EXPIRED: str = "expired.x1.test-certs.letsencrypt.org"
 const STRANGER: str = "www.google.com"      // a certificate of another authority
-const BROKER: str = "test.mosquitto.org"
 const MQTT: u16 = 1883
-const MQTT_TLS: u16 = 8886                  // with a certificate from Let's Encrypt
+const MOSQUITTO: str = "test.mosquitto.org"
+const MOSQUITTO_TLS: u16 = 8886             // with a certificate from Let's Encrypt
+const HIVEMQ: str = "broker.hivemq.com"
 
 /// What an operation ended with, as text: "ok" or the error.
 fn outcome(r: Result<(), vein.Error>) -> str {
@@ -39,13 +40,21 @@ fn plain(id: str) needs { vein.Net, std.sys.Clock, vein.BoardHal } {
         .Ok(r) => vein.board_log("http: ${r.status}, ${r.body.len()} bytes in ${since(start)} ms"),
         .Err(e) => vein.board_log("http: $e"),
     }
-    vein.board_log("mqtt: ${outcome(try {
-        let m: vein.Mqtt = vein.Mqtt.connect(BROKER, MQTT, id, 60)?
-        talk(mut m, "vein-test/$id")?
-    })}")
+    for broker in [HIVEMQ, MOSQUITTO] {
+        let from: u64 = std.sys.Clock.now()
+        vein.board_log("mqtt $broker: ${outcome(try {
+            let m: vein.Mqtt = vein.Mqtt.connect(broker, MQTT, id, 60)?
+            talk(mut m, "vein-test/$id")?
+        })} in ${since(from)} ms")
+    }
 }
 
 fn encrypted(id: str) needs { vein.Net, vein.Tls, std.sys.Clock, vein.BoardHal } {
+    let from: u64 = std.sys.Clock.now()
+    vein.board_log("mqtts: ${outcome(try {
+        let m: vein.Mqtt = vein.Mqtt.connect_tls(MOSQUITTO, MOSQUITTO_TLS, id, 60, vein.ISRG_ROOT_X1)?
+        talk(mut m, "vein-test/$id")?
+    })} in ${since(from)} ms")
     let start: u64 = std.sys.Clock.now()
     let got = try vein.https_get(VALID, 443, "/", vein.ISRG_ROOT_X1)
     match got {
@@ -58,10 +67,6 @@ fn encrypted(id: str) needs { vein.Net, vein.Tls, std.sys.Clock, vein.BoardHal }
             vein.Net.close(conn)
         })}")
     }
-    vein.board_log("mqtts: ${outcome(try {
-        let m: vein.Mqtt = vein.Mqtt.connect_tls(BROKER, MQTT_TLS, id, 60, vein.ISRG_ROOT_X1)?
-        talk(mut m, "vein-test/$id")?
-    })}")
 }
 
 /// The firmware calls this after loading the program.
@@ -73,8 +78,8 @@ pub fn vein_main() -> i32 {
             return 1
         }
         let id: str = "vein-${std.sys.Clock.now()}"
-        plain(id)
         encrypted(id)
+        plain(id)
         vein.board_log("internet: done")
         0i32
     }
