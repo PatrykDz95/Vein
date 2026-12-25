@@ -15,6 +15,8 @@ class Link:
     """What a board prints and is sent. A subclass has read(seconds), which returns what arrived within
     that time, if anything, and send(data)."""
 
+    pace = 1  # how many times longer than on a real board things may take
+
     def __init__(self, verbose=False):
         self.verbose = verbose
         self.log = b""     # everything it ever printed
@@ -29,7 +31,7 @@ class Link:
 
     def until(self, pattern, seconds):
         """What the board prints up to and with `pattern`, or None if that takes too long."""
-        end = time.time() + seconds
+        end = time.time() + seconds * self.pace
         while True:
             m = re.search(pattern, self.buf)
             if m:
