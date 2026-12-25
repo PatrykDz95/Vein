@@ -1,0 +1,185 @@
+namespace vein
+
+// TM1637 against a model of the chip on its two lines: it reads a bit on each rising edge of CLK
+// while a frame is open (DIO falling with CLK high starts one, DIO rising with CLK high ends it),
+// least significant bit first, pulls DIO low from the eighth falling edge to the ninth to
+// acknowledge, and records each frame's bytes. The rising clock just before a stop reads as a
+// stray bit, which the chip drops with the frame's end.
+
+priv struct TmChipState {
+    clk: bool,
+    /// Whether the code under test lets DIO go high (released) or holds it low.
+    dio_released: bool,
+    chip_low: bool,
+    open: bool,
+    bits: u64,
+    byte: u8,
+    frame: Vec<u8>,
+    frames: Vec<Vec<u8>>,
+    /// Data bits that changed while CLK was high, outside a start or stop: protocol errors.
+    glitches: u64,
+}
+
+priv fn tm_clk_to(mut s: TmChipState, high: bool, acks: bool) {
+    if s.clk == high { return }
+    s.clk = high
+    if !s.open { return }
+    if high {
+        if s.bits < 8 {
+            let bit: bool = s.dio_released && !s.chip_low
+            if bit { s.byte = s.byte | (1u8 << s.bits.to_u8()) }
+            s.bits += 1
+        }
+        return
+    }
+    if s.bits == 8 {
+        s.chip_low = acks
+        s.bits = 9
+    } else if s.bits == 9 {
+        s.chip_low = false
+        s.frame.push(s.byte)
+        s.byte = 0
+        s.bits = 0
+    }
+}
+
+priv fn tm_dio_to(mut s: TmChipState, released: bool) {
+    if s.dio_released == released { return }
+    s.dio_released = released
+    if !s.clk { return }
+    if !released {
+        if s.open && s.bits != 0 { s.glitches += 1 }
+        s.open = true
+        s.bits = 0
+        s.byte = 0
+        s.frame = []
+    } else if s.open {
+        // The stop's own rising clock reads as one stray bit, as on the real chip; more is not.
+        if s.bits > 1 { s.glitches += 1 }
+        s.frames.push(s.frame.clone())
+        s.open = false
+    }
+}
+
+/// What the model saw.
+priv service TmProbe {
+    fn frames() -> Vec<Vec<u8>>;
+    fn released() -> bool;
+    fn glitches() -> u64;
+}
+
+/// A TM1637 on lines `clk` and `dio` that acknowledges every byte, or none.
+priv layer TmChip(clk: u32, dio: u32, acks: bool): Gpio, TmProbe {
+    let st: std.sync.Shared<std.sync.Mutex<TmChipState>> = std.sync.Shared.new_mutex<TmChipState>(TmChipState { clk: true, dio_released: true, chip_low: false, open: false, bits: 0, byte: 0, frame: [], frames: [], glitches: 0 });
+    fn set(line: u32, high: bool) fails { Error } {
+        if line != clk && line != dio { fail .BadLine { line } }
+        std.sync.Shared.with_mutex<TmChipState, ()>(st, |mut s: TmChipState| {
+            if line == clk { tm_clk_to(mut s, high, acks) } else { tm_dio_to(mut s, high) }
+        })
+    }
+    fn get(line: u32) -> bool fails { Error } {
+        if line != clk && line != dio { fail .BadLine { line } }
+        std.sync.Shared.with_mutex<TmChipState, bool>(st, |mut s: TmChipState| -> bool {
+            if line == clk { s.clk } else { s.dio_released && !s.chip_low }
+        })
+    }
+    fn input(line: u32, pull: Pull) fails { Error } {
+        let _ = pull
+        if line != clk && line != dio { fail .BadLine { line } }
+        std.sync.Shared.with_mutex<TmChipState, ()>(st, |mut s: TmChipState| {
+            if line == clk { tm_clk_to(mut s, true, acks) } else { tm_dio_to(mut s, true) }
+        })
+    }
+    fn wait_edge(line: u32, edge: Edge, timeout: std.time.Duration) -> Option<EdgeEvent> fails { Error } {
+        let _ = line
+        let _ = edge
+        let _ = timeout
+        fail .Unsupported
+    }
+    fn frames() -> Vec<Vec<u8>> {
+        std.sync.Shared.with_mutex<TmChipState, Vec<Vec<u8>>>(st, |mut s: TmChipState| -> Vec<Vec<u8>> { s.frames.clone() })
+    }
+    fn released() -> bool {
+        std.sync.Shared.with_mutex<TmChipState, bool>(st, |mut s: TmChipState| -> bool { s.clk && s.dio_released })
+    }
+    fn glitches() -> u64 {
+        std.sync.Shared.with_mutex<TmChipState, u64>(st, |mut s: TmChipState| -> u64 { s.glitches })
+    }
+}
+
+priv fn same(a: Vec<u8>, b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..b.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+test "show_digits sends the three commands, least significant bit first, and they are acknowledged" {
+    provide { std.sys.Clock.Test, TmChip(4, 5, true) } {
+        let t = Tm1637.new(4, 5)
+        t.show_digits([1u8, 2u8, 3u8, 4u8])?
+        let f = TmProbe.frames()
+        assert f.len() == 3
+        // Write data with auto-increment; address 0 and the four digits; display on, brightness 7.
+        assert same(f[0], [0x40u8])
+        assert same(f[1], [0xC0u8, 0x06, 0x5B, 0x4F, 0x66])
+        assert same(f[2], [0x8Fu8])
+        assert TmProbe.released()
+        assert TmProbe.glitches() == 0
+    }
+}
+
+test "the colon is bit 7 of the second digit, and brightness and display set the control byte" {
+    provide { std.sys.Clock.Test, TmChip(4, 5, true) } {
+        let t = Tm1637.new(4, 5)
+        t.show_number(1230, true)?
+        t.colon(true)?
+        t.brightness(2)?
+        t.display(false)?
+        let f = TmProbe.frames()
+        assert same(f[4], [0xC0u8, 0x06, 0x5B | 0x80, 0x4F, 0x3F])
+        assert same(f[8], [0x8Au8])                      // on, brightness 2
+        assert same(f[11], [0x82u8])                     // off, brightness kept
+        t.clear()?
+        let g = TmProbe.frames()
+        assert same(g[13], [0xC0u8, 0x00, 0x00, 0x00, 0x00])
+    }
+}
+
+test "a chip that does not acknowledge fails NoAck and the lines are released" {
+    provide { std.sys.Clock.Test, TmChip(4, 5, false) } {
+        let t = Tm1637.new(4, 5)
+        let r = try t.show_number(7, false)
+        assert r is .Err(.NoAck { addr: 0 })
+        // The first command still went out whole, and nothing after it.
+        let f = TmProbe.frames()
+        assert f.len() == 1 && same(f[0], [0x40u8])
+        assert TmProbe.released()
+    }
+}
+
+test "with nothing on the pins of a board, the pull-up leaves DIO high: NoAck" {
+    provide { BoardSim, BoardClock, Board } {
+        let t = Tm1637.new(4, 5)
+        let r = try t.show_number(42, false)
+        assert r is .Err(.NoAck { addr: 0 })
+        assert BoardBench.level(4)                       // CLK left high
+        assert BoardBench.mode(5) == 2                   // DIO released to the pull-up
+    }
+}
+
+test "numbers are right-aligned, with blanks or zeros, minus signs and dashes" {
+    let a = tm1637_number(42, false)
+    assert a[0] == 0 && a[1] == 0 && a[2] == 0x66 && a[3] == 0x5B
+    let b = tm1637_number(42, true)
+    assert b[0] == 0x3F && b[1] == 0x3F && b[2] == 0x66
+    let c = tm1637_number(-42, false)
+    assert c[0] == 0 && c[1] == 0x40 && c[2] == 0x66 && c[3] == 0x5B
+    let d = tm1637_number(-7, true)
+    assert d[0] == 0x40 && d[1] == 0x3F && d[3] == 0x07
+    let e = tm1637_number(0, false)
+    assert e[0] == 0 && e[3] == 0x3F
+    let over = tm1637_number(10000, false)
+    let under = tm1637_number(-1000, false)
+    for i in 0..4u64 { assert over[i] == 0x40 && under[i] == 0x40 }
+    assert tm1637_digit(8) == 0x7F && tm1637_digit(10) == 0
+}

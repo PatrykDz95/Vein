@@ -1,7 +1,9 @@
 namespace vein
 
 // SSD1306 128x64 monochrome OLED over any `I2c`: draw into a buffer, then `flush` it. The font
-// is Vein's own 5x7 set of digits and the symbols a sensor readout needs.
+// is Vein's own 5x7 set of digits and the symbols a sensor readout needs. The same driver runs the
+// SH1106 of most 1.3" modules: its RAM is 132 columns wide with the panel's 128 starting at column
+// 2, and it only has page addressing, so a flush sets the page and column before each page.
 
 /// The usual address; some modules use 0x3D.
 pub const SSD1306_ADDR: u8 = 0x3C
@@ -11,11 +13,24 @@ priv const SSD1306_BYTES: u64 = 1024
 /// Bytes per data write: small enough for Firmata's message buffer.
 priv const SSD1306_CHUNK: u64 = 16
 
+/// Which controller drives the panel.
+@derive(Copy, Show, std.Eq)
+pub enum OledChip {
+    /// SSD1306, on most 0.96" modules.
+    Ssd1306,
+    /// SH1106, on most 1.3" modules.
+    Sh1106,
+}
+
 /// A display and its frame buffer: one bit per pixel, 8 rows per byte, pages of 128 bytes.
 pub struct Ssd1306 {
     addr: u8,
     buf: Vec<u8>,
+    chip: OledChip = .Ssd1306,
 }
+
+/// Where the SH1106's panel starts in its 132-column RAM.
+priv const SH1106_COLUMN: u8 = 2
 
 /// Power-up sequence for a 128x64 panel with the internal charge pump.
 priv fn init_commands() -> Vec<u8> {
@@ -26,14 +41,37 @@ priv fn init_commands() -> Vec<u8> {
     ]
 }
 
+/// Power-up sequence for the SH1106 (its datasheet's commands, with the power-on values where an
+/// SSD1306 module's differ): display off, clock, multiplex 64, offset 0, start line 0, DC-DC on
+/// (0xAD 0x8B), segment remap, COM scan reversed, COM pins, contrast, pre-charge 0x22, VCOM 0x35,
+/// RAM to display, not inverted, display on. It has no addressing modes, charge pump or scroll
+/// commands to send.
+priv fn sh1106_init_commands() -> Vec<u8> {
+    [
+        0x00u8,
+        0xAE, 0xD5, 0x80, 0xA8, 0x3F, 0xD3, 0x00, 0x40, 0xAD, 0x8B,
+        0xA1, 0xC8, 0xDA, 0x12, 0x81, 0xCF, 0xD9, 0x22, 0xDB, 0x35, 0xA4, 0xA6, 0xAF,
+    ]
+}
+
 /// A blank buffer for the display at `addr`, without talking to it yet.
 pub fn Ssd1306.new(addr: u8) -> Ssd1306 {
-    Ssd1306 { addr, buf: Vec.filled<u8>(SSD1306_BYTES, 0u8) }
+    Ssd1306 { addr, buf: Vec.filled<u8>(SSD1306_BYTES, 0u8), chip: .Ssd1306 }
+}
+
+/// A blank buffer for an SH1106 panel at `addr` (0x3C on most 1.3" modules), without talking to
+/// it yet. Drawing works as on the SSD1306.
+pub fn Ssd1306.new_sh1106(addr: u8) -> Ssd1306 {
+    Ssd1306 { addr, buf: Vec.filled<u8>(SSD1306_BYTES, 0u8), chip: .Sh1106 }
 }
 
 /// Powers the panel up and sends it the buffer.
 pub fn Ssd1306.begin(d: Ssd1306) needs { I2c } fails { Error } {
-    I2c.write(d.addr, init_commands().view_of())?
+    let init: Vec<u8> = match d.chip {
+        .Ssd1306 => init_commands(),
+        .Sh1106 => sh1106_init_commands(),
+    }
+    I2c.write(d.addr, init.view_of())?
     d.flush()?
 }
 
@@ -44,16 +82,41 @@ pub fn Ssd1306.open(addr: u8) -> Ssd1306 needs { I2c } fails { Error } {
     d
 }
 
-/// Sends the whole buffer to the panel.
-pub fn Ssd1306.flush(d: Ssd1306) needs { I2c } fails { Error } {
-    let window: [u8; 7] = [0x00u8, 0x21u8, 0u8, 127u8, 0x22u8, 0u8, 7u8]
-    I2c.write(d.addr, window)?
-    let at: u64 = 0
-    while at < SSD1306_BYTES {
+/// `new_sh1106` and `begin` in one: the SH1106 panel at `addr`, on and blank.
+pub fn Ssd1306.open_sh1106(addr: u8) -> Ssd1306 needs { I2c } fails { Error } {
+    let d: Ssd1306 = Ssd1306.new_sh1106(addr)
+    d.begin()?
+    d
+}
+
+/// Sends bytes `from` up to `to` of the buffer as data writes small enough for Firmata.
+priv fn send_data(d: Ssd1306, from: u64, to: u64) needs { I2c } fails { Error } {
+    let at: u64 = from
+    while at < to {
         let chunk: Vec<u8> = [0x40u8]
-        for i in at..std.num.min(at + SSD1306_CHUNK, SSD1306_BYTES) { chunk.push(d.buf[i]) }
+        for i in at..std.num.min(at + SSD1306_CHUNK, to) { chunk.push(d.buf[i]) }
         I2c.write(d.addr, chunk.view_of())?
         at += SSD1306_CHUNK
+    }
+}
+
+/// Sends the whole buffer to the panel: on an SSD1306 as one window, on an SH1106 page by page,
+/// each from column 2 of its RAM.
+pub fn Ssd1306.flush(d: Ssd1306) needs { I2c } fails { Error } {
+    match d.chip {
+        .Ssd1306 => {
+            let window: [u8; 7] = [0x00u8, 0x21u8, 0u8, 127u8, 0x22u8, 0u8, 7u8]
+            I2c.write(d.addr, window)?
+            send_data(d, 0, SSD1306_BYTES)?
+        },
+        .Sh1106 => {
+            for page in 0..8u64 {
+                // Page address, then the column's low and high nibbles.
+                let at: [u8; 4] = [0x00u8, 0xB0u8 | page.to_u8(), SH1106_COLUMN & 0x0F, 0x10u8 | (SH1106_COLUMN >> 4)]
+                I2c.write(d.addr, at)?
+                send_data(d, page * SSD1306_WIDTH, (page + 1) * SSD1306_WIDTH)?
+            }
+        },
     }
 }
 
