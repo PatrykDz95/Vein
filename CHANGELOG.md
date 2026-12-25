@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Encoders counted in hardware where the board can: the pulse counter on the ESP32, S3 and C6, a
+  PIO program on the Picos (A and B on neighbouring pins). `vein.QuadCounter`, which `vein.Board`
+  provides; `Encoder.read()` and `wait(d)` take a counter and fall back to polling elsewhere, and
+  `in_hardware()` says which. `examples/mcuknob` uses them, so a fast turn is not lost. ABI
+  imports `encoder_open` and `encoder_count`; BoardSim and vein-sim count scripted edges
 - `examples/mcuknob`: a rotary encoder turns a servo and dims an LED with it, and a click eases the
   servo back to the middle with `vein.Animation`; tested on `vein.BoardSim` and in the board tests
 - TLS on boards with Wi-Fi (ESP32 with mbedTLS, Pico W with BearSSL): `vein.Tls.open` gives a

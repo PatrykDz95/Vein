@@ -53,7 +53,7 @@ pub service Adc  // Analog inputs: microcontrollers have ADCs; `sample` gives th
     fn sample(pin: u32) -> u16 fails { Error }
     fn bits() -> u32
 pub const BOARD_PINS: u64  // How many pins `Board` keeps track of.
-pub layer Board(): Gpio, Pwm, I2c, Adc, Pulse, Dht, LedStrip, OneWire, Net, Tls needs { BoardHal }  // Everything the board the program runs on can do, over `BoardHal`: pins, PWM, I2C, ADC, pulse timing, DHT sensors, WS2812 strips, 1-Wire, TCP and TLS.
+pub layer Board(): Gpio, Pwm, I2c, Adc, Pulse, Dht, LedStrip, OneWire, Net, Tls, QuadCounter needs { BoardHal }  // Everything the board the program runs on can do, over `BoardHal`: pins, PWM, I2C, ADC, pulse timing, DHT sensors, WS2812 strips, 1-Wire, TCP, TLS and hardware encoder counters.
 pub layer BoardClock(): std.sys.Clock needs { BoardHal }  // Blood's clock on the board's microsecond timer, so `std.sys.Clock.sleep` and every Vein helper that waits work on a microcontroller.
 pub layer BoardImports(): BoardHal needs { BoardSys }  // `BoardHal` from the firmware's imports: what a program on the board provides.
 pub layer BoardSpi(cs: u32, speed_hz: u32, mode: u32): Spi needs { BoardHal }  // SPI on the board, one device: chip select `cs`, clock `speed_hz`, clock mode 0-3.
@@ -92,6 +92,8 @@ pub service BoardBench  // Test-only control over `BoardSim`.
     fn set_online(on: bool)
     fn slept() -> std.Option<i64>
     fn set_woke(woke: bool)
+    fn set_counters(n: u32)
+    fn turn_counter(a: u32, changes: i64)
     fn fail_i2c_after(addr: u8, n: u64)
     fn hold_i2c(held: bool)
     fn fail_spi_after(n: u64)
@@ -143,13 +145,19 @@ pub struct MotionReading  // One MPU6050 reading at the default ranges (Â±2 g, Â
 
 ```blood
 pub struct Encoder  // A rotary encoder on two GPIO pins.
+pub fn Encoder.in_hardware(e: Encoder) -> bool  // Whether `read` and `wait` are counting in hardware (known after the first of them).
 pub fn Encoder.new(a: u32, b: u32) -> Encoder  // An encoder with A on `a` and B on `b`, one count a click (`EncoderStep.Full`).
 pub fn Encoder.poll(mut e: Encoder) -> i32 needs { Gpio } fails { Error }  // Reads A and B once and returns the counts since the last poll: +1, -1 or 0.
 pub fn Encoder.position(e: Encoder) -> i64  // Counts so far: up clockwise, down anticlockwise.
+pub fn Encoder.read(mut e: Encoder) -> i32 needs { QuadCounter, Gpio } fails { Error }  // The counts since the last read: +1 a click clockwise, -1 anticlockwise (more than one if the knob turned further).
 pub fn Encoder.set_position(mut e: Encoder, position: i64)  // Calls where the knob is now `position`.
 pub fn Encoder.track(mut e: Encoder, d: std.time.Duration) -> i32 needs { Gpio, std.sys.Clock } fails { Error }  // Polls every half millisecond for `d` and returns the counts in that time.
+pub fn Encoder.wait(mut e: Encoder, d: std.time.Duration) -> i32 needs { QuadCounter, Gpio, std.sys.Clock } fails { Error }  // The counts over the next `d`.
 pub fn Encoder.with_step(e: Encoder, step: EncoderStep) -> Encoder  // The same encoder counting `step` at a time.
 pub enum EncoderStep  // How many counts an encoder gives for each full cycle of its outputs (four changes of A and B).
+pub service QuadCounter  // A hardware counter for a quadrature encoder: it counts every change of A and B as it happens, so nothing is lost between reads.
+    fn attach(a: u32, b: u32) -> u32 fails { Error }
+    fn count(handle: u32) -> i64 fails { Error }
 ```
 
 ## expect

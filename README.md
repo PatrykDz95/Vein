@@ -123,9 +123,10 @@ For readings and inputs, on any backend:
 - **Stepper motors** on step/dir drivers (A4988, DRV8825, TMC2208): `vein.Stepper.new(step, dir)`
   with AccelStepper's acceleration ramp in whole numbers, `move_to`, `run_to_position`, or `run()`
   in your own loop, and `stop()` that slows down along the ramp.
-- **Rotary encoders** (KY-040 and the like): `vein.Encoder.new(a, b)`, `poll()` or `track(d)`,
-  with Ben Buxton's state tables, which ignore contact bounce. It polls, so a knob turned very
-  fast can lose counts.
+- **Rotary encoders** (KY-040 and the like): `vein.Encoder.new(a, b)`, then `read()` or `wait(d)`,
+  which count in hardware on an ESP32, S3, C6 or Pico (the pulse counter, or PIO with A and B on
+  neighbouring pins) and fall back to polling elsewhere, with Ben Buxton's state tables, which
+  ignore contact bounce. `poll()` and `track(d)` always poll, needing only `vein.Gpio`.
 - **Push buttons** like the OneButton library's: `vein.Button.new(pin)` debounces and tells a click
   from a double click and a long press (`b.next(timeout)?` or `b.poll()?`). It turns on the pin's
   pull-up, so a button between the pin and ground needs nothing else.
