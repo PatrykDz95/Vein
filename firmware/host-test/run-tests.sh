@@ -11,7 +11,7 @@ trap 'rm -rf "$out"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 expect() { grep -qF -- "$2" "$1" || { cat "$1" >&2; fail "expected '$2' in $(basename "$1")"; }; }
 
-for p in mcublink mculamp mcuweather mcuparking mcunet mcutoggle mcucloud; do
+for p in mcublink mculamp mcuweather mcuparking mcunet mcutoggle mcucloud mcuknob; do
     "$root/tools/build-mcu.sh" "$p.vein_main" "$out/$p.wasm" > /dev/null
 done
 # wasm3 compiles what a program calls, so its size shows up several times over in RAM. The MQTT
@@ -20,7 +20,7 @@ size=$(wc -c < "$out/mcunet.wasm")
 [ "$size" -lt 65536 ] || fail "the MQTT example is $size bytes of WebAssembly; it was 49 KB"
 # Programs that use pins were 70 KB while vein.Board kept its pin modes in a Mutex, whose wait
 # path pulls in std's thread pool (tools/wasm-size.py shows what a program is made of).
-for p in mcublink mculamp mcuparking mcutoggle; do
+for p in mcublink mculamp mcuparking mcutoggle mcuknob; do
     size=$(wc -c < "$out/$p.wasm")
     [ "$size" -lt 32768 ] || fail "$p is $size bytes of WebAssembly; it was 19-23 KB (a Mutex on the board path?)"
 done
@@ -33,6 +33,13 @@ built=$(sed -n 's/^static const uint32_t vein_default_app_len = \([0-9]*\)u;$/\1
 "$out/vein-sim" --stop-after 4000 "$out/mcublink.wasm" > "$out/blink.txt"
 expect "$out/blink.txt" "log: Hello from Blood! Blinking the LED on pin 2."
 expect "$out/blink.txt" "[    2.000s] GPIO 2 -> 1"
+
+# The knob: one click clockwise turns the servo from 90 to 95 degrees; a click on the knob eases it
+# back to 90 over half a second, once the double-click window has passed.
+"$out/vein-sim" --at 1000:18=0 --at 1002:19=0 --at 1004:18=1 --at 1006:19=1 --at 1500:21=0 --at 1600:21=1 \
+    --stop-after 3000 "$out/mcuknob.wasm" > "$out/knob.txt"
+expect "$out/knob.txt" "[    1.010s] PWM 13: 50 Hz, duty 5095/65535"
+expect "$out/knob.txt" "[    2.500s] PWM 13: 50 Hz, duty 4915/65535"
 
 # The tutorial's program: the pull-up holds the button high until the scripted click.
 "$out/vein-sim" --at 1000:4=0 --at 1100:4=1 --at 2000:4=0 --at 2100:4=1 --stop-after 3000 "$out/mcutoggle.wasm" > "$out/toggle.txt"
@@ -69,7 +76,7 @@ CC="${CC:-cc} -m32" "$here/build.sh" "$out/vein-sim-notail" -DM3_HAS_TAIL_CALL=0
 CC="${TAIL_CC:-clang} -m32" "$here/build.sh" "$out/vein-sim-tail" > /dev/null \
     || fail "no compiler with musttail for the reference sim (set TAIL_CC, e.g. to clang)"
 if nm "$out/vein-sim-tail" | grep -q " m3_bounce$"; then fail "the reference sim uses the trampoline: its compiler lacks musttail"; fi
-for p in mcublink mculamp mcuparking mcuweather mcutoggle; do
+for p in mcublink mculamp mcuparking mcuweather mcutoggle mcuknob; do
     set -- --bme280 --ssd1306 --pulse 5=1166 --at 1500:17=1 --at 1000:4=0 --at 1100:4=1 --stop-after 3000 "$out/$p.wasm"
     "$out/vein-sim-notail" "$@" > "$out/notail-$p.txt" 2>&1 || true
     "$out/vein-sim-tail" "$@" > "$out/tail-$p.txt" 2>&1 || true
@@ -88,7 +95,7 @@ expect "$out/notail-mcunet.txt" "log: mqtt: connected"
 echo "C stack without tail calls, mcunet: $(sed -n 's/^C stack used: \([0-9]*\) bytes$/\1/p' "$out/notail-mcunet.txt") bytes"
 # Every example fits a plain ESP32's 48 KiB with the 16 KiB margin to spare (it took 133 KiB
 # before the trampoline).
-for p in mcublink mculamp mcuparking mcuweather mcutoggle mcunet; do
+for p in mcublink mculamp mcuparking mcuweather mcutoggle mcuknob mcunet; do
     stack=$(sed -n 's/^C stack used: \([0-9]*\) bytes$/\1/p' "$out/notail-$p.txt")
     [ "$stack" -lt 32768 ] || fail "$p needs $stack bytes of C stack without tail calls; a plain ESP32 gives it 48 KiB"
 done

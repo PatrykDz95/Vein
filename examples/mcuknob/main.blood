@@ -1,0 +1,98 @@
+namespace mcuknob
+
+// A rotary encoder (a KY-040, say) turns a servo and dims an LED with it; a click on the knob
+// sends the servo back to the middle, smoothly. Wiring on an ESP32: the encoder's CLK to GPIO 18,
+// DT to GPIO 19 and SW to GPIO 21 (the board's pull-ups hold them), the servo's signal to GPIO 13,
+// an LED with a resistor on GPIO 2.
+
+/// The encoder's A (CLK) and B (DT) pins and its push switch (SW).
+pub const KNOB_A: u32 = 18
+pub const KNOB_B: u32 = 19
+pub const KNOB_SW: u32 = 21
+/// The servo's signal pin and the LED's.
+pub const SERVO_PIN: u32 = 13
+pub const LED_PIN: u32 = 2
+/// Degrees a click of the knob turns the servo.
+pub const STEP_DEG: i64 = 5
+
+/// The angle after `counts` clicks of the knob from `angle`, kept within 0-180 degrees.
+pub fn turned(angle: u32, counts: i32) -> u32 {
+    let a: i64 = angle.to_i64() + counts.to_i64() * STEP_DEG
+    std.num.min(std.num.max(a, 0), 180).to_u32()
+}
+
+/// The LED's brightness, in percent, for a servo angle: dark at 0 degrees, full at 180.
+pub fn glow(angle: u32) -> u32 { angle * 100 / 180 }
+
+/// Puts the servo at `angle` and the LED at the brightness that goes with it.
+pub fn show(angle: u32) needs { vein.Pwm } fails { vein.Error } {
+    vein.servo_angle(vein.Servo { channel: SERVO_PIN }, angle)?
+    vein.brightness(LED_PIN, glow(angle))?
+}
+
+/// Moves the servo from `angle` back to 90 degrees in half a second, easing in and out, with the
+/// LED following it.
+pub fn recenter(angle: u32) needs { vein.Pwm, std.sys.Clock } fails { vein.Error } {
+    let a = vein.Animation.new()
+    a.track(.Servo(vein.Servo { channel: SERVO_PIN }), [
+        vein.Keyframe { at_ms: 0, value: angle.to_i32() * 10, easing: .Linear },
+        vein.Keyframe { at_ms: 500, value: 900, easing: .InOutSine },
+    ])
+    a.track(.Brightness(LED_PIN), [
+        vein.Keyframe { at_ms: 0, value: glow(angle).to_i32() * 10, easing: .Linear },
+        vein.Keyframe { at_ms: 500, value: glow(90).to_i32() * 10, easing: .InOutSine },
+    ])
+    a.play(50)?
+}
+
+/// Follows the knob for `d`: turns the servo as it is turned and recenters on a click. Returns the
+/// angle the servo is at.
+pub fn follow(mut knob: vein.Encoder, mut sw: vein.Button, angle: u32, d: std.time.Duration) -> u32 needs { vein.Gpio, vein.Pwm, std.sys.Clock } fails { vein.Error } {
+    let now: u32 = angle
+    let start: u64 = std.sys.Clock.now()
+    let length: u64 = if d.ns > 0 { d.ns.to_u64() } else { 0 }
+    loop {
+        if std.sys.Clock.now() - start >= length { break }
+        let counts: i32 = knob.track(std.time.millis(10))?
+        if counts != 0 {
+            now = turned(now, counts)
+            show(now)?
+        }
+        let .Some(event) = sw.poll()? else { continue }
+        if event is .Click {
+            recenter(now)?
+            now = 90
+        }
+    }
+    now
+}
+
+/// Starts at 90 degrees and follows the knob forever.
+pub fn run() needs { vein.Gpio, vein.Pwm, std.sys.Clock, vein.BoardHal } fails { vein.Error } {
+    vein.board_log("knob: turn the knob on GPIO $KNOB_A/$KNOB_B to move the servo on GPIO $SERVO_PIN, click to recenter")
+    let knob = vein.Encoder.new(KNOB_A, KNOB_B)
+    let sw = vein.Button.new(KNOB_SW)
+    show(90)?
+    let angle: u32 = 90
+    let running: bool = true
+    loop {
+        if !running { break }
+        angle = follow(mut knob, mut sw, angle, std.time.seconds(60))?
+    }
+}
+
+/// The firmware calls this after loading the program.
+@export("vein_main")
+pub fn vein_main() -> i32 {
+    provide { std.Unsafe, vein.BoardSys, vein.BoardImports, vein.BoardClock, vein.Board } {
+        try {
+            run()?
+            0i32
+        } catch {
+            e => {
+                vein.board_log("knob: $e")
+                1i32
+            },
+        }
+    }
+}

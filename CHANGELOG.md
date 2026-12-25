@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `examples/mcuknob`: a rotary encoder turns a servo and dims an LED with it, and a click eases the
+  servo back to the middle with `vein.Animation`; tested on `vein.BoardSim` and in the board tests
 - TLS on boards with Wi-Fi (ESP32 with mbedTLS, Pico W with BearSSL): `vein.Tls.open` gives a
   connection for `Net.send/receive/close`; `Mqtt.connect_tls`, `connect_tls_with_will`,
   `connect_tls_login` (with `MqttLogin`, which plain MQTT gains too), `https_get`, `https_post`,

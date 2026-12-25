@@ -203,6 +203,9 @@ blood run lamp.main -- esp32 /dev/ttyUSB0     # the lamp on an ESP32 driven over
 tools/mcu run examples/mculamp /dev/ttyUSB0      # the lamp on the ESP32 itself
 tools/mcu run examples/mcuparking /dev/ttyUSB0   # HC-SR04 parking sensor with a WS2812 bar
 tools/mcu run examples/mcunet /dev/ttyUSB0       # BME280 readings to an MQTT broker over Wi-Fi
+tools/mcu run examples/mcucloud /dev/ttyUSB0     # the same to a cloud broker over TLS
+tools/mcu run examples/mcutoggle /dev/ttyUSB0    # a button switches the LED (the tutorial's)
+tools/mcu run examples/mcuknob /dev/ttyUSB0      # a rotary encoder turns a servo; click to recenter
 ```
 
 ## Raspberry Pi

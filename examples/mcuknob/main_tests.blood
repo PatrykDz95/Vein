@@ -1,0 +1,58 @@
+namespace mcuknob
+
+// The simulated board's clock is in microseconds. The encoder's pins rest high (pull-ups);
+// clockwise, A leads: (A, B) goes 11, 01, 00, 10, 11 for one click.
+
+priv fn click_cw(from_us: u64) -> u64 needs { vein.BoardBench } {
+    let t: u64 = from_us
+    let codes: [u8; 4] = [1u8, 0u8, 2u8, 3u8]
+    for c in codes {
+        vein.BoardBench.schedule(KNOB_A, (c & 2) != 0, t)
+        vein.BoardBench.schedule(KNOB_B, (c & 1) != 0, t)
+        t += 2_000
+    }
+    t
+}
+
+/// The servo's pulse on the simulated board, in microseconds (20 ms period).
+priv fn servo_us() -> u64 needs { vein.BoardBench } {
+    vein.BoardBench.pwm_of(SERVO_PIN).duty.to_u64() * 20_000 / 65535
+}
+
+test "the knob turns the servo five degrees a click, and the LED follows" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        vein.BoardBench.schedule(KNOB_SW, true, 0)
+        let t: u64 = click_cw(10_000)
+        let _ = click_cw(t + 10_000)
+        let knob = vein.Encoder.new(KNOB_A, KNOB_B)
+        let sw = vein.Button.new(KNOB_SW)
+        let angle: u32 = follow(mut knob, mut sw, 90, std.time.millis(200))?
+        assert angle == 100
+        // 100 degrees: 500 + 100/180 * 2000 us, within a microsecond of rounding.
+        let us: u64 = servo_us()
+        assert us >= 1610 && us <= 1612
+        assert vein.BoardBench.pwm_of(LED_PIN).duty > 0
+    }
+}
+
+test "a click on the knob brings the servo back to the middle" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        vein.BoardBench.schedule(KNOB_SW, true, 0)
+        vein.BoardBench.schedule(KNOB_SW, false, 50_000)
+        vein.BoardBench.schedule(KNOB_SW, true, 120_000)
+        let knob = vein.Encoder.new(KNOB_A, KNOB_B)
+        let sw = vein.Button.new(KNOB_SW)
+        // The click is told from a double click after 400 ms; the animation takes 500 ms.
+        let angle: u32 = follow(mut knob, mut sw, 150, std.time.seconds(2))?
+        assert angle == 90
+        let us: u64 = servo_us()
+        assert us >= 1499 && us <= 1501
+    }
+}
+
+test "the angle stays within 0 to 180 degrees" {
+    assert turned(90, 2) == 100
+    assert turned(5, -3) == 0
+    assert turned(178, 1) == 180
+    assert glow(0) == 0 && glow(180) == 100 && glow(90) == 50
+}
