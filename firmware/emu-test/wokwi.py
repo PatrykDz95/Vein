@@ -67,7 +67,9 @@ PARTS = {
     "sonar": ("wokwi-hc-sr04", {"distance": "50"}, {"VCC": "5V", "GND": "GND.1", "TRIG": "4", "ECHO": "5"}),
     "strip": ("wokwi-led-ring", {"pixels": "8"}, {"VCC": "5V", "GND": "GND.1", "DIN": "13"}),
     "servo": ("wokwi-servo", {}, {"V+": "5V", "GND": "GND.1", "PWM": "13"}),
-    "knob": ("wokwi-ky-040", {}, {"VCC": "3V3", "GND": "GND.1", "CLK": "18", "DT": "19"}),
+    # An encoder is two switches that close one after the other; Wokwi's own cannot be turned from here.
+    "knob_a": ("wokwi-pushbutton", {"bounce": "0"}, {"1.l": "18", "2.l": "GND.1"}),
+    "knob_b": ("wokwi-pushbutton", {"bounce": "0"}, {"1.l": "19", "2.l": "GND.1"}),
     "lcd": ("wokwi-lcd1602", {"pins": "i2c"}, {"VCC": "5V", "GND": "GND.1", "SDA": "21", "SCL": "22"}),
     "clock": ("wokwi-ds1307", {}, {"5V": "5V", "GND": "GND.1", "SDA": "21", "SCL": "22"}),
     "analyzer": ("wokwi-logic-analyzer", {}, {"D0": "13", "D1": "2", "GND": "GND.1"}),
@@ -202,7 +204,8 @@ def parts(checks, board):
             board.drain(0.4)
             shown = strip_colours(seen(0))
             if len(shown) != 8 or sum(1 for c in shown if any(c)) != lit:
-                raise Failed("at %d cm the strip shows %s" % (cm, shown))
+                widths = sorted(round(high * 1e9) for _, high, _ in pulses(seen(0))[-600:])
+                raise Failed("at %d cm the strip shows %s; its pulses last %s ns" % (cm, shown, sorted(set(widths))[:20]))
         return "the last frame: %s" % (shown[0],)
 
     checks.check("mcuparking: HC-SR04 and an LED strip", parking)
@@ -215,11 +218,14 @@ def parts(checks, board):
         if any(abs(w - 1500) > 12 for w in widths):
             raise Failed("the servo at 90 degrees gets pulses of %s us" % widths)
         for _ in range(4):
-            client.set_control("knob", "rotate-cw", 1)
-            board.drain(0.15)
+            for switch, down in (("knob_a", 1), ("knob_b", 1), ("knob_a", 0), ("knob_b", 0)):
+                client.set_control(switch, "pressed", down)
+                board.drain(0.03)
         board.drain(0.3)
-        after = [round(high * 1e6) for _, high, _ in pulses(seen(0))[-3:]]
-        return "%s us, after four clicks %s us" % (widths[-1], after[-1])
+        after = round(pulses(seen(0))[-3][1] * 1e6)
+        if abs(abs(after - 1500) - 4 * 5 * 2000 / 180) > 15:  # four clicks of 5 degrees; 500 to 2500 us for 180
+            raise Failed("after four clicks the servo gets pulses of %s us" % after)
+        return "%s us, after four clicks %s us" % (widths[-1], after)
 
     checks.check("mcuknob: an encoder and a servo", knob)
 

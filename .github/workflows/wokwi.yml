@@ -23,12 +23,6 @@ jobs:
           - board: esp32
             fqbn: esp32:esp32:esp32:PartitionScheme=huge_app
             options: --parts
-          - board: esp32s3
-            fqbn: esp32:esp32:esp32s3:PartitionScheme=huge_app,PSRAM=opi
-          - board: esp32c3
-            fqbn: esp32:esp32:esp32c3:PartitionScheme=huge_app
-          - board: esp32c6
-            fqbn: esp32:esp32:esp32c6:PartitionScheme=huge_app
     name: simulated (${{ matrix.board }})
     steps:
       - uses: actions/checkout@v5

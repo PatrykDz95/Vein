@@ -925,6 +925,8 @@ class VeinTlsClient : public WiFiClientSecure {
 #endif
 
 public:
+    uint32_t wrong = 0;  // after a failed handshake, what was wrong with the certificate: mbedTLS's flags
+
 #if VEIN_SMALL_TLS_OUT
     // WiFiClientSecure calls it too, when a connection breaks.
     void stop() override {
@@ -955,6 +957,7 @@ public:
         if (clock_set()) mbedtls_ssl_conf_verify(&sslclient->ssl_conf, check_dates, nullptr);
         int code = ssl_starttls_handshake(sslclient.get());
         if (code < 0) {
+            wrong = mbedtls_ssl_get_verify_result(&sslclient->ssl_ctx);
             stop();
             return code;
         }
@@ -1184,6 +1187,11 @@ extern "C" int32_t vb_tls_connect(const char* host, uint32_t host_len, uint32_t 
             snprintf(why, sizeof why, "no answer to the handshake in time");
         } else if (code == -141 || alloc_failed) {  // -141: PSA_ERROR_INSUFFICIENT_MEMORY
             snprintf(why, sizeof why, "not enough RAM for the handshake (%u bytes more)", (unsigned)alloc_failed);
+        } else if (code == MBEDTLS_ERR_X509_CERT_VERIFY_FAILED && t.client->wrong != 0xFFFFFFFFu) {
+            mbedtls_x509_crt_verify_info(why, sizeof why, "", t.client->wrong);
+            why[strcspn(why, "\n")] = 0;  // the first of its lines
+        } else if (code == -0x50) {  // MBEDTLS_ERR_NET_CONN_RESET, another one it does not know
+            snprintf(why, sizeof why, "the server hung up during the handshake");
         } else {
             mbedtls_strerror(code, why, sizeof why);
         }
