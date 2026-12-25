@@ -330,6 +330,8 @@ void vein_host_set_stack(void* low_end) {
     m3_hostStackBase = low_end;
 }
 
+void (*vein_host_before_free)(void);
+
 void vein_host_run(const uint8_t* wasm, size_t len, vein_run_result* out) {
     memset(out, 0, sizeof *out);
     IM3Environment env = m3_NewEnvironment();
@@ -391,6 +393,7 @@ void vein_host_run(const uint8_t* wasm, size_t len, vein_run_result* out) {
     }
 done:
     if (module && out->status != VEIN_RUN_BAD_MODULE) out->memory_bytes = (uint32_t)m3_GetMemorySize(module, 0);
+    if (vein_host_before_free) vein_host_before_free();
     m3_FreeRuntime(runtime);
     m3_FreeEnvironment(env);
 }

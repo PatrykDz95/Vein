@@ -32,6 +32,10 @@ typedef struct {
 // it, wasm3 traps with "stack overflow" before the program runs past the end of that stack.
 void vein_host_set_stack(void* low_end);
 
+// Called, if set, when a program has ended and before its memory is freed: the runner notes how
+// little was left. (Sampling only as programs poll missed the ones that end without polling.)
+extern void (*vein_host_before_free)(void);
+
 // Runs vein_main of the module in wasm[0..len). The bytes must stay valid during the call.
 void vein_host_run(const uint8_t* wasm, size_t len, vein_run_result* out);
 

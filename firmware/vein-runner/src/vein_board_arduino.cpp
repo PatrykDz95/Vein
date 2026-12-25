@@ -10,6 +10,7 @@ extern "C" {
 
 #include "vein_abi.h"
 #include "vein_board.h"
+#include "vein_host.h"
 #include "vein_proto.h"
 }
 #include "vein_board_arduino.h"
@@ -287,7 +288,10 @@ static void mem_sample(bool now) {
     }
 }
 
+static void mem_sample_now() { mem_sample(true); }
+
 void vein_memory_reset() {
+    vein_host_before_free = mem_sample_now;
     mem_lowest = 0xFFFFFFFFu;
     mem_warned = false;
     mem_sample(true);
