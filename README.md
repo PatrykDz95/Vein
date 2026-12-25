@@ -67,7 +67,9 @@ every example too. Boards, memory figures, the program template and the design c
 [docs/microcontrollers.md](docs/microcontrollers.md).
 
 New to it? [docs/tutorial.md](docs/tutorial.md) goes from a bare board to your own tested program
-(a button that switches an LED) in about ten minutes.
+(a button that switches an LED) in about ten minutes. Have a board and an hour?
+[docs/hardware-checklist.md](docs/hardware-checklist.md) tries everything in turn and says what to
+send back.
 
 ## What's in it
 
@@ -220,6 +222,7 @@ tools/mcu run examples/mcucloud /dev/ttyUSB0     # the same to a cloud broker ov
 tools/mcu run examples/mcutoggle /dev/ttyUSB0    # a button switches the LED (the tutorial's)
 tools/mcu run examples/mcuknob /dev/ttyUSB0      # a rotary encoder turns a servo; click to recenter
 tools/mcu run examples/mcuclock /dev/ttyUSB0     # a DS3231's date and time on a 16x2 LCD
+tools/mcu run examples/mcubench /dev/ttyUSB0     # how fast Blood runs on this board
 ```
 
 ## Raspberry Pi

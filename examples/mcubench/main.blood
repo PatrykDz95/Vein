@@ -1,0 +1,85 @@
+namespace mcubench
+
+// How fast does this board run Blood? Prints three figures to the console, so results from
+// different boards can be compared: a tight arithmetic loop, calls into a small function, and
+// toggling a pin as fast as the program can. Nothing needs to be wired up (the pin is GPIO 2,
+// or the built-in LED).
+
+/// Rounds of the arithmetic loop; about a second on an ESP32 without tail calls.
+pub const LOOP_ROUNDS: u64 = 200_000
+/// Calls for the call test.
+pub const CALL_ROUNDS: u64 = 50_000
+/// Pin writes for the GPIO test.
+pub const PIN_WRITES: u64 = 20_000
+
+/// A mixing step, the work done in each round.
+pub fn mix(acc: u32, i: u64) -> u32 { acc.wrapping_mul(31) ^ (i & 0xFFFF_FFFF).to_u32() }
+
+/// The arithmetic loop: returns its result, so the work cannot be left out.
+pub fn spin(rounds: u64) -> u32 {
+    let acc: u32 = 7
+    for i in 0..rounds { acc = acc.wrapping_mul(31) ^ (i & 0xFFFF_FFFF).to_u32() }
+    acc
+}
+
+/// The same work through a function call each round.
+@inline(never)
+pub fn call_each(rounds: u64) -> u32 {
+    let acc: u32 = 7
+    for i in 0..rounds { acc = mix(acc, i) }
+    acc
+}
+
+/// Thousands of `rounds` per second, given the nanoseconds they took.
+pub fn per_second_k(rounds: u64, ns: u64) -> u64 {
+    if ns == 0 { return 0 }
+    rounds * 1_000_000 / ns
+}
+
+/// Runs the three tests and logs one line each, then a summary to paste into an issue.
+pub fn run() needs { vein.Gpio, std.sys.Clock, vein.BoardHal } fails { vein.Error } {
+    let led: u32 = vein.board_led() ?? 2
+    vein.board_log("bench: starting (arithmetic, calls, pin $led)")
+
+    let t0: u64 = std.sys.Clock.now()
+    let r1: u32 = spin(LOOP_ROUNDS)
+    let loop_ns: u64 = std.sys.Clock.now() - t0
+    let loop_k: u64 = per_second_k(LOOP_ROUNDS, loop_ns)
+    vein.board_log("bench: loop  ${loop_k}k rounds/s (result $r1)")
+
+    let t1: u64 = std.sys.Clock.now()
+    let r2: u32 = call_each(CALL_ROUNDS)
+    let call_ns: u64 = std.sys.Clock.now() - t1
+    let call_k: u64 = per_second_k(CALL_ROUNDS, call_ns)
+    vein.board_log("bench: calls ${call_k}k calls/s (result $r2)")
+
+    let t2: u64 = std.sys.Clock.now()
+    let high: bool = false
+    for i in 0..PIN_WRITES {
+        let _ = i
+        high = !high
+        vein.Gpio.set(led, high)?
+    }
+    let pin_ns: u64 = std.sys.Clock.now() - t2
+    vein.Gpio.set(led, false)?
+    let pin_k: u64 = per_second_k(PIN_WRITES, pin_ns)
+    vein.board_log("bench: pin   ${pin_k}k writes/s")
+    if loop_ns == 0 { vein.board_log("bench: the clock did not move: a simulated board keeps its own time") }
+    vein.board_log("bench: summary loop=${loop_k}k calls=${call_k}k pin=${pin_k}k")
+}
+
+/// The firmware calls this after loading the program.
+@export("vein_main")
+pub fn vein_main() -> i32 {
+    provide { std.Unsafe, vein.BoardSys, vein.BoardImports, vein.BoardClock, vein.Board } {
+        try {
+            run()?
+            0i32
+        } catch {
+            e => {
+                vein.board_log("bench: $e")
+                1i32
+            },
+        }
+    }
+}

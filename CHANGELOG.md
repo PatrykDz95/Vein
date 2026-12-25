@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- docs/hardware-checklist.md: one session with a board that tries everything in turn, with what
+  to expect and what to send back; `examples/mcubench` measures a board's speed (a loop, calls,
+  pin writes)
 - Text on the SSD1306, SH1106 and MAX7219 covers printable ASCII and `°`, in the public-domain
   X11 misc-fixed 5x7 font (the one u8g2 offers as 5x7), instead of digits and a few symbols
 - Display drivers: MAX7219/MAX7221 matrices (chained, with layouts for the common modules, pixels,

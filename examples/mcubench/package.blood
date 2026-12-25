@@ -1,0 +1,6 @@
+Package {
+    name: "mcubench"
+    version: "0.1.0"
+    ffi: Ffi { symbols: ["vein_main"] }
+    deps: [Dep { name: "vein", caps: [.Clock, .Fs, .Env, .Net], allow_ffi: true }]
+}

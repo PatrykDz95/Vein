@@ -1,0 +1,18 @@
+namespace mcubench
+
+test "the loop and the calls do the same work" {
+    assert spin(1000) == call_each(1000)
+    assert spin(0) == 7
+}
+
+test "rates come out in thousands a second" {
+    assert per_second_k(200_000, 1_000_000_000) == 200
+    assert per_second_k(5, 0) == 0
+}
+
+test "the bench runs on the simulated board and toggles the pin an even number of times" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        run()?
+        assert !vein.BoardBench.level(2)
+    }
+}

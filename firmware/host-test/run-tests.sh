@@ -11,7 +11,7 @@ trap 'rm -rf "$out"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 expect() { grep -qF -- "$2" "$1" || { cat "$1" >&2; fail "expected '$2' in $(basename "$1")"; }; }
 
-for p in mcublink mculamp mcuweather mcuparking mcunet mcutoggle mcucloud mcuknob mcuclock; do
+for p in mcublink mculamp mcuweather mcuparking mcunet mcutoggle mcucloud mcuknob mcubench mcuclock; do
     "$root/tools/build-mcu.sh" "$p.vein_main" "$out/$p.wasm" > /dev/null
 done
 # wasm3 compiles what a program calls, so its size shows up several times over in RAM. The MQTT
@@ -54,6 +54,11 @@ expect "$out/clock.txt" "LCD row 1: \"03:50:21  21.50C\""
 "$out/vein-sim" --at 1000:18=0 --at 1000:19=0 --at 1000:18=1 --at 1000:19=1 --stop-after 1500 \
     "$out/mcuknob.wasm" > "$out/knob-fast.txt"
 expect "$out/knob-fast.txt" "[    1.000s] PWM 13: 50 Hz, duty 5095/65535"
+
+# The benchmark runs to the end (the sim's clock only moves with sleeps, so its figures are 0).
+"$out/vein-sim" --stop-after 60000 "$out/mcubench.wasm" > "$out/bench.txt"
+expect "$out/bench.txt" "log: bench: summary loop="
+expect "$out/bench.txt" "result: vein_main returned 0"
 
 # The tutorial's program: the pull-up holds the button high until the scripted click.
 "$out/vein-sim" --at 1000:4=0 --at 1100:4=1 --at 2000:4=0 --at 2100:4=1 --stop-after 3000 "$out/mcutoggle.wasm" > "$out/toggle.txt"
