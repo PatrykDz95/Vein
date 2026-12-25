@@ -51,30 +51,45 @@ jobs:
           - board: esp32
             fqbn: esp32:esp32:esp32:PartitionScheme=huge_app
             core: esp32:esp32
+            version: 4.0.0
             index: https://espressif.github.io/arduino-esp32/package_esp32_index.json
           - board: esp32s3-psram
             fqbn: esp32:esp32:esp32s3:PartitionScheme=huge_app,PSRAM=opi
             core: esp32:esp32
+            version: 4.0.0
             index: https://espressif.github.io/arduino-esp32/package_esp32_index.json
           - board: esp32c3
             fqbn: esp32:esp32:esp32c3:PartitionScheme=huge_app
             core: esp32:esp32
+            version: 4.0.0
             index: https://espressif.github.io/arduino-esp32/package_esp32_index.json
           - board: esp32c6
             fqbn: esp32:esp32:esp32c6:PartitionScheme=huge_app
             core: esp32:esp32
+            version: 4.0.0
             index: https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          # The previous major version of the ESP32 core, which many Arduino IDEs still have:
+          # compiled to check, not attached to releases.
+          - board: esp32-core3
+            fqbn: esp32:esp32:esp32:PartitionScheme=huge_app
+            core: esp32:esp32
+            version: 3.3.13
+            index: https://espressif.github.io/arduino-esp32/package_esp32_index.json
+            check_only: true
           - board: pico2w
             fqbn: rp2040:rp2040:rpipico2w
             core: rp2040:rp2040
+            version: 6.5.0
             index: https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json
           - board: pico
             fqbn: rp2040:rp2040:rpipico:flash=2097152_1048576
             core: rp2040:rp2040
+            version: 6.5.0
             index: https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json
           - board: picow
             fqbn: rp2040:rp2040:rpipicow:flash=2097152_1048576
             core: rp2040:rp2040
+            version: 6.5.0
             index: https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json
     name: firmware (${{ matrix.board }})
     permissions:
@@ -85,11 +100,11 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.arduino15
-          key: arduino-${{ matrix.core }}-v1
+          key: arduino-${{ matrix.core }}-${{ matrix.version }}
       - name: Install the ${{ matrix.core }} core
         run: |
           arduino-cli core update-index --additional-urls "${{ matrix.index }}"
-          arduino-cli core install "${{ matrix.core }}" --additional-urls "${{ matrix.index }}"
+          arduino-cli core install "${{ matrix.core }}@${{ matrix.version }}" --additional-urls "${{ matrix.index }}"
           arduino-cli core list
       - name: Compile vein-runner
         run: arduino-cli compile --fqbn "${{ matrix.fqbn }}" --output-dir build firmware/vein-runner
@@ -114,7 +129,7 @@ jobs:
           path: dist/*
           if-no-files-found: error
       - name: Attach to the release
-        if: github.event_name == 'release'
+        if: github.event_name == 'release' && !matrix.check_only
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "${{ github.event.release.tag_name }}" dist/* --clobber --repo "${{ github.repository }}"

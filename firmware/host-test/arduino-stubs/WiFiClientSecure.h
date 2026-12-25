@@ -10,6 +10,7 @@ class WiFiClientSecure : public WiFiClient {
     void setCACert(const char* rootCA);
     void setHandshakeTimeout(unsigned long handshake_timeout);
     int connect(const char* host, uint16_t port);
+    int connect(const char* host, uint16_t port, int32_t timeout_ms);
     int lastError(char* buf, const size_t size);
 };
 #else
@@ -25,6 +26,8 @@ class WiFiClientSecure : public WiFiClient {
     virtual ~WiFiClientSecure();
     void setTrustAnchors(const X509List* ta);
     int connect(const char* name, uint16_t port);
+    int connect(const char* name, uint16_t port, int32_t timeout_s);
+    static void setTLSConnectTimeout(int ms);
     int getLastSSLError(char* dest = nullptr, size_t len = 0);
 };
 }  // namespace BearSSL

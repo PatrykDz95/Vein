@@ -9,6 +9,7 @@ class IPAddress {
 class WiFiClient : public Stream {
   public:
     int connect(IPAddress ip, uint16_t port);
+    int connect(IPAddress ip, uint16_t port, int32_t timeout_ms);  // arduino-esp32's NetworkClient
     int available() override;
     int read() override;
     int read(uint8_t* buf, size_t size);
@@ -42,6 +43,7 @@ extern WiFiClass WiFi;
 class NTPClass {
   public:
     bool begin(const char* server1, const char* server2, int timeout = 3600);
+    bool begin(IPAddress server, int timeout = 3600);
 };
 extern NTPClass NTP;
 #endif

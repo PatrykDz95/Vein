@@ -298,8 +298,15 @@ void vein_pending_clear() {
     serial_magic.matched = 0;
 }
 
+#if VEIN_HAS_WIFI && !defined(ESP32)
+static void clock_start();
+#endif
+
 void vein_net_started(const char* name) {
 #if VEIN_HAS_WIFI
+#if !defined(ESP32)
+    clock_start();  // BearSSL needs the time; lwIP's SNTP waits up to 5 s before it first asks
+#endif
     upload_server.begin();
     server_started = true;
     // `tools/mcu scan` finds boards by this: _vein._tcp, port 4242, the ABI in a TXT record.
@@ -662,26 +669,33 @@ static void net_say(const char* fmt, ...) {
     if (n > 0) vb_log(line, (uint32_t)(n < (int)sizeof line ? n : (int)sizeof line - 1));
 }
 
-// Certificates have dates, so checking one needs the time: SNTP, started at the first TLS
-// connect. BearSSL (Pico W) refuses without it; arduino-esp32's mbedTLS is not normally built
-// to check dates (MBEDTLS_HAVE_TIME_DATE), so an ESP32 only waits briefly.
+// Certificates have dates, so checking one needs the time. BearSSL (Pico W) refuses without it,
+// so SNTP starts when Wi-Fi connects. arduino-esp32's mbedTLS is built without date checks
+// (CONFIG_MBEDTLS_HAVE_TIME_DATE is off in every lib-builder config), so an ESP32 needs no clock.
+#if !defined(ESP32)
+#include <lwip/apps/sntp.h>
 static bool clock_set() { return time(nullptr) > 1700000000; }
 
+// arduino-pico's NTP.begin(name, name) gives up for good if it cannot resolve the first name,
+// so resolve them here and start it with an address, again on each call until it runs.
 static void clock_start() {
-    static bool started = false;
-    if (started) return;
-    started = true;
-#if defined(ESP32)
-    configTime(0, 0, "pool.ntp.org", "time.nist.gov");
-#else
-    NTP.begin("pool.ntp.org", "time.nist.gov");
-#endif
+    if (sntp_enabled()) return;
+    IPAddress server;
+    if (WiFi.hostByName("pool.ntp.org", server) || WiFi.hostByName("time.nist.gov", server)) NTP.begin(server);
 }
+#endif
 
+// Writes all of it: before arduino-esp32 3.3.2 a TLS write sends at most one 16 KB record.
 template <class C>
 static int32_t client_send(C& c, const uint8_t* bytes, uint32_t len) {
     if (!c.connected()) return VEIN_CLOSED;
-    return c.write(bytes, len) == len ? 0 : VEIN_CLOSED;
+    while (len > 0) {
+        size_t n = c.write(bytes, len);
+        if (n == 0) return VEIN_CLOSED;
+        bytes += n;
+        len -= (uint32_t)n;
+    }
+    return 0;
 }
 
 template <class C>
@@ -717,8 +731,13 @@ extern "C" int32_t vb_tcp_connect(const char* host, uint32_t host_len, uint32_t 
     if (!WiFi.hostByName(name, ip)) return VEIN_UNKNOWN_HOST;
     for (uint32_t i = 0; i < VEIN_TCP_MAX; i++) {
         if (conn_used[i]) continue;
+#if defined(ESP32)
+        // NetworkClient's connect has its own timeout; setTimeout only sets Stream's
+        if (!conns[i].connect(ip, (uint16_t)port, (int32_t)(timeout_ms ? timeout_ms : 3000))) return -111;  // ECONNREFUSED
+#else
         conns[i].setTimeout(timeout_ms);
         if (!conns[i].connect(ip, (uint16_t)port)) return -111;  // ECONNREFUSED
+#endif
         conn_used[i] = true;
         return (int32_t)i;
     }
@@ -747,15 +766,12 @@ extern "C" int32_t vb_tls_connect(const char* host, uint32_t host_len, uint32_t 
     }
     if (slot < 0) return -24;  // EMFILE: both TLS connections are open
 
+    if (timeout_ms < 1000) timeout_ms = 1000;  // a zero timeout would fail the handshake at once
+#if !defined(ESP32)
     clock_start();
-#if defined(ESP32)
-    unsigned long wait = 2000;  // only so the clock is right if mbedTLS was built to check dates
-#else
-    unsigned long wait = timeout_ms < 5000 ? 5000 : (timeout_ms > 15000 ? 15000 : timeout_ms);
-#endif
+    unsigned long wait = timeout_ms < 5000 ? 5000 : (timeout_ms > 20000 ? 20000 : timeout_ms);
     unsigned long since = millis();
     while (!clock_set() && millis() - since < wait) delay(50);
-#if !defined(ESP32)
     if (!clock_set()) {
         net_say("tls: no time from NTP for %s:%u, so its certificate cannot be checked", name, (unsigned)port);
         return -62;  // ETIME
@@ -768,9 +784,12 @@ extern "C" int32_t vb_tls_connect(const char* host, uint32_t host_len, uint32_t 
     memcpy(pem, ca, ca_len);
     pem[ca_len] = 0;
 #if defined(ESP32)
-    if (ESP.getFreeHeap() < 48u * 1024u) {
+    // The handshake needs about 40 KB, two 16.7 KB buffers among it: in internal RAM unless
+    // the board has PSRAM, where large blocks go.
+    if (!psramFound() && (ESP.getFreeHeap() < 48u * 1024u || ESP.getMaxAllocHeap() < 20u * 1024u)) {
         free(pem);
-        net_say("tls: %s:%u needs about 40 KB of RAM, %u KB free", name, (unsigned)port, (unsigned)(ESP.getFreeHeap() / 1024));
+        net_say("tls: %s:%u needs about 40 KB of RAM, %u KB free (largest block %u KB)", name, (unsigned)port,
+                (unsigned)(ESP.getFreeHeap() / 1024), (unsigned)(ESP.getMaxAllocHeap() / 1024));
         return -12;
     }
     t.ca = pem;
@@ -795,9 +814,14 @@ extern "C" int32_t vb_tls_connect(const char* host, uint32_t host_len, uint32_t 
         return -12;
     }
     t.client->setTrustAnchors(t.ca);
-    t.client->setTimeout(timeout_ms);
+    BearSSL::WiFiClientSecure::setTLSConnectTimeout((int)timeout_ms);  // the handshake
 #endif
-    if (!t.client->connect(name, (uint16_t)port)) {
+#if defined(ESP32)
+    bool connected = t.client->connect(name, (uint16_t)port, (int32_t)timeout_ms);  // TCP, in ms
+#else
+    bool connected = t.client->connect(name, (uint16_t)port, (int32_t)((timeout_ms + 999) / 1000));  // TCP, in s
+#endif
+    if (!connected) {
         char why[100] = "";
 #if defined(ESP32)
         int code = t.client->lastError(why, sizeof why);
@@ -1046,6 +1070,10 @@ static int32_t enc_start(VeinEncoder& e, uint32_t a, uint32_t b) {
         sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_NONE);
         sm_config_set_clkdiv(&c, 1.0f);  // sampling at the system clock: up to sysclk / 10 changes a second
         pio_sm_init(pio, (uint)sm, 0, &c);
+        // pio_sm_init keeps X, Y and OSR: start the count at 0 and the last state at the pins
+        pio_sm_exec(pio, (uint)sm, pio_encode_set(pio_y, 0));
+        pio_sm_exec(pio, (uint)sm, pio_encode_in(pio_pins, 2));
+        pio_sm_exec(pio, (uint)sm, pio_encode_mov(pio_osr, pio_isr));
         pio_sm_set_enabled(pio, (uint)sm, true);
         e.pio = pio;
         e.pio_index = i;

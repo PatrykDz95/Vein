@@ -32,7 +32,8 @@ on the board and in tests.
 ## 1. Flash vein-runner (once)
 
 1. Arduino IDE 2, Boards Manager: **esp32 by Espressif Systems**, version 3.0 or newer (the
-   runner refuses to build on 2.x). For a Pico: **Raspberry Pi Pico/RP2040** by Earle Philhower.
+   runner refuses to build on 2.x; CI builds it on 4.0.0 and checks 3.3.13). For a Pico:
+   **Raspberry Pi Pico/RP2040** by Earle Philhower (CI: 6.5.0).
 2. Open `firmware/vein-runner/vein-runner.ino`. Everything it needs, wasm3 included, is in that
    folder; there is no library to install.
 3. Pick your board and port. On an ESP32, set **Tools > Partition Scheme** to

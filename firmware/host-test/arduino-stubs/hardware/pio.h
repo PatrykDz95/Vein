@@ -36,3 +36,10 @@ void sm_config_set_in_pins(pio_sm_config* c, uint in_base);
 void sm_config_set_in_shift(pio_sm_config* c, bool shift_right, bool autopush, uint push_threshold);
 uint pio_sm_get_rx_fifo_level(PIO pio, uint sm);
 uint32_t pio_sm_get_blocking(PIO pio, uint sm);
+
+// hardware/pio_instructions.h
+enum pio_src_dest { pio_pins = 0u, pio_x = 1u, pio_y = 2u, pio_isr = 6u, pio_osr = 7u };
+uint pio_encode_set(enum pio_src_dest dest, uint value);
+uint pio_encode_in(enum pio_src_dest src, uint count);
+uint pio_encode_mov(enum pio_src_dest dest, enum pio_src_dest src);
+void pio_sm_exec(PIO pio, uint sm, uint instr);

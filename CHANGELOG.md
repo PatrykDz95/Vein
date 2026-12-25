@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Firmware review of TLS and encoder counting (against the cores' and ESP-IDF's sources):
+  connect timeouts now reach the TCP connect and the handshake on both cores (they were stuck at
+  30 s / 5 s and 15 s); the Pico W starts SNTP when Wi-Fi connects and retries it, where one failed
+  lookup used to stop every later TLS connect; long TLS writes are sent in full on older ESP32
+  cores; the ESP32 no longer waits for a clock it does not use; the TLS memory check counts the
+  largest free block and PSRAM; a Pico encoder starts at 0 on a reused state machine. CI pins the
+  Arduino cores (ESP32 4.0.0, Pico 6.5.0) and also compiles on ESP32 core 3.3.13
 - docs/hardware-checklist.md: one session with a board that tries everything in turn, with what
   to expect and what to send back; `examples/mcubench` measures a board's speed (a loop, calls,
   pin writes)
