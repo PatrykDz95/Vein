@@ -312,9 +312,9 @@ std's UTF-8 validator, about 55 KB of code: Vein builds its JSON from `str` piec
 which halved the MQTT example. `Mqtt.poll` (for the topic) and `HttpResponse.text` take ASCII
 through std's small ASCII check and reach the full validator only for other text.
 
-**Programs stay in flash on an ESP32.** An upload is written to the partition after the app
-(the "spiffs" one) and run from there, mapped into memory, so it takes no RAM; Wi-Fi settings go
-to NVS. On a Pico the program is a LittleFS file read into RAM.
+**Programs stay in flash.** An upload is saved to flash and run from there, mapped into memory, so
+it takes no RAM. On an ESP32 that is the partition after the app (the "spiffs" one), and Wi-Fi
+settings go to NVS; on a Pico both go to the flash set aside for a file system.
 
 **Wi-Fi** takes about 45 KB of an ESP32's heap
 ([measured on arduino-esp32 3.0.7](https://forum.arduino.cc/t/esp32-using-more-than-50-000-bytes-of-memory-for-wifi/1378106):
