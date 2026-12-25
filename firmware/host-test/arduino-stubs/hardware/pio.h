@@ -6,7 +6,9 @@ typedef unsigned int uint;
 typedef struct pio_hw* PIO;
 extern PIO pio0, pio1;
 #define NUM_PIOS 2
+#ifndef NUM_BANK0_GPIOS
 #define NUM_BANK0_GPIOS 30
+#endif
 typedef struct {
     const uint16_t* instructions;
     uint8_t length;

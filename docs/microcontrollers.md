@@ -333,8 +333,9 @@ starts and the lowest point while it ran.
   not for bit-banged protocols with microsecond timing. The ones above are firmware functions;
   others (IR remotes, for one) would need one too.
 - Interrupts are off for a DHT or 1-Wire transfer (about 5 ms and 1 ms), so Wi-Fi traffic waits.
-- PWM: exact frequency and 14-bit resolution on an ESP32 (servos included); on a Pico one frequency
-  for all pins; on other boards the core's fixed frequency with 8 bits.
+- PWM: exact frequency and 14-bit resolution on an ESP32 (servos included); on a Pico 12 Hz and up
+  with up to 16 bits (servos included), where pins 0 and 1, 2 and 3 and so on, and pins 16 apart,
+  share a frequency; on other boards the core's fixed frequency with 8 bits.
 - Network: four TCP connections and two TLS ones at a time. HTTP is 1.0 with `Content-Length`
   bodies (no chunked responses). Wi-Fi on ESP32, Pico W and Pico 2 W only.
 
