@@ -1,0 +1,9 @@
+{
+  "name": "vein-emu-test",
+  "private": true,
+  "description": "Runs the real vein-runner firmware on emulated boards",
+  "type": "module",
+  "dependencies": {
+    "rp2040js": "1.4.4"
+  }
+}
