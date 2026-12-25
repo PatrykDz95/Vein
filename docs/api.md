@@ -476,6 +476,43 @@ pub struct LineValues
 pub struct PollFd
 ```
 
+## max7219
+
+```blood
+pub const MAX7219_CODE_BLANK: u8
+pub const MAX7219_CODE_E: u8
+pub const MAX7219_CODE_H: u8
+pub const MAX7219_CODE_L: u8
+pub const MAX7219_CODE_MINUS: u8  // Code B values the chip decodes into digits: 0-9 are themselves; these are the rest.
+pub const MAX7219_CODE_P: u8
+pub const MAX7219_DOT: u8  // Added to a Code B value, lights the digit's dot.
+pub fn max7219_number_codes(n: i64, digits: u64) -> Vec<u8>  // The codes `show_number` puts in a chain of `digits` digits, from the right: `n` right-aligned with blanks before it and a minus sign when negative, or all minus signs if it does not fit.
+pub fn max7219_text_width(text: str) -> u64  // How wide `text` is in pixels: six per character (five and a gap), as `text` draws it.
+pub struct Max7219  // A chain of 8x8 matrices and its frame buffer: eight digit bytes per chip, as the chips show them.
+pub fn Max7219.clear(mut m: Max7219)  // Blanks the buffer.
+pub fn Max7219.display(m: Max7219, on: bool) needs { Spi } fails { Error }  // Turns the LEDs off (shutdown: the chips keep their digits) or back on.
+pub fn Max7219.flush(m: Max7219) needs { Spi } fails { Error }  // Sends the buffer: eight transfers, one per digit register, each to every chip.
+pub fn Max7219.intensity(m: Max7219, level: u8) needs { Spi } fails { Error }  // Sets the brightness of every chip, 0 to 15 (above 15 counts as 15).
+pub fn Max7219.lit(m: Max7219, x: u64, y: u64) -> bool  // Whether pixel (x, y) is on in the buffer.
+pub fn Max7219.new(chips: u64, layout: Max7219Layout) -> Max7219  // A blank buffer for a chain of `chips` matrices wired as `layout`, without talking to them.
+pub fn Max7219.open(chips: u64) -> Max7219 needs { Spi } fails { Error }  // Starts a chain of `chips` matrices (one for a single module, four for an 8x32 bar) as the datasheet says, at intensity 7 of 15, blank, with the default layout.
+pub fn Max7219.open_with(chips: u64, layout: Max7219Layout) -> Max7219 needs { Spi } fails { Error }  // `open`, for modules wired as `layout`.
+pub fn Max7219.pixel(mut m: Max7219, x: u64, y: u64, on: bool)  // Sets or clears pixel (x, y) in the buffer; off the canvas does nothing.
+pub fn Max7219.row(mut m: Max7219, module: u64, y: u64, bits: u8)  // Sets row `y` of the module `module` (0 at the left) from `bits`, bit 7 the leftmost pixel.
+pub fn Max7219.scroll(mut m: Max7219, text: str, step: std.time.Duration) needs { Spi, std.sys.Clock } fails { Error }  // Scrolls `text` across the canvas from the right edge until it has left on the left, one pixel every `step`.
+pub fn Max7219.text(mut m: Max7219, x: i64, text: str)  // Draws `text` into the buffer with Vein's 5x7 font (the SSD1306's: digits, space, `.
+pub fn Max7219.width(m: Max7219) -> u64  // The canvas's width in pixels: 8 per chip.
+pub struct Max7219Digits  // A chain of 8-digit 7-segment modules in Code B mode: the digits' codes, counted from the right (chip 0's DIG0, the rightmost digit on the common modules, is position 0).
+pub fn Max7219Digits.clear(mut m: Max7219Digits) needs { Spi } fails { Error }  // Blanks every digit and sends it.
+pub fn Max7219Digits.count(m: Max7219Digits) -> u64  // How many digits the chain has.
+pub fn Max7219Digits.flush(m: Max7219Digits) needs { Spi } fails { Error }  // Sends the buffer: eight transfers, one per digit register, each to every chip.
+pub fn Max7219Digits.intensity(m: Max7219Digits, level: u8) needs { Spi } fails { Error }  // Sets the brightness of every chip, 0 to 15 (above 15 counts as 15).
+pub fn Max7219Digits.open(chips: u64) -> Max7219Digits needs { Spi } fails { Error }  // Starts a chain of `chips` 8-digit modules as the datasheet says, decoding Code B on every digit, at intensity 7 of 15, blank.
+pub fn Max7219Digits.set(mut m: Max7219Digits, pos: u64, code: u8, dot: bool)  // Sets digit `pos` (0 the rightmost) to a Code B value (0-9 or a `MAX7219_CODE_*`), with or without its dot, in the buffer; a position past the last does nothing.
+pub fn Max7219Digits.show_number(mut m: Max7219Digits, n: i64) needs { Spi } fails { Error }  // Shows `n` right-aligned across the chain and sends it.
+pub struct Max7219Layout  // How a module's LEDs are wired to the chip, which differs between makers.
+```
+
 ## net
 
 ```blood
@@ -602,13 +639,16 @@ pub service SpiBench  // Test-only control over `SpiSim`: script what the device
 pub const SSD1306_ADDR: u8  // The usual address; some modules use 0x3D.
 pub const SSD1306_HEIGHT: u64
 pub const SSD1306_WIDTH: u64
+pub enum OledChip  // Which controller drives the panel.
 pub struct Ssd1306  // A display and its frame buffer: one bit per pixel, 8 rows per byte, pages of 128 bytes.
 pub fn Ssd1306.begin(d: Ssd1306) needs { I2c } fails { Error }  // Powers the panel up and sends it the buffer.
 pub fn Ssd1306.clear(mut d: Ssd1306)  // Blanks the buffer.
-pub fn Ssd1306.flush(d: Ssd1306) needs { I2c } fails { Error }  // Sends the whole buffer to the panel.
+pub fn Ssd1306.flush(d: Ssd1306) needs { I2c } fails { Error }  // Sends the whole buffer to the panel: on an SSD1306 as one window, on an SH1106 page by page, each from column 2 of its RAM.
 pub fn Ssd1306.lit(d: Ssd1306, x: u64, y: u64) -> bool  // Whether a pixel is on in the buffer.
 pub fn Ssd1306.new(addr: u8) -> Ssd1306  // A blank buffer for the display at `addr`, without talking to it yet.
+pub fn Ssd1306.new_sh1106(addr: u8) -> Ssd1306  // A blank buffer for an SH1106 panel at `addr` (0x3C on most 1.3" modules), without talking to it yet.
 pub fn Ssd1306.open(addr: u8) -> Ssd1306 needs { I2c } fails { Error }  // `new` and `begin` in one: the display at `addr`, on and blank.
+pub fn Ssd1306.open_sh1106(addr: u8) -> Ssd1306 needs { I2c } fails { Error }  // `new_sh1106` and `begin` in one: the SH1106 panel at `addr`, on and blank.
 pub fn Ssd1306.pixel(mut d: Ssd1306, x: u64, y: u64, on: bool)  // Sets or clears one pixel; outside the panel does nothing.
 pub fn Ssd1306.show_reading(mut d: Ssd1306, r: Bme280Reading) needs { I2c } fails { Error }  // Shows a BME280 reading on three lines: temperature large, humidity and pressure small.
 pub fn Ssd1306.text(mut d: Ssd1306, x: u64, y: u64, text: str, scale: u64)  // Draws `text` with its top-left corner at (x, y), each glyph 6 by 8 pixels times `scale`.
@@ -668,4 +708,20 @@ pub fn Strip.len(s: Strip) -> u64
 pub fn Strip.new(pin: u32, count: u64) -> Strip
 pub fn Strip.set(mut s: Strip, i: u64, r: u8, g: u8, b: u8)  // Sets LED `i` to red, green, blue; past the end does nothing.
 pub fn Strip.show(s: Strip) needs { LedStrip } fails { Error }  // Sends the colours to the strip.
+```
+
+## tm1637
+
+```blood
+pub fn tm1637_digit(d: u8) -> u8  // The segment byte for digit `d` (0-9); blank for anything else.
+pub fn tm1637_number(n: i32, leading_zeros: bool) -> [u8; 4]  // The four segment bytes `show_number` sends for `n`, without the colon: right-aligned, with leading zeros or blanks, a minus sign for -999 to -1, and four minus signs for numbers that do not fit.
+pub struct Tm1637  // A TM1637 display on lines `clk` and `dio`: its brightness, whether the colon is lit, the segments it shows and the time Vein holds each step of the protocol.
+pub fn Tm1637.brightness(mut t: Tm1637, level: u8) needs { Gpio, std.sys.Clock } fails { Error }  // Sets the brightness, 0 (dimmest) to 7 (above 7 counts as 7), and sends the display again.
+pub fn Tm1637.clear(mut t: Tm1637) needs { Gpio, std.sys.Clock } fails { Error }  // Blanks all four digits and the colon.
+pub fn Tm1637.colon(mut t: Tm1637, on: bool) needs { Gpio, std.sys.Clock } fails { Error }  // Lights or darkens the colon between the second and third digits, and sends the display again.
+pub fn Tm1637.display(mut t: Tm1637, on: bool) needs { Gpio, std.sys.Clock } fails { Error }  // Turns the display off (the chip keeps the digits) or back on.
+pub fn Tm1637.new(clk: u32, dio: u32) -> Tm1637  // The display on `clk` and `dio`, at full brightness, blank, colon off.
+pub fn Tm1637.show_digits(mut t: Tm1637, digits: [u8; 4]) needs { Gpio, std.sys.Clock } fails { Error }  // Shows four digits, left to right; a value above 9 leaves its digit blank.
+pub fn Tm1637.show_number(mut t: Tm1637, n: i32, leading_zeros: bool) needs { Gpio, std.sys.Clock } fails { Error }  // Shows `n` right-aligned: 0 to 9999, or -999 to -1 with a minus sign; with `leading_zeros`, 42 is "0042".
+pub fn Tm1637.show_segments(mut t: Tm1637, segments: [u8]) needs { Gpio, std.sys.Clock } fails { Error }  // Shows up to four raw segment bytes from the left (bit 0 segment A ...
 ```

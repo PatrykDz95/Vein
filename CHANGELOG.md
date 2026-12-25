@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Display drivers: MAX7219/MAX7221 matrices (chained, with layouts for the common modules, pixels,
+  text and scrolling in the 5x7 font) and 7-segment digits (`Max7219Digits`), TM1637 4-digit
+  displays over two GPIO lines (`NoAck` when the chip stays silent), and the SH1106 1.3" OLED as a
+  variant of `vein.Ssd1306` (`open_sh1106`)
 - Drivers: HD44780 character LCDs (16x2, 20x4) on a PCF8574 backpack (`vein.Lcd`), the PCF8574
   expander itself (`pcf8574_write`/`read`, and `vein.Pcf8574Gpio` to use its pins as `vein.Gpio`),
   the DS3231 clock (`ds3231_read`/`set`, `DateTime`, lost-power flag, temperature).

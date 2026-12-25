@@ -104,6 +104,12 @@ provide { std.sys.Host, vein.I2cSys, vein.LinuxI2c("/dev/i2c-1") } {
 - **INA219** current and power: `vein.Ina219.open(0x40, shunt_mohm, max_ma)?.read()?` gives mV, µV,
   mA and mW.
 - **ADS1115** 16-bit ADC: `vein.ads1115_read_uv(0x48, .Single0, .Fs2048mv, .Sps128)?`.
+- **SH1106** 1.3" OLED: `vein.Ssd1306.open_sh1106(0x3C)?`, with the same drawing and text.
+- **MAX7219** LED matrices (8x8, chained 4-in-1 modules) and 8-digit 7-segment modules over SPI:
+  `vein.Max7219.open(4)?` with pixels, rows and a text scroller, `vein.Max7219Digits.open(1)?`
+  for numbers.
+- **TM1637** 4-digit display: `let t = vein.Tm1637.new(clk, dio)`, then `t.show_number(1234, false)?`,
+  colon and brightness.
 - **LCD 1602 / 2004** (HD44780 on a PCF8574 I2C backpack): `vein.Lcd.open(0x27, 16, 2)?`, then
   `print`, `print_line`, `set_cursor`, `backlight`, `custom_char`.
 - **PCF8574** 8-pin I/O expander: `vein.pcf8574_write`/`read`, or `provide { vein.Pcf8574Gpio(0x20) }`
