@@ -18,6 +18,15 @@ done
 # example was 109 KB until its JSON stopped going through std's UTF-8 validator; keep it lean.
 size=$(wc -c < "$out/mcunet.wasm")
 [ "$size" -lt 65536 ] || fail "the MQTT example is $size bytes of WebAssembly; it was 49 KB"
+# Programs that use pins were 70 KB while vein.Board kept its pin modes in a Mutex, whose wait
+# path pulls in std's thread pool (tools/wasm-size.py shows what a program is made of).
+for p in mcublink mculamp mcuparking mcutoggle; do
+    size=$(wc -c < "$out/$p.wasm")
+    [ "$size" -lt 32768 ] || fail "$p is $size bytes of WebAssembly; it was 19-23 KB (a Mutex on the board path?)"
+done
+# The runner's built-in program is the blink as the library builds it now.
+built=$(sed -n 's/^static const uint32_t vein_default_app_len = \([0-9]*\)u;$/\1/p' "$here/../vein-runner/src/default_app.h")
+[ "$built" = "$(wc -c < "$out/mcublink.wasm" | tr -d ' ')" ] || fail "firmware/vein-runner/src/default_app.h is not the current blink: rebuild it with tools/wasm2h.py"
 
 "$here/build.sh" "$out/vein-sim" > /dev/null
 

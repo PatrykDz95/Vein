@@ -1,5 +1,12 @@
 #!/bin/sh
 # wasm-ld for microcontrollers, used by build-mcu.sh through BLOOD_WASM_LD:
 # a small stack instead of Blood's 1 MiB default (the last -z stack-size wins), and the
-# firmware's vein_board_* functions left as imports.
+# firmware's vein_board_* functions left as imports. VEIN_KEEP_NAMES=1 keeps the function names
+# (Blood links with --strip-all), for tools/wasm-size.py; the code is the same either way.
+if [ "${VEIN_KEEP_NAMES:-}" = 1 ]; then
+    for a in "$@"; do
+        shift
+        [ "$a" = --strip-all ] || set -- "$@" "$a"
+    done
+fi
 exec "${VEIN_WASM_LD:-wasm-ld}" "$@" -z "stack-size=${VEIN_STACK_SIZE:-32768}" --allow-undefined

@@ -114,22 +114,23 @@ pub fn pca9685_set(addr: u8, ch: u32, on: u32) needs { I2c } fails { Error } {
     I2c.write(addr, tx)?
 }
 
-@derive(Copy)
+/// The frequency the chip was last set to (0: not yet). An atomic, not a `Mutex`: on a board a
+/// mutex pulls std's thread pool in for its wait path, about 45 KB of WebAssembly.
 priv struct PcaState {
-    freq_hz: u32,
+    freq_hz: std.sync.Atomic<u32>,
 }
 
 /// The PCA9685 at `addr` as `vein.Pwm`: channel numbers are its outputs 0-15, so `servo_angle`
 /// and `brightness` drive them. The chip has one frequency: the last `start` sets it for all.
 /// Provide it inside the layer that gives `vein.I2c`.
 pub layer Pca9685Pwm(addr: u8): Pwm needs { I2c, std.sys.Clock } {
-    let st: std.sync.Shared<std.sync.Mutex<PcaState>> = std.sync.Shared.new_mutex<PcaState>(PcaState { freq_hz: 0 });
+    let st: std.sync.Shared<PcaState> = std.sync.Shared.new<PcaState>(PcaState { freq_hz: std.sync.Atomic.new<u32>(0) });
     fn start(channel: u32, period_ns: u64, duty_ns: u64) fails { Error } {
         if channel > 15 || period_ns == 0 || duty_ns > period_ns { fail .BadLine { line: channel } }
         let freq: u32 = std.num.max(1_000_000_000 / period_ns, 1).to_u32()
-        let old: u32 = std.sync.Shared.with_mutex<PcaState, u32>(st, |mut s: PcaState| -> u32 {
-            let was: u32 = s.freq_hz
-            s.freq_hz = freq
+        let old: u32 = std.sync.Shared.with<PcaState, u32>(st, |s: PcaState| -> u32 {
+            let was: u32 = s.freq_hz.load(.Relaxed)
+            s.freq_hz.store(freq, .Relaxed)
             was
         })
         if old != freq { pca9685_frequency(addr, freq)? }
