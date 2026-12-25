@@ -600,23 +600,119 @@ extern "C" int32_t vb_ow_read(uint32_t pin, uint8_t* bytes, uint32_t len) {
     return 0;
 }
 
-// ---- TCP ----
+// ---- TCP and TLS ----
 
 #if VEIN_HAS_WIFI
+#include <WiFiClientSecure.h>
+#include <new>
+#include <stdarg.h>
+#include <time.h>
+
 #define VEIN_TCP_MAX 4
 static WiFiClient conns[VEIN_TCP_MAX];
 static bool conn_used[VEIN_TCP_MAX];
 
 static bool conn_ok(uint32_t c) { return c < VEIN_TCP_MAX && conn_used[c]; }
+
+// TLS connections take the handles after the TCP ones. Each session needs about 40 KB of RAM
+// (mbedTLS on the ESP32, BearSSL's buffers on the Pico W), so there are only two, made when
+// asked for and freed on close.
+#define VEIN_TLS_MAX 2
+#if defined(ESP32)
+typedef WiFiClientSecure VeinTlsClient;
+#else
+typedef BearSSL::WiFiClientSecure VeinTlsClient;
+#endif
+struct VeinTls {
+    VeinTlsClient* client;
+#if defined(ESP32)
+    char* ca;  // setCACert keeps the pointer, so the PEM lives as long as the connection
+#else
+    BearSSL::X509List* ca;  // setTrustAnchors keeps the pointer too
+#endif
+};
+static VeinTls tls_conns[VEIN_TLS_MAX];
+
+static VeinTlsClient* tls_of(uint32_t c) {
+    if (c < VEIN_TCP_MAX || c >= VEIN_TCP_MAX + VEIN_TLS_MAX) return nullptr;
+    return tls_conns[c - VEIN_TCP_MAX].client;
+}
+
+static void tls_free(VeinTls& t) {
+    if (t.client) {
+        t.client->stop();
+        delete t.client;
+        t.client = nullptr;
+    }
+#if defined(ESP32)
+    free(t.ca);
+#else
+    delete t.ca;
+#endif
+    t.ca = nullptr;
+}
+
+static void net_say(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+static void net_say(const char* fmt, ...) {
+    char line[160];
+    va_list args;
+    va_start(args, fmt);
+    int n = vsnprintf(line, sizeof line, fmt, args);
+    va_end(args);
+    if (n > 0) vb_log(line, (uint32_t)(n < (int)sizeof line ? n : (int)sizeof line - 1));
+}
+
+// Certificates have dates, so checking one needs the time: SNTP, started at the first TLS
+// connect. BearSSL (Pico W) refuses without it; arduino-esp32's mbedTLS is not normally built
+// to check dates (MBEDTLS_HAVE_TIME_DATE), so an ESP32 only waits briefly.
+static bool clock_set() { return time(nullptr) > 1700000000; }
+
+static void clock_start() {
+    static bool started = false;
+    if (started) return;
+    started = true;
+#if defined(ESP32)
+    configTime(0, 0, "pool.ntp.org", "time.nist.gov");
+#else
+    NTP.begin("pool.ntp.org", "time.nist.gov");
+#endif
+}
+
+template <class C>
+static int32_t client_send(C& c, const uint8_t* bytes, uint32_t len) {
+    if (!c.connected()) return VEIN_CLOSED;
+    return c.write(bytes, len) == len ? 0 : VEIN_CLOSED;
+}
+
+template <class C>
+static int32_t client_recv(C& c, uint8_t* into, uint32_t cap, uint32_t timeout_ms) {
+    unsigned long start = millis();
+    for (;;) {
+        int ready = c.available();
+        if (ready > 0) {
+            int n = c.read(into, (size_t)ready < cap ? (size_t)ready : cap);
+            return n > 0 ? n : 0;
+        }
+        if (!c.connected()) return VEIN_CLOSED;
+        if (millis() - start >= timeout_ms) return 0;
+        delay(1);
+    }
+}
+
+// Copies a host name the program passed into a C string; false if it is too long.
+static bool host_name(char (&name)[254], const char* host, uint32_t host_len) {
+    if (host_len >= sizeof name) return false;
+    memcpy(name, host, host_len);
+    name[host_len] = 0;
+    return true;
+}
 #endif
 
 extern "C" int32_t vb_tcp_connect(const char* host, uint32_t host_len, uint32_t port, uint32_t timeout_ms) {
 #if VEIN_HAS_WIFI
     if (WiFi.status() != WL_CONNECTED) return VEIN_NO_NETWORK;
     char name[254];
-    if (host_len >= sizeof name) return VEIN_UNKNOWN_HOST;
-    memcpy(name, host, host_len);
-    name[host_len] = 0;
+    if (!host_name(name, host, host_len)) return VEIN_UNKNOWN_HOST;
     IPAddress ip;
     if (!WiFi.hostByName(name, ip)) return VEIN_UNKNOWN_HOST;
     for (uint32_t i = 0; i < VEIN_TCP_MAX; i++) {
@@ -633,10 +729,99 @@ extern "C" int32_t vb_tcp_connect(const char* host, uint32_t host_len, uint32_t 
 #endif
 }
 
+extern "C" int32_t vb_tls_connect(const char* host, uint32_t host_len, uint32_t port, uint32_t timeout_ms,
+                                  const char* ca, uint32_t ca_len) {
+#if VEIN_HAS_WIFI
+    if (ca_len == 0) return -22;  // EINVAL: there is no mode that skips checking the server
+    if (WiFi.status() != WL_CONNECTED) return VEIN_NO_NETWORK;
+    char name[254];
+    if (!host_name(name, host, host_len)) return VEIN_UNKNOWN_HOST;
+    IPAddress ip;
+    if (!WiFi.hostByName(name, ip)) return VEIN_UNKNOWN_HOST;
+    int slot = -1;
+    for (int j = 0; j < VEIN_TLS_MAX; j++) {
+        if (!tls_conns[j].client) {
+            slot = j;
+            break;
+        }
+    }
+    if (slot < 0) return -24;  // EMFILE: both TLS connections are open
+
+    clock_start();
+#if defined(ESP32)
+    unsigned long wait = 2000;  // only so the clock is right if mbedTLS was built to check dates
+#else
+    unsigned long wait = timeout_ms < 5000 ? 5000 : (timeout_ms > 15000 ? 15000 : timeout_ms);
+#endif
+    unsigned long since = millis();
+    while (!clock_set() && millis() - since < wait) delay(50);
+#if !defined(ESP32)
+    if (!clock_set()) {
+        net_say("tls: no time from NTP for %s:%u, so its certificate cannot be checked", name, (unsigned)port);
+        return -62;  // ETIME
+    }
+#endif
+
+    VeinTls t = {nullptr, nullptr};
+    char* pem = (char*)malloc(ca_len + 1);
+    if (!pem) return -12;  // ENOMEM
+    memcpy(pem, ca, ca_len);
+    pem[ca_len] = 0;
+#if defined(ESP32)
+    if (ESP.getFreeHeap() < 48u * 1024u) {
+        free(pem);
+        net_say("tls: %s:%u needs about 40 KB of RAM, %u KB free", name, (unsigned)port, (unsigned)(ESP.getFreeHeap() / 1024));
+        return -12;
+    }
+    t.ca = pem;
+    t.client = new (std::nothrow) VeinTlsClient();
+    if (!t.client) {
+        tls_free(t);
+        return -12;
+    }
+    t.client->setCACert(t.ca);
+    t.client->setHandshakeTimeout((timeout_ms + 999) / 1000);
+#else
+    t.ca = new (std::nothrow) BearSSL::X509List(pem);
+    free(pem);
+    if (!t.ca) return -12;
+    if (t.ca->getCount() == 0) {
+        tls_free(t);
+        return -22;  // the CA is not a PEM certificate
+    }
+    t.client = new (std::nothrow) VeinTlsClient();
+    if (!t.client) {
+        tls_free(t);
+        return -12;
+    }
+    t.client->setTrustAnchors(t.ca);
+    t.client->setTimeout(timeout_ms);
+#endif
+    if (!t.client->connect(name, (uint16_t)port)) {
+        char why[100] = "";
+#if defined(ESP32)
+        int code = t.client->lastError(why, sizeof why);
+#else
+        int code = t.client->getLastSSLError(why, sizeof why);
+#endif
+        net_say("tls: %s:%u failed (%d)", name, (unsigned)port, code);
+        if (why[0]) vb_log(why, (uint32_t)strlen(why));
+        tls_free(t);
+        return -71;  // EPROTO: refused, or the handshake or the certificate check failed
+    }
+    tls_conns[slot] = t;
+    return VEIN_TCP_MAX + slot;
+#else
+    (void)host; (void)host_len; (void)port; (void)timeout_ms; (void)ca; (void)ca_len;
+    return VEIN_UNSUPPORTED;
+#endif
+}
+
 extern "C" int32_t vb_tcp_send(uint32_t conn, const uint8_t* bytes, uint32_t len) {
 #if VEIN_HAS_WIFI
-    if (!conn_ok(conn) || !conns[conn].connected()) return VEIN_CLOSED;
-    return conns[conn].write(bytes, len) == len ? 0 : VEIN_CLOSED;
+    if (VeinTlsClient* t = tls_of(conn)) return client_send(*t, bytes, len);
+    if (!conn_ok(conn)) return VEIN_CLOSED;
+    return client_send(conns[conn], bytes, len);
 #else
     (void)conn; (void)bytes; (void)len;
     return VEIN_UNSUPPORTED;
@@ -645,18 +830,9 @@ extern "C" int32_t vb_tcp_send(uint32_t conn, const uint8_t* bytes, uint32_t len
 
 extern "C" int32_t vb_tcp_recv(uint32_t conn, uint8_t* into, uint32_t cap, uint32_t timeout_ms) {
 #if VEIN_HAS_WIFI
+    if (VeinTlsClient* t = tls_of(conn)) return client_recv(*t, into, cap, timeout_ms);
     if (!conn_ok(conn)) return VEIN_CLOSED;
-    unsigned long start = millis();
-    for (;;) {
-        int ready = conns[conn].available();
-        if (ready > 0) {
-            int n = conns[conn].read(into, (size_t)ready < cap ? (size_t)ready : cap);
-            return n > 0 ? n : 0;
-        }
-        if (!conns[conn].connected()) return VEIN_CLOSED;
-        if (millis() - start >= timeout_ms) return 0;
-        delay(1);
-    }
+    return client_recv(conns[conn], into, cap, timeout_ms);
 #else
     (void)conn; (void)into; (void)cap; (void)timeout_ms;
     return VEIN_UNSUPPORTED;
@@ -665,6 +841,10 @@ extern "C" int32_t vb_tcp_recv(uint32_t conn, uint8_t* into, uint32_t cap, uint3
 
 extern "C" void vb_tcp_close(uint32_t conn) {
 #if VEIN_HAS_WIFI
+    if (conn >= VEIN_TCP_MAX && conn < VEIN_TCP_MAX + VEIN_TLS_MAX) {
+        tls_free(tls_conns[conn - VEIN_TCP_MAX]);
+        return;
+    }
     if (!conn_ok(conn)) return;
     conns[conn].stop();
     conn_used[conn] = false;
@@ -675,7 +855,7 @@ extern "C" void vb_tcp_close(uint32_t conn) {
 
 void vein_net_reset() {
 #if VEIN_HAS_WIFI
-    for (uint32_t i = 0; i < VEIN_TCP_MAX; i++) vb_tcp_close(i);
+    for (uint32_t i = 0; i < VEIN_TCP_MAX + VEIN_TLS_MAX; i++) vb_tcp_close(i);
 #endif
 }
 

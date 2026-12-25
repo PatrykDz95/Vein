@@ -69,6 +69,8 @@ void vTaskDelete(TaskHandle_t task);
 #define RTC_NOINIT_ATTR
 bool psramFound(void);
 struct EspClass { uint32_t getFreeHeap(); uint32_t getMaxAllocHeap(); uint32_t getFreePsram(); uint64_t getEfuseMac(); };
+void configTime(long gmtOffset_sec, int daylightOffset_sec, const char* server1, const char* server2 = nullptr,
+                const char* server3 = nullptr);
 extern EspClass ESP;
 typedef struct { int owner; } portMUX_TYPE;
 #define portMUX_INITIALIZER_UNLOCKED {0}

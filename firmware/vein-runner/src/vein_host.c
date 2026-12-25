@@ -206,6 +206,32 @@ static m3ApiRawFunction(h_tcp_connect) {
     m3ApiReturn(vb_tcp_connect(host, host_len, port, timeout_ms));
 }
 
+// Whether `ca` holds a PEM certificate at all (a bundle may have comment lines around them).
+static int has_pem_cert(const char* ca, uint32_t len) {
+    static const char begin[] = "-----BEGIN CERTIFICATE-----";
+    const uint32_t n = sizeof begin - 1;
+    for (uint32_t i = 0; i + n <= len; i++) {
+        if (memcmp(ca + i, begin, n) == 0) return 1;
+    }
+    return 0;
+}
+
+static m3ApiRawFunction(h_tls_connect) {
+    m3ApiReturnType(int32_t)
+    m3ApiGetArgMem(const char*, host)
+    m3ApiGetArg(uint32_t, host_len)
+    m3ApiGetArg(uint32_t, port)
+    m3ApiGetArg(uint32_t, timeout_ms)
+    m3ApiGetArgMem(const char*, ca)
+    m3ApiGetArg(uint32_t, ca_len)
+    if (host_len == 0 || host_len > 253) m3ApiReturn(VEIN_UNKNOWN_HOST);
+    if (ca_len == 0 || ca_len > 16384) m3ApiReturn(-22);  // EINVAL: a CA (bundle) is required
+    m3ApiCheckMem(host, host_len);
+    m3ApiCheckMem(ca, ca_len);
+    if (!has_pem_cert(ca, ca_len)) m3ApiReturn(-22);
+    m3ApiReturn(vb_tls_connect(host, host_len, port, timeout_ms, ca, ca_len));
+}
+
 static m3ApiRawFunction(h_tcp_send) {
     m3ApiReturnType(int32_t)
     m3ApiGetArg(uint32_t, conn)

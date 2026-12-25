@@ -178,6 +178,38 @@ three sensors and an online/offline state, with nothing to configure in HA. A pr
 these against `vein.BoardSim`, which records what was sent and replays what you queue with
 `net_reply`; on your computer the same code runs with `vein.HostNet`.
 
+### TLS
+
+For a hosted broker or an https API, `vein.Tls` opens connections that the firmware encrypts
+(mbedTLS on an ESP32, BearSSL on a Pico W), and the MQTT and HTTP clients have variants for it:
+`Mqtt.connect_tls`, `Mqtt.connect_tls_login` (user name and password, which HiveMQ Cloud and
+similar brokers ask for), `Mqtt.connect_tls_with_will`, `vein.https_get` and `vein.https_post`.
+`examples/mcucloud` sends BME280 readings to HiveMQ Cloud's free plan this way.
+
+```blood
+let login = vein.MqttLogin { user: "vein", password: "..." }
+let m = vein.Mqtt.connect_tls_login("xyz.s1.eu.hivemq.cloud", 8883, "garden", 60, login, vein.ISRG_ROOT_X1)?
+```
+
+- **The server's certificate is always checked**, against the authority certificate you pass
+  (PEM; several may be pasted one after another). `vein.ISRG_ROOT_X1`, the root of Let's
+  Encrypt, covers HiveMQ Cloud and most sites. For another server, ask its operator which root
+  it uses, or run `openssl s_client -showcerts -connect HOST:PORT`: the root is the issuer of
+  the last certificate it shows, and its authority publishes it. There is no mode that skips
+  the check; a missing or malformed certificate fails `Io { code: 22 }`.
+- **RAM:** a TLS session takes about 40 KB, so a board keeps two at most (`Io { code: 24 }` for
+  a third), and an ESP32 refuses one with less than 48 KB free (`Io { code: 12 }`). A plain
+  ESP32 running a middle-sized program may not have that much; one with PSRAM, an ESP32-C3 or
+  C6, or a Pico 2 W will.
+- **Time:** certificates have dates, so the board asks NTP servers (pool.ntp.org) for the time at
+  its first TLS connection. A Pico W needs it to check a certificate and fails `Io { code: 62 }`
+  if no answer comes; an ESP32 waits up to 2 s for it and goes on without, as its mbedTLS is
+  not normally built to check dates.
+- A failed handshake or certificate check fails `Io { code: 71 }`, and the board's log says why.
+- In `vein-sim` and `vein.BoardSim` a TLS connection is a plain one, so tests run against a fake
+  broker; `vein.BoardBench.tls_cas()` shows the certificate each was to check against. On a
+  computer `vein.HostNet` fails `Unsupported`: Blood's std has no TLS client yet.
+
 ## Deep sleep
 
 For a sensor on a battery: `vein.board_deep_sleep(std.time.seconds(600))?` powers an ESP32 down to
@@ -290,9 +322,8 @@ starts and the lowest point while it ran.
 - Interrupts are off for a DHT or 1-Wire transfer (about 5 ms and 1 ms), so Wi-Fi traffic waits.
 - PWM: exact frequency and 14-bit resolution on an ESP32 (servos included); on a Pico one frequency
   for all pins; on other boards the core's fixed frequency with 8 bits.
-- Network: TCP only, four connections at a time, no TLS, so no MQTTS or HTTPS; use a broker or
-  server on your own network. HTTP is 1.0 with `Content-Length` bodies (no chunked responses).
-  Wi-Fi on ESP32, Pico W and Pico 2 W only.
+- Network: four TCP connections and two TLS ones at a time. HTTP is 1.0 with `Content-Length`
+  bodies (no chunked responses). Wi-Fi on ESP32, Pico W and Pico 2 W only.
 
 ## Design choices
 

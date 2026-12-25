@@ -319,6 +319,17 @@ int32_t vb_tcp_connect(const char* host, uint32_t host_len, uint32_t port, uint3
     return -24;
 }
 
+// A test double for TLS: plain TCP to the same place, so a program's TLS path can be run against
+// fake_broker.py; it says what a real board would have checked the server against.
+int32_t vb_tls_connect(const char* host, uint32_t host_len, uint32_t port, uint32_t timeout_ms, const char* ca,
+                       uint32_t ca_len) {
+    (void)ca;
+    if (ca_len == 0) return -22;
+    stamp();
+    printf("tls: %.*s:%u with a CA of %u bytes (plain TCP in the sim)\n", (int)host_len, host, port, ca_len);
+    return vb_tcp_connect(host, host_len, port, timeout_ms);
+}
+
 int32_t vb_tcp_send(uint32_t conn, const uint8_t* bytes, uint32_t len) {
     if (conn >= TCP_MAX || tcp_fds[conn] < 0) return -4;
     while (len > 0) {

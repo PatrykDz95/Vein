@@ -40,8 +40,11 @@ pub service BoardBench {
     fn net_reply(bytes: [u8], then_close: bool);
     /// Every byte the program sent over the network.
     fn net_sent() -> Vec<u8>;
-    /// "host:port" of every connection the program opened.
+    /// "host:port" of every connection the program opened, TLS ones included.
     fn net_hosts() -> Vec<str>;
+    /// The CA each TLS connection was to check its server against, oldest first. The simulated
+    /// board checks nothing: a TLS connection is a plain one to the same peer.
+    fn tls_cas() -> Vec<str>;
     /// Takes the board off the network (connects fail `NoNetwork`) or puts it back.
     fn set_online(on: bool);
     /// How long the program last asked to deep-sleep, in microseconds, if it did.
@@ -112,6 +115,7 @@ priv struct BoardSimState {
     net_close: bool,
     net_out: Vec<u8>,
     net_log: Vec<str>,
+    tls_cas: Vec<str>,
     online: bool,
     slept: Option<i64>,
     woke: bool,
@@ -149,6 +153,7 @@ priv fn board_sim_init() -> std.sync.Shared<std.sync.Mutex<BoardSimState>> {
         net_close: false,
         net_out: [],
         net_log: [],
+        tls_cas: [],
         online: true,
         slept: .None,
         woke: false,
@@ -453,6 +458,18 @@ pub layer BoardSim(): BoardHal, BoardBench {
         bytes.len().to_i32()
     }
     fn tcp_close(conn: u32) {}
+    fn tls_connect(host: [u8], port: u32, timeout_ms: u32, ca: [u8]) -> i32 {
+        let name: str = std.bytes.to_str(host) ?? "?"
+        let pem: str = std.bytes.to_str(ca) ?? ""
+        std.sync.Shared.with_mutex<BoardSimState, i32>(st, |mut s: BoardSimState| -> i32 {
+            if !s.online { return -2 }
+            if !pem.contains("-----BEGIN CERTIFICATE-----") { return -22 }
+            if s.connect_error is .Some(e) { return connect_code(e) }
+            s.net_log.push("$name:$port")
+            s.tls_cas.push(pem.clone())
+            s.net_log.len().to_i32()
+        })
+    }
     fn net_status() -> i32 {
         std.sync.Shared.with_mutex<BoardSimState, i32>(st, |mut s: BoardSimState| -> i32 { if s.online { 1 } else { 0 } })
     }
@@ -553,6 +570,9 @@ pub layer BoardSim(): BoardHal, BoardBench {
     }
     fn net_hosts() -> Vec<str> {
         std.sync.Shared.with_mutex<BoardSimState, Vec<str>>(st, |mut s: BoardSimState| -> Vec<str> { s.net_log.clone() })
+    }
+    fn tls_cas() -> Vec<str> {
+        std.sync.Shared.with_mutex<BoardSimState, Vec<str>>(st, |mut s: BoardSimState| -> Vec<str> { s.tls_cas.clone() })
     }
     fn set_online(on: bool) {
         std.sync.Shared.with_mutex<BoardSimState, ()>(st, |mut s: BoardSimState| { s.online = on })

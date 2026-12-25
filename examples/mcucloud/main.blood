@@ -1,0 +1,69 @@
+namespace mcucloud
+
+// BME280 readings to a hosted MQTT broker over TLS, such as HiveMQ Cloud's free plan: works from
+// anywhere with Wi-Fi, no broker of your own. Put your cluster's address and the credentials you
+// created for it below.
+
+/// Your cluster's address, from its overview page (HiveMQ Cloud: "...s1.eu.hivemq.cloud").
+pub const BROKER: str = "your-cluster.s1.eu.hivemq.cloud"
+/// MQTT over TLS.
+pub const PORT: u16 = 8883
+pub const USER: str = "vein"
+pub const PASSWORD: str = "change-me"
+pub const TOPIC: str = "vein/garden"
+
+/// A reading as JSON: {"temperature":22.41,"pressure":1003.12}.
+pub fn json(r: vein.Bme280Reading) -> str {
+    "{\"temperature\":${vein.fixed(r.centi_celsius, 100, 2)},\"pressure\":${vein.fixed(r.pascals, 100, 2)}}"
+}
+
+/// Publishes a BME280 reading to TOPIC every `every`, `count` times (0: forever). The broker's
+/// certificate is checked against ISRG Root X1, the root of Let's Encrypt, which HiveMQ Cloud
+/// uses; for another broker, put its authority's certificate there.
+pub fn publish(count: u64, every: std.time.Duration) -> u64 needs { vein.I2c, vein.Net, vein.Tls, std.sys.Clock, vein.BoardHal } fails { vein.Error } {
+    let dev = vein.Bme280.open(vein.BME280_ADDR)?
+    let login = vein.MqttLogin { user: USER, password: PASSWORD }
+    let m = vein.Mqtt.connect_tls_login(BROKER, PORT, "vein-garden", 60, login, vein.ISRG_ROOT_X1)?
+    vein.board_log("mqtt: connected to $BROKER over TLS, publishing on $TOPIC")
+    let sent: u64 = 0
+    while count == 0 || sent < count {
+        let text: str = json(dev.read()?)
+        m.publish(TOPIC, text, false)?
+        vein.board_log("mqtt: $text")
+        sent += 1
+        std.sys.Clock.sleep(every)
+        m.ping()?
+    }
+    m.disconnect()?
+    sent
+}
+
+/// Waits up to `limit` for the board to join its Wi-Fi.
+pub fn wait_online(limit: std.time.Duration) -> bool needs { vein.BoardHal, std.sys.Clock } {
+    let start: u64 = std.sys.Clock.now()
+    while !vein.board_online() {
+        if std.sys.Clock.now() - start >= limit.ns.to_u64() { return false }
+        std.sys.Clock.sleep(std.time.millis(250))
+    }
+    true
+}
+
+/// The firmware calls this after loading the program.
+@export("vein_main")
+pub fn vein_main() -> i32 {
+    provide { std.Unsafe, vein.BoardSys, vein.BoardImports, vein.BoardClock, vein.Board } {
+        if !wait_online(std.time.seconds(30)) {
+            vein.board_log("mqtt: no Wi-Fi; set it once with: tools/mcu wifi PORT SSID PASSWORD")
+            return 1
+        }
+        try {
+            let _ = publish(0, std.time.seconds(10))?
+            0i32
+        } catch {
+            e => {
+                vein.board_log("mqtt: $e")
+                1i32
+            },
+        }
+    }
+}
