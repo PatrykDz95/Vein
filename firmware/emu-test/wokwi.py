@@ -40,7 +40,6 @@ BOARDS = {
 def connect():
     """A client Wokwi has let in, or an end with what is wrong with the token (never the token itself)."""
     from wokwi_client import WokwiClientSync
-    from wokwi_client.exceptions import WokwiError
     raw = os.environ.get("WOKWI_CLI_TOKEN", "")
     token = raw.strip()
     if not token:
@@ -51,7 +50,7 @@ def connect():
         for _ in range(4):  # it takes the first commands before it has looked at the token
             client.upload_text("hello.txt", "hello")
             time.sleep(1)
-    except (WokwiError, RuntimeError) as e:
+    except Exception as e:  # WokwiError, or websockets' own as the server hangs up
         raise SystemExit("wokwi: Wokwi refused the token (%s). A token from https://wokwi.com/dashboard/ci starts with wok_ "
                          "and has 44 characters; this one %s and has %d%s." % (
                              e, "does" if token.startswith("wok_") else "does not", len(token),
