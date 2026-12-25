@@ -119,26 +119,53 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q '^PORT ' "$out/notail-broker.txt" && b
 wait "$notail_broker" || true
 expect "$out/notail-mcunet.txt" "log: mqtt: connected"
 echo "C stack without tail calls, mcunet: $(sed -n 's/^C stack used: \([0-9]*\) bytes$/\1/p' "$out/notail-mcunet.txt") bytes"
-# Every example fits a plain ESP32's 48 KiB with the 16 KiB margin to spare (it took 133 KiB
-# before the trampoline).
+# Every example fits the C stack of a plain ESP32: 40 KB, or 28 with Wi-Fi on, less a margin of 12.
+# It took 133 KB before the trampoline. An x86 needs half as much again: the 18 KB of mcunet here are
+# 12 on an emulated ESP32 (firmware/emu-test).
 for p in mcublink mculamp mcuparking mcuweather mcutoggle mcuknob mcuclock mcunet; do
     stack=$(sed -n 's/^C stack used: \([0-9]*\) bytes$/\1/p' "$out/notail-$p.txt")
-    [ "$stack" -lt 32768 ] || fail "$p needs $stack bytes of C stack without tail calls; a plain ESP32 gives it 48 KiB"
+    [ "$stack" -lt 24576 ] || fail "$p needs $stack bytes of C stack without tail calls; too much for a plain ESP32"
 done
+# With Wi-Fi on, a plain ESP32 has about 155 KB left, and 50 of instruction RAM for compiled code. The
+# MQTT example is what has to fit; its heap here is the program's 64 KB, the file itself, and wasm3's.
+heap=$(sed -n 's/^heap peak: \([0-9]*\) bytes.*$/\1/p' "$out/notail-mcunet.txt")
+wasm3=$((heap - 65536 - $(wc -c < "$out/mcunet.wasm")))
+echo "wasm3's memory for mcunet: $wasm3 bytes"
+[ "$wasm3" -lt 150000 ] || fail "wasm3 takes $wasm3 bytes for mcunet; a plain ESP32 with Wi-Fi has no room for that"
+
+# There the compiled code is in RAM that takes only whole, aligned words. gcc's address sanitizer
+# reports every access wasm3 makes, and word_access.c checks those to its code pages.
+mkdir -p "$out/words"
+for f in "$here"/../vein-runner/src/wasm3/*.c; do
+    gcc -m32 -O1 -std=gnu11 -w -DVEIN_SIM -Dd_m3HasPosixHost=0 -DM3_HAS_TAIL_CALL=0 -DVEIN_CHECK_WORD_ACCESS \
+        -I"$here/../vein-runner/src" -fsanitize=kernel-address --param asan-instrumentation-with-call-threshold=0 \
+        --param asan-globals=0 --param asan-stack=0 -c "$f" -o "$out/words/$(basename "$f" .c).o"
+done
+gcc -m32 -O1 -std=gnu11 -w -DVEIN_SIM -I"$here/../vein-runner/src" -I"$here" "$here/main.c" "$here/sim_board.c" \
+    "$here/word_access.c" "$here/../vein-runner/src/vein_host.c" "$here/../vein-runner/src/vein_proto.c" \
+    "$out"/words/*.o -lm -lpthread -o "$out/vein-sim-words"
+for p in mcublink mcuweather mcuparking mcuknob mcuclock emudevices; do
+    "$out/vein-sim-words" --bme280 --ssd1306 --ds3231 --lcd --pulse 5=1166 --stop-after 3000 "$out/$p.wasm" > "$out/words-$p.txt" 2>&1 || true
+    grep -q "code pages: [1-9][0-9]*, word accesses [1-9][0-9]*, others 0$" "$out/words-$p.txt" \
+        || { grep "code page" "$out/words-$p.txt" >&2; fail "$p: wasm3 reads or writes compiled code in pieces of words"; }
+done
+
 # A program that parses but cannot be loaded (on a board: usually too little memory) is refused
 # with the reason. The runner used to free it twice, which crashed the board instead.
 python3 "$here/stress_wasm.py" badload "$out/badload.wasm"
 "$out/vein-sim" --stop-after 1000 "$out/badload.wasm" > "$out/badload.txt" 2>&1 || true
 expect "$out/badload.txt" "result: load: "
 
-# A board short of RAM gives a program part of its 64 KB page. The examples need 21 KB of it at
-# most, so they behave the same with 24 KB; a program that goes past what there is says so, and
+# A board short of RAM gives a program part of its 64 KB page. The examples need 13 KB of it at
+# most, so they behave the same with 16 KB; a program that goes past what there is says so, and
 # is refused more pages rather than given ones that are not there.
 for p in mcublink mculamp mcuparking mcuweather mcutoggle mcuknob mcuclock; do
     set -- --bme280 --ssd1306 --ds3231 --lcd --pulse 5=1166 --at 1500:17=1 --at 1000:4=0 --at 1100:4=1 --stop-after 3000 "$out/$p.wasm"
     "$out/vein-sim" "$@" 2>&1 | grep -v "^heap peak" > "$out/page-$p.cmp" || true
-    "$out/vein-sim" --memory 24576 "$@" 2>&1 | grep -v "^heap peak" > "$out/short-$p.cmp" || true
-    cmp -s "$out/page-$p.cmp" "$out/short-$p.cmp" || { diff "$out/page-$p.cmp" "$out/short-$p.cmp" >&2; fail "$p behaves differently with 24 KB of memory"; }
+    "$out/vein-sim" --memory 16384 "$@" 2>&1 | grep -v "^heap peak" > "$out/short-$p.cmp" || true
+    cmp -s "$out/page-$p.cmp" "$out/short-$p.cmp" || { diff "$out/page-$p.cmp" "$out/short-$p.cmp" >&2; fail "$p behaves differently with 16 KB of memory"; }
+    static=$(sed -n 's/^static memory: \([0-9]*\) bytes$/\1/p' "$out/page-$p.cmp")
+    { [ "$static" -gt 8192 ] && [ "$static" -lt 12288 ]; } || fail "$p: $static bytes of stack and constants, or misread"
 done
 python3 "$here/stress_wasm.py" touch 30000 "$out/touch.wasm"
 "$out/vein-sim" --memory 24576 "$out/touch.wasm" > "$out/touch.txt" 2>&1 || true
@@ -228,6 +255,14 @@ serve --bme280 --uploads 1 --lose-byte 5000 --stop-after 3000
 wait "$sim" || true
 expect "$out/upload-lossy.txt" "upload: trying again"
 expect "$out/upload-lossy.txt" "bytes sent, the board runs the new program"
+
+# The same for a program too big for the board's free RAM, which is written to flash as it arrives.
+serve --bme280 --uploads 1 --lose-byte 5000 --stop-after 3000 --tight
+(cd "$root" && blood run upload.main -- "$pty" "$out/mcuweather.wasm" --watch 2) > "$out/upload-tight.txt" 2>&1 || { cat "$out/upload-tight.txt" >&2; fail "upload in pieces"; }
+wait "$sim" || true
+expect "$out/upload-tight.txt" "upload: trying again"
+expect "$out/upload-tight.txt" "bytes sent, the board runs the new program"
+expect "$out/pty.txt" "in pieces"
 
 # tools/mcu sim, and tools/mcu watch: saving a source file uploads the program again.
 "$root/tools/mcu" sim "$root/examples/mculamp" -- --at 1500:17=1 --stop-after 40000 > "$out/mcusim.txt" 2>&1

@@ -11,6 +11,36 @@
 
 //---------------------------------------------------------------------------------------------------------------------------------
 
+// vein-runner: on a plain ESP32 code pages go to the instruction RAM that is left, which nothing else
+// can use: it takes only whole, aligned 32-bit reads and writes, and a code page sees no others
+// (firmware/host-test/word_access.c checks that).
+#if defined(ESP_PLATFORM)
+#  include "sdkconfig.h"
+#endif
+#if defined(CONFIG_IDF_TARGET_ESP32)
+#  include "esp_heap_caps.h"
+#  include "esp_memory_utils.h"
+static void* AllocCodePage (u32 i_size)
+{
+    u32* page = (u32*)heap_caps_malloc(i_size, MALLOC_CAP_32BIT | MALLOC_CAP_INTERNAL);
+    if (page && !esp_ptr_in_iram(page)) {  // none left: from the heap, or PSRAM where there is some
+        heap_caps_free(page);
+        page = NULL;
+    }
+    if (!page) {
+        return m3_Malloc("M3CodePage", i_size);
+    }
+    for (volatile u32* word = page; word < page + i_size / 4; word++) {
+        *word = 0;
+    }
+    return page;
+}
+#elif defined(VEIN_CHECK_WORD_ACCESS)
+extern void* AllocCodePage (u32 i_size);  // word_access.c
+#else
+#  define AllocCodePage(SIZE) m3_Malloc("M3CodePage", SIZE)
+#endif
+
 
 IM3CodePage NewCodePage (IM3Runtime i_runtime, u32 i_minNumLines)
 {
@@ -33,7 +63,7 @@ IM3CodePage NewCodePage (IM3Runtime i_runtime, u32 i_minNumLines)
         return NULL;
     }
 
-    page = (IM3CodePage)m3_Malloc("M3CodePage", pageSize);
+    page = (IM3CodePage)AllocCodePage(pageSize);
 
     if (page) {
         page->info.sequence = ++i_runtime->newCodePageSequence;
@@ -92,20 +122,30 @@ void EmitWord_impl (IM3CodePage i_page, void* i_word)
     i_page->code[i_page->info.lineIndex++] = i_word;
 }
 
+// vein-runner: word by word, where wasm3 had memcpy, which GCC calls as a function on the ESP32.
+static inline void PutWords (code_t* o_at, const u32* i_words, u32 i_count)
+{
+    volatile u32* at = (volatile u32*)o_at;
+    for (u32 i = 0; i < i_count; i++) {
+        at[i] = i_words[i];
+    }
+}
+
+
 void EmitWord32 (IM3CodePage i_page, const u32 i_word)
 {                                                                       d_m3Assert (i_page->info.lineIndex+1 <= i_page->info.numLines);
-    memcpy(&i_page->code[i_page->info.lineIndex++], &i_word, sizeof(i_word));
+    PutWords(&i_page->code[i_page->info.lineIndex++], &i_word, 1);
 }
 
 void EmitWord64 (IM3CodePage i_page, const u64 i_word)
 {
 #if M3_SIZEOF_PTR == 4
                                                                         d_m3Assert (i_page->info.lineIndex+2 <= i_page->info.numLines);
-    memcpy(&i_page->code[i_page->info.lineIndex], &i_word, sizeof(i_word));
+    PutWords(&i_page->code[i_page->info.lineIndex], (const u32*)&i_word, 2);
     i_page->info.lineIndex += 2;
 #else
                                                                         d_m3Assert (i_page->info.lineIndex+1 <= i_page->info.numLines);
-    memcpy(&i_page->code[i_page->info.lineIndex], &i_word, sizeof(i_word));
+    PutWords(&i_page->code[i_page->info.lineIndex], (const u32*)&i_word, 2);
     i_page->info.lineIndex += 1;
 #endif
 }

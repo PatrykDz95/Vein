@@ -13,19 +13,59 @@
 namespace {
 const uint8_t PAINT = 0xA5;
 
-// How much C stack to give the next program.
-uint32_t choose_stack() {
+// Whether the program can open TLS connections: its imports, near its start, name the function.
+bool uses_tls(const uint8_t* wasm, size_t len) {
+    const char name[] = "vein_board_tls_connect";
+    const size_t n = sizeof name - 1;
+    for (size_t i = 0; i + n <= len && i < 8192; i++) {
+        if (wasm[i] == 'v' && memcmp(wasm + i, name, n) == 0) return true;
+    }
+    return false;
+}
+
+// What wasm3 will need besides the program's memory: it compiles the program into RAM as it runs, up
+// to 2.7 times its size for the examples, and needs 28 KB more for its own; 16 KB stay free for
+// Wi-Fi and TCP, or 56 for a TLS connection. `for_code` of it has a place of its own.
+uint32_t wasm3_needs(const uint8_t* wasm, uint32_t len, uint32_t for_code) {
+    uint32_t code = len * 11u / 4u;
+    return (code > for_code ? code - for_code : 0) + (uses_tls(wasm, len) ? 84u : 44u) * 1024u;
+}
+
+#if defined(ESP32)
+// The C stack where RAM is short. wasm3 stops a program 12 KB before the end of it, for the board's own
+// functions, or 16 when built for PSRAM (m3_config_platforms.h): both leave the program 16 KB.
+#if defined(BOARD_HAS_PSRAM)
+const uint32_t SMALL_STACK = 32u * 1024u;
+#else
+const uint32_t SMALL_STACK = 28u * 1024u;
+#endif
+
+// The instruction RAM left on a plain ESP32, which holds compiled code and nothing else
+// (wasm3/m3_code.c). None elsewhere.
+uint32_t code_ram() {
+    return heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_32BIT) -
+           heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+}
+#endif
+
+// How much C stack to give the program.
+uint32_t choose_stack(const uint8_t* wasm, uint32_t len) {
 #if defined(ESP32)
     // The examples use 4-14 KB on an emulated ESP32 and 4-12 KB on an ESP32-C3
-    // (firmware/emu-test). 40 KB leaves wasm3 a 10 KB margin below its limit for the board's own
-    // functions, and the rest of the RAM to the program; with PSRAM there is enough for 64 KB.
-    return (psramFound() ? 64u : 40u) * 1024u;
+    // (firmware/emu-test). With PSRAM there is enough for 64 KB. Without, 40 KB, or less where the
+    // program's memory will be short anyway (Wi-Fi is on, say).
+    if (psramFound()) return 64u * 1024u;
+    uint32_t free_now = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    return free_now < (40u + 64u) * 1024u + wasm3_needs(wasm, len, code_ram()) ? SMALL_STACK : 40u * 1024u;
 #elif defined(PICO_RP2350)
+    (void)wasm, (void)len;
     return 64u * 1024u;  // 520 KB of RAM, and tail calls: the full 16 KB margin (vein_run.h)
 #elif defined(ARDUINO_ARCH_RP2040)
     // No tail calls, but wasm3 bounces between operations, as on Xtensa; 264 KB in all.
+    (void)wasm, (void)len;
     return 40u * 1024u;
 #else
+    (void)wasm, (void)len;
     return 0;
 #endif
 }
@@ -46,7 +86,7 @@ uint8_t* alloc_stack(uint32_t& size) {
         return (uint8_t*)heap_caps_malloc(size, caps);
     }
     const uint32_t page = 64u * 1024u + 1024u;  // and wasm3's header, and the heap's own
-    for (uint32_t s = size; s >= 32u * 1024u; s -= 2u * 1024u) {
+    for (uint32_t s = size; s >= SMALL_STACK; s -= 2u * 1024u) {
         uint8_t* stack = (uint8_t*)heap_caps_malloc(s, caps);
         if (stack != nullptr && heap_caps_get_largest_free_block(caps) >= page) {
             size = s;
@@ -55,7 +95,7 @@ uint8_t* alloc_stack(uint32_t& size) {
         free(stack);
     }
     // No room for a whole page anyway (Wi-Fi is on, say): the smallest stack, so the rest gets more.
-    size = 32u * 1024u;
+    size = SMALL_STACK;
     return (uint8_t*)heap_caps_malloc(size, caps);
 #else
     return (uint8_t*)malloc(size);
@@ -63,24 +103,27 @@ uint8_t* alloc_stack(uint32_t& size) {
 }
 
 // How much of its 64 KB page to give the program, 0 for all of it: less where that would leave
-// too little for the rest. wasm3 compiles the program into RAM as it runs, up to 2.4 times its
-// size for the examples, and needs 28 KB more for its own; 16 KB stay free for Wi-Fi and TCP.
-// The examples touch 21 KB at most, 16 KB of that their stack (tools/wasm-ld-mcu).
-uint32_t choose_memory(uint32_t len) {
+// too little for the rest, but at least 16 KB. The examples touch 13 KB at most, 8 KB of that their
+// stack (tools/wasm-ld-mcu).
+uint32_t choose_memory(const uint8_t* wasm, uint32_t len) {
 #if defined(ESP32)
     if (psramFound()) return 0;
     uint32_t free_now = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    uint32_t for_code = code_ram();
     uint32_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
 #elif defined(ARDUINO_ARCH_RP2040)
     uint32_t free_now = rp2040.getFreeHeap();
     uint32_t largest = free_now;
+    const uint32_t for_code = 0;
 #else
     uint32_t free_now = 0xFFFFFFFFu;
     uint32_t largest = free_now;
-    (void)len;
+    const uint32_t for_code = 0;
 #endif
-    const uint32_t page = 64u * 1024u, least = 24u * 1024u;
-    uint32_t rest = len * 12u / 5u + 44u * 1024u;
+    const uint32_t page = 64u * 1024u;
+    uint32_t least = vein_host_static_memory(wasm, len) + 5u * 1024u;  // and a little to work with
+    if (least < 16u * 1024u) least = 16u * 1024u;
+    uint32_t rest = wasm3_needs(wasm, len, for_code);
     uint32_t give = free_now > rest ? free_now - rest : 0;
     if (largest < give + 1024u) give = largest > 1024u ? largest - 1024u : 0;
     if (give >= page) return 0;
@@ -212,7 +255,7 @@ void vein_run(const uint8_t* wasm, size_t len, vein_run_result* out, vein_stack_
     job.wasm = wasm;
     job.len = len;
     job.out = out;
-    uint32_t size = choose_stack();
+    uint32_t size = choose_stack(wasm, (uint32_t)len);
     uint8_t* stack = size ? alloc_stack(size) : nullptr;
     if (size && stack == nullptr) {
         memset(out, 0, sizeof *out);
@@ -224,7 +267,7 @@ void vein_run(const uint8_t* wasm, size_t len, vein_run_result* out, vein_stack_
     if (stack != nullptr) {
         memset(stack, PAINT, size);
         vein_host_set_stack(stack);
-        report->memory_limit = choose_memory((uint32_t)len);
+        report->memory_limit = choose_memory(wasm, (uint32_t)len);
         vein_host_set_memory_limit(report->memory_limit);
         bool ran = run_on(stack, size, &job);
         vein_host_set_stack(nullptr);

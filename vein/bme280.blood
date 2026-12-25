@@ -160,21 +160,38 @@ pub fn Bme280Reading.text(r: Bme280Reading) -> str {
     }
 }
 
-/// `value / scale` with `digits` decimals, truncated: fixed(-512, 100, 2) is "-5.12".
+/// `value / scale` with `digits` decimals, truncated: fixed(-512, 100, 2) is "-5.12". `scale` is a
+/// power of ten.
 pub fn fixed(value: i64, scale: i64, digits: u64) -> str {
-    let sign: str = if value < 0 { "-" } else { "" }
-    let v: i64 = if value < 0 { -value } else { value }
-    let whole: i64 = v / scale
-    let frac: i64 = v % scale
-    let shown: i64 = frac
-    let width: u64 = 0
+    let n: u64 = if value < 0 { (-value).to_u64() } else { value.to_u64() }
+    let decimals: u64 = 0
     let s: i64 = scale
     while s > 1 {
         s = s / 10
-        width += 1
+        decimals += 1
     }
-    for _ in digits..width { shown = shown / 10 }
-    let text: str = "$shown"
-    while text.len < digits { text = "0$text" }
-    if digits == 0 { "$sign$whole" } else { "$sign$whole.$text" }
+    for _ in digits..decimals { n = n / 10 }
+    for _ in decimals..digits { n = n * 10 }
+    let out: str = if value < 0 { "-" } else { "" }
+    push_digits(mut out, n, digits)
+    out
+}
+
+/// Appends `n` with a point before its last `point` digits (0 for none). One digit at a time: std's
+/// integer formatting is 4 KB of WebAssembly, 10 KB of a board's RAM once compiled.
+pub fn push_digits(mut out: str, n: u64, point: u64) {
+    let digits: [u8; 20] = [0u8; 20]
+    let count: u64 = 0
+    let rest: u64 = n
+    while rest > 0 || count <= point {
+        digits[count] = (rest % 10).to_u8()
+        rest = rest / 10
+        count += 1
+    }
+    while count > 0 {
+        if count == point { out.push(".") }
+        count -= 1
+        let d: u64 = digits[count].to_u64()
+        out.push(DIGITS[d..(d + 1)])
+    }
 }

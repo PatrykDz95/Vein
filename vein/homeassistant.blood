@@ -40,8 +40,8 @@ pub fn json_quote(s: str) -> str {
 priv const JSON_HEX: str = "0123456789abcdef"
 
 /// Appends `s` to `out` as a JSON string. Built from str pieces, never from bytes, so a board
-/// program does not pull in std's UTF-8 validator (about 55 KB of WebAssembly): the escapes are
-/// all ASCII, so the cuts between them fall on character boundaries.
+/// program does not pull in std's UTF-8 validator (48 KB of WebAssembly): what is escaped is all
+/// ASCII, so the cuts between fall on character boundaries.
 priv fn json_put(mut out: str, s: str) {
     out.push("\"")
     let start: u64 = 0
@@ -49,45 +49,55 @@ priv fn json_put(mut out: str, s: str) {
         let b: u8 = s.byte(i)
         if b == 0x22 || b == 0x5C || b < 0x20 {
             out.push(s[start..i])
-            if b == 0x22 {
-                out.push("\\\"")
-            } else if b == 0x5C {
-                out.push("\\\\")
-            } else if b == 0x0A {
-                out.push("\\n")
-            } else if b == 0x0D {
-                out.push("\\r")
-            } else if b == 0x09 {
-                out.push("\\t")
-            } else {
+            if b < 0x20 {
+                out.push("\\u00")
                 let hi: u64 = (b >> 4).to_u64()
                 let lo: u64 = (b & 0x0F).to_u64()
-                out.push("\\u00")
                 out.push(JSON_HEX[hi..(hi + 1)])
                 out.push(JSON_HEX[lo..(lo + 1)])
+                start = i + 1
+            } else {
+                out.push("\\")
+                start = i
             }
-            start = i + 1
         }
     }
     out.push(s[start..s.len()])
     out.push("\"")
 }
 
-priv fn json_field(key: str, value: str) -> str {
-    if value.len == 0 { return "" }
-    ",${json_quote(key)}:${json_quote(value)}"
+/// `start`, which ends just before a value, then `value` as a JSON string; nothing without a value.
+priv fn json_field(mut out: str, start: str, value: str) {
+    if value.len == 0 { return }
+    out.push(start)
+    json_put(mut out, value)
 }
 
 /// The discovery payload for `sensor`: name, unique id, topics and template, units, and the
 /// device block. `availability_topic` (empty for none) is where "online" and "offline" go.
 pub fn ha_sensor_config(sensor: HaSensor, device: HaDevice, availability_topic: str) -> str {
-    let unique: str = "${device.id}_${sensor.object_id}"
-    let head: str = "{\"name\":${json_quote(sensor.name)},\"unique_id\":${json_quote(unique)}"
-    let topics: str = "${json_field("state_topic", sensor.state_topic)}${json_field("value_template", sensor.value_template)}"
-    let kind: str = "${json_field("device_class", sensor.device_class)}${json_field("unit_of_measurement", sensor.unit)}${json_field("state_class", sensor.state_class)}"
-    let avail: str = json_field("availability_topic", availability_topic)
-    let dev: str = "{\"identifiers\":[${json_quote(device.id)}]${json_field("name", device.name)}${json_field("model", device.model)}${json_field("sw_version", device.sw_version)},\"manufacturer\":\"Vein\"}"
-    "$head$topics$kind$avail,\"device\":$dev}"
+    // Pushed onto one string, piece by piece: a board compiles this into RAM it is short of, and
+    // interpolated strings take three times the code.
+    let out: str = "{\"name\":"
+    json_put(mut out, sensor.name)
+    let unique: str = device.id.clone()
+    unique.push("_")
+    unique.push(sensor.object_id)
+    json_field(mut out, ",\"unique_id\":", unique)
+    json_field(mut out, ",\"state_topic\":", sensor.state_topic)
+    json_field(mut out, ",\"value_template\":", sensor.value_template)
+    json_field(mut out, ",\"device_class\":", sensor.device_class)
+    json_field(mut out, ",\"unit_of_measurement\":", sensor.unit)
+    json_field(mut out, ",\"state_class\":", sensor.state_class)
+    json_field(mut out, ",\"availability_topic\":", availability_topic)
+    out.push(",\"device\":{\"identifiers\":[")
+    json_put(mut out, device.id)
+    out.push("]")
+    json_field(mut out, ",\"name\":", device.name)
+    json_field(mut out, ",\"model\":", device.model)
+    json_field(mut out, ",\"sw_version\":", device.sw_version)
+    out.push(",\"manufacturer\":\"Vein\"}}")
+    out
 }
 
 /// Announces `sensor` to Home Assistant: its config, retained, so Home Assistant finds it after

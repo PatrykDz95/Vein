@@ -16,6 +16,7 @@ extern "C" {
 #include "vein_board_arduino.h"
 
 #if defined(ESP32)
+#include <esp_heap_caps.h>
 #include <esp_timer.h>
 static portMUX_TYPE vein_mux = portMUX_INITIALIZER_UNLOCKED;
 #define VEIN_CRITICAL_BEGIN() portENTER_CRITICAL(&vein_mux)
@@ -375,9 +376,11 @@ static uint32_t mem_lowest = 0xFFFFFFFFu;
 static uint32_t mem_checked_at;
 static bool mem_warned;
 
+// Not ESP.getFreeHeap(): on a plain ESP32 it counts the instruction RAM too, which only wasm3's
+// compiled code can use.
 uint32_t vein_free_memory() {
 #if defined(ESP32)
-    return ESP.getFreeHeap();
+    return heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
 #elif defined(ARDUINO_ARCH_RP2040)
     return (uint32_t)rp2040.getFreeHeap();
 #else
@@ -387,7 +390,7 @@ uint32_t vein_free_memory() {
 
 uint32_t vein_largest_block() {
 #if defined(ESP32)
-    return ESP.getMaxAllocHeap();
+    return heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
 #else
     return 0;
 #endif
@@ -480,15 +483,13 @@ void vein_pending_clear() {
 #endif
 }
 
-#if VEIN_HAS_WIFI && !defined(ESP32)
+#if VEIN_HAS_WIFI
 static void clock_start();
 #endif
 
 void vein_net_started(const char* name) {
 #if VEIN_HAS_WIFI
-#if !defined(ESP32)
-    clock_start();  // BearSSL needs the time; lwIP's SNTP waits up to 5 s before it first asks
-#endif
+    clock_start();  // for the dates in TLS certificates; lwIP's SNTP waits up to 5 s before it first asks
     upload_server.begin();
     server_started = true;
     // `tools/mcu scan` finds boards by this: _vein._tcp, port 4242, the ABI in a TXT record.
@@ -816,6 +817,9 @@ extern "C" int32_t vb_ow_read(uint32_t pin, uint8_t* bytes, uint32_t len) {
 
 #if VEIN_HAS_WIFI
 #include <WiFiClientSecure.h>
+#if defined(ESP32)
+#include <mbedtls/error.h>
+#endif
 #include <new>
 #include <stdarg.h>
 #include <time.h>
@@ -830,8 +834,45 @@ static bool conn_ok(uint32_t c) { return c < VEIN_TCP_MAX && conn_used[c]; }
 // (mbedTLS on the ESP32, BearSSL's buffers on the Pico W), so there are only two, made when
 // asked for and freed on close.
 #define VEIN_TLS_MAX 2
+static bool clock_set() { return time(nullptr) > 1700000000; }
 #if defined(ESP32)
-typedef WiFiClientSecure VeinTlsClient;
+// arduino-esp32's mbedTLS is built without date checks (CONFIG_MBEDTLS_HAVE_TIME_DATE is off in every
+// lib-builder config), so an expired certificate would pass. This adds them, to every certificate of
+// the chain, once the board has the time: mbedTLS calls it while it checks the chain.
+static int check_dates(void*, mbedtls_x509_crt* cert, int, uint32_t* flags) {
+    time_t now = time(nullptr);
+    struct tm t;
+    gmtime_r(&now, &t);
+    auto after = [&t](const mbedtls_x509_time& c) {  // whether it is now later than `c`
+        const int a[6] = {t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec};
+        const int b[6] = {c.year, c.mon, c.day, c.hour, c.min, c.sec};
+        for (int i = 0; i < 6; i++) {
+            if (a[i] != b[i]) return a[i] > b[i];
+        }
+        return false;
+    };
+    if (after(cert->valid_to)) *flags |= MBEDTLS_X509_BADCERT_EXPIRED;
+    if (!after(cert->valid_from)) *flags |= MBEDTLS_X509_BADCERT_FUTURE;
+    return 0;
+}
+
+class VeinTlsClient : public WiFiClientSecure {
+public:
+    // Connects and does the handshake as WiFiClientSecure::connect would, in two steps, to put
+    // check_dates in between. 0, or what failed: 1 for the connection, else mbedTLS's error.
+    int open(const char* host, uint16_t port, int32_t timeout_ms) {
+        setPlainStart();
+        if (!connect(host, port, timeout_ms)) return 1;
+        if (clock_set()) mbedtls_ssl_conf_verify(&sslclient->ssl_conf, check_dates, nullptr);
+        int code = ssl_starttls_handshake(sslclient.get());
+        if (code < 0) {
+            stop();
+            return code;
+        }
+        _stillinPlainStart = false;
+        return 0;
+    }
+};
 #else
 typedef BearSSL::WiFiClientSecure VeinTlsClient;
 #endif
@@ -874,19 +915,23 @@ static void net_say(const char* fmt, ...) {
     if (n > 0) vb_log(line, (uint32_t)(n < (int)sizeof line ? n : (int)sizeof line - 1));
 }
 
-// Certificates have dates, so checking one needs the time. BearSSL (Pico W) refuses without it,
-// so SNTP starts when Wi-Fi connects. arduino-esp32's mbedTLS is built without date checks
-// (CONFIG_MBEDTLS_HAVE_TIME_DATE is off in every lib-builder config), so an ESP32 needs no clock.
-#if !defined(ESP32)
+// The address of a host. hostByName returns 1 when it finds one and arduino-esp32's returns lwIP's
+// error, which is not 0 either, when it does not.
+static bool resolve(const char* name, IPAddress& ip) { return WiFi.hostByName(name, ip) == 1; }
+
+// Certificates have dates, so checking one needs the time, and SNTP starts when Wi-Fi connects.
+// BearSSL (Pico W) refuses a certificate without it; an ESP32 goes on, and says so.
+#if defined(ESP32)
+static void clock_start() { configTime(0, 0, "pool.ntp.org", "time.nist.gov"); }
+#else
 #include <lwip/apps/sntp.h>
-static bool clock_set() { return time(nullptr) > 1700000000; }
 
 // arduino-pico's NTP.begin(name, name) gives up for good if it cannot resolve the first name,
 // so resolve them here and start it with an address, again on each call until it runs.
 static void clock_start() {
     if (sntp_enabled()) return;
     IPAddress server;
-    if (WiFi.hostByName("pool.ntp.org", server) || WiFi.hostByName("time.nist.gov", server)) NTP.begin(server);
+    if (resolve("pool.ntp.org", server) || resolve("time.nist.gov", server)) NTP.begin(server);
 }
 #endif
 
@@ -933,7 +978,7 @@ extern "C" int32_t vb_tcp_connect(const char* host, uint32_t host_len, uint32_t 
     char name[254];
     if (!host_name(name, host, host_len)) return VEIN_UNKNOWN_HOST;
     IPAddress ip;
-    if (!WiFi.hostByName(name, ip)) return VEIN_UNKNOWN_HOST;
+    if (!resolve(name, ip)) return VEIN_UNKNOWN_HOST;
     for (uint32_t i = 0; i < VEIN_TCP_MAX; i++) {
         if (conn_used[i]) continue;
 #if defined(ESP32)
@@ -961,7 +1006,7 @@ extern "C" int32_t vb_tls_connect(const char* host, uint32_t host_len, uint32_t 
     char name[254];
     if (!host_name(name, host, host_len)) return VEIN_UNKNOWN_HOST;
     IPAddress ip;
-    if (!WiFi.hostByName(name, ip)) return VEIN_UNKNOWN_HOST;
+    if (!resolve(name, ip)) return VEIN_UNKNOWN_HOST;
     int slot = -1;
     for (int j = 0; j < VEIN_TLS_MAX; j++) {
         if (!tls_conns[j].client) {
@@ -979,6 +1024,9 @@ extern "C" int32_t vb_tls_connect(const char* host, uint32_t host_len, uint32_t 
         net_say("tls: %s:%u needs 12 KB of C stack, which this program has not left", name, (unsigned)port);
         return -12;
     }
+    unsigned long since = millis();
+    while (!clock_set() && millis() - since < 2000) delay(50);
+    if (!clock_set()) net_say("tls: no time from NTP, so the dates in %s's certificate are not checked", name);
 #endif
 #if !defined(ESP32)
     clock_start();
@@ -999,10 +1047,10 @@ extern "C" int32_t vb_tls_connect(const char* host, uint32_t host_len, uint32_t 
 #if defined(ESP32)
     // The handshake needs about 40 KB, two 16.7 KB buffers among it: in internal RAM unless
     // the board has PSRAM, where large blocks go.
-    if (!psramFound() && (ESP.getFreeHeap() < 48u * 1024u || ESP.getMaxAllocHeap() < 20u * 1024u)) {
+    if (!psramFound() && (vein_free_memory() < 48u * 1024u || vein_largest_block() < 20u * 1024u)) {
         free(pem);
         net_say("tls: %s:%u needs about 40 KB of RAM, %u KB free (largest block %u KB)", name, (unsigned)port,
-                (unsigned)(ESP.getFreeHeap() / 1024), (unsigned)(ESP.getMaxAllocHeap() / 1024));
+                (unsigned)(vein_free_memory() / 1024), (unsigned)(vein_largest_block() / 1024));
         return -12;
     }
     t.ca = pem;
@@ -1030,19 +1078,27 @@ extern "C" int32_t vb_tls_connect(const char* host, uint32_t host_len, uint32_t 
     BearSSL::WiFiClientSecure::setTLSConnectTimeout((int)timeout_ms);  // the handshake
 #endif
 #if defined(ESP32)
-    bool connected = t.client->connect(name, (uint16_t)port, (int32_t)timeout_ms);  // TCP, in ms
+    int code = t.client->open(name, (uint16_t)port, (int32_t)timeout_ms);
+    bool connected = code == 0;
 #else
     bool connected = t.client->connect(name, (uint16_t)port, (int32_t)((timeout_ms + 999) / 1000));  // TCP, in s
 #endif
     if (!connected) {
         char why[100] = "";
 #if defined(ESP32)
-        int code = t.client->lastError(why, sizeof why);
+        if (code == 1) {
+            snprintf(why, sizeof why, "nothing answers there");
+        } else if (code == -1) {
+            snprintf(why, sizeof why, "no answer to the handshake in time");
+        } else if (code == -141) {  // PSA_ERROR_INSUFFICIENT_MEMORY, which mbedtls_strerror does not know
+            snprintf(why, sizeof why, "not enough RAM for the handshake");
+        } else {
+            mbedtls_strerror(code, why, sizeof why);
+        }
 #else
         int code = t.client->getLastSSLError(why, sizeof why);
 #endif
-        net_say("tls: %s:%u failed (%d)", name, (unsigned)port, code);
-        if (why[0]) vb_log(why, (uint32_t)strlen(why));
+        net_say("tls: %s:%u failed (%d): %s", name, (unsigned)port, code, why);
         tls_free(t);
         return -71;  // EPROTO: refused, or the handshake or the certificate check failed
     }

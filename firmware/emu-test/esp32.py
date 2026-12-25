@@ -47,6 +47,7 @@ class Board:
             cmd += ["-m", "%dM" % args.psram]
             if args.machine == "esp32s3":
                 cmd += ["-global", "driver=ssi_psram,property=is_octal,value=true"]
+        cmd += getattr(args, "extra", [])  # net/net.py: a network card
         self.qemu = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         said = ""
         while True:

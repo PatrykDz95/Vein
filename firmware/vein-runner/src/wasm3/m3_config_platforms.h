@@ -207,19 +207,16 @@ typedef int8_t         i8;
 #  include <c_types.h>
 #  define vectorcall   //ICACHE_FLASH_ATTR
 #elif defined(ESP32)
-// vein-runner: arduino-esp32 3.x leaves too little IRAM on a plain ESP32 for every operation
-// (11 KB short on 3.3.13), so there they run from flash, through the cache; 4.0 has room, but not
-// with PSRAM on (1 KB short: the compiler's work-around for the ESP32's PSRAM bug adds code).
+// vein-runner: a plain ESP32 has 128 KB of RAM for instructions apart from the rest, and the
+// operations took 46 KB of it, all that was free and on some cores more. They run from flash there,
+// through its 32 KB cache, and that RAM goes to the program's compiled code instead (m3_code.c),
+// which would not fit beside Wi-Fi otherwise.
 #  if defined(__has_include)
-#    if __has_include("esp_arduino_version.h")
-#      include "esp_arduino_version.h"
-#    endif
 #    if __has_include("sdkconfig.h")
 #      include "sdkconfig.h"
 #    endif
 #  endif
-#  if defined(ESP_ARDUINO_VERSION_MAJOR) && defined(CONFIG_IDF_TARGET_ESP32) && \
-      (ESP_ARDUINO_VERSION_MAJOR < 4 || defined(BOARD_HAS_PSRAM))
+#  if defined(CONFIG_IDF_TARGET_ESP32)
 #    define M3_OPS_IN_FLASH 1
 #  endif
 #  if defined(M3_IN_IRAM) || defined(M3_OPS_IN_FLASH)  // in IRAM already, or kept in flash
@@ -333,11 +330,17 @@ typedef int8_t         i8;
 #  ifndef d_m3MaxNativeStack
 #    define d_m3MaxNativeStack                   (1024 * 1024)
 #  endif
+// 16 KB; 12 on an ESP32 without PSRAM, where RAM is short: a TLS handshake, the hungriest host call,
+// takes 7 there, and asks for 12 itself before it starts.
 #  ifndef d_m3NativeStackMargin
-#    define d_m3NativeStackMargin                (16 * 1024)
+#    if defined(ESP32) && !defined(BOARD_HAS_PSRAM)
+#      define d_m3NativeStackMargin              (12 * 1024)
+#    else
+#      define d_m3NativeStackMargin              (16 * 1024)
+#    endif
 #  endif
 #  ifndef d_m3CodePageAlignSize
-#    define d_m3CodePageAlignSize                1024
+#    define d_m3CodePageAlignSize                4096  // vein-runner: was 1024; fewer jumps between pages, 3 KB less for mcunet
 #  endif
 #  ifndef d_m3HasGasMetering
 #    define d_m3HasGasMetering                   0

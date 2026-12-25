@@ -37,10 +37,16 @@ typedef struct {
     void (*write)(void* ctx, const uint8_t* bytes, size_t len);
     // Room for the program, or NULL.
     uint8_t* (*alloc)(void* ctx, uint32_t size);
+    // Where alloc has no room, the program is kept piece by piece instead: `begin` gets ready for
+    // `size` bytes, `keep` takes at most VP_CHUNK of them, in order. Not 0 when that fails. Both may
+    // be NULL.
+    int (*begin)(void* ctx, uint32_t size);
+    int (*keep)(void* ctx, uint32_t at, const uint8_t* bytes, uint32_t len);
 } vp_io;
 
 // After vp_magic_feed returned 1: receives the rest. Returns 0 and the program in *out, *out_len,
-// or -1 with *err set (the host was told why).
+// or -1 with *err set (the host was told why). *out is NULL if the program went to `keep`; its CRC
+// was right.
 int vp_receive(const vp_io* io, uint32_t max_size, uint8_t** out, uint32_t* out_len, const char** err);
 
 // After vp_magic_feed returned VP_WIFI: reads the SSID and password as C strings. 0, or -1.

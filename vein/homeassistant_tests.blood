@@ -47,7 +47,7 @@ test "empty fields leave their keys out" {
 }
 
 test "JSON strings escape quotes, backslashes and control characters" {
-    assert json_quote("a\"b\\c\nd") == "\"a\\\"b\\\\c\\nd\""
+    assert json_quote("a\"b\\c\nd") == "\"a\\\"b\\\\c\\u000ad\""
     let ctl: [u8; 2] = [0x41u8, 0x01u8]
     assert json_quote(std.bytes.to_str(ctl) ?? "") == "\"A\\u0001\""
     assert json_quote("°C") == "\"°C\""

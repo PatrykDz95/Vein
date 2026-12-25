@@ -12,6 +12,8 @@ extern "C" {
 static uint32_t max_len;
 static uint8_t* ram_program;  // a program read into RAM or one that could not be saved
 
+static uint32_t direct_crc;  // of what vein_store_direct_put has written so far
+
 static void free_ram() {
     free(ram_program);
     ram_program = nullptr;
@@ -69,30 +71,29 @@ const uint8_t* vein_store_program(uint32_t* len) {
     return (const uint8_t*)p;
 }
 
-static bool save(const uint8_t* bytes, uint32_t len) {
-    if (part == nullptr) return false;
-    unmap();
-    uint32_t span = (DATA_OFFSET + len + SECTOR - 1) & ~(SECTOR - 1);
-    // Erased first, the header written last: power lost halfway leaves no program, never half of one.
-    if (esp_partition_erase_range(part, 0, span) != ESP_OK) return false;
-    if (esp_partition_write(part, DATA_OFFSET, bytes, len) != ESP_OK) return false;
-    Header h = {MAGIC, len, vp_crc32(0, bytes, len), 0};
-    return esp_partition_write(part, 0, &h, sizeof h) == ESP_OK;
+// The header's sector is erased first and written last: power lost halfway leaves no program, never
+// half of one.
+bool vein_store_direct_begin(uint32_t len) {
+    vein_store_release();
+    direct_crc = 0;
+    return part != nullptr && len <= max_len && esp_partition_erase_range(part, 0, SECTOR) == ESP_OK;
 }
 
-const uint8_t* vein_store_adopt(uint8_t* bytes, uint32_t len, bool* saved) {
-    vein_store_release();
-    *saved = save(bytes, len);
-    if (*saved) {
-        uint32_t mapped_len = 0;
-        const uint8_t* p = vein_store_program(&mapped_len);
-        if (p != nullptr && mapped_len == len) {
-            free(bytes);
-            return p;
-        }
-    }
-    ram_program = bytes;
-    return bytes;
+bool vein_store_direct_put(uint32_t at, const uint8_t* bytes, uint32_t len) {
+    // Sectors are erased as they are reached; `first` is the first one that begins in this piece.
+    uint32_t first = (at + SECTOR - 1) & ~(SECTOR - 1);
+    uint32_t end = (at + len + SECTOR - 1) & ~(SECTOR - 1);
+    if (first < end && esp_partition_erase_range(part, DATA_OFFSET + first, end - first) != ESP_OK) return false;
+    direct_crc = vp_crc32(direct_crc, bytes, len);
+    return esp_partition_write(part, DATA_OFFSET + at, bytes, len) == ESP_OK;
+}
+
+const uint8_t* vein_store_direct_end(uint32_t len) {
+    Header h = {MAGIC, len, direct_crc, 0};
+    if (esp_partition_write(part, 0, &h, sizeof h) != ESP_OK) return nullptr;
+    uint32_t mapped_len = 0;
+    const uint8_t* p = vein_store_program(&mapped_len);
+    return mapped_len == len ? p : nullptr;
 }
 
 void vein_store_release() {
@@ -121,9 +122,7 @@ bool vein_store_wifi(char* ssid, size_t ssid_cap, char* pass, size_t pass_cap) {
     return true;
 }
 
-const char* vein_store_kind() {
-    return part != nullptr ? "flash partition" : "none";
-}
+bool vein_store_works() { return part != nullptr; }
 
 #elif defined(ARDUINO_ARCH_RP2040)
 // ---- RP2040 and RP2350: the flash set aside for a file system, as raw sectors ----
@@ -202,26 +201,33 @@ const uint8_t* vein_store_program(uint32_t* len) {
     return program;
 }
 
-const uint8_t* vein_store_adopt(uint8_t* bytes, uint32_t len, bool* saved) {
+// The header's sector is erased first and written last: power lost halfway leaves no program, never
+// half of one.
+bool vein_store_direct_begin(uint32_t len) {
     vein_store_release();
-    *saved = false;
-    if (flash_ok && len <= max_len) {
-        // The header's sector is erased first and written last: power lost halfway leaves no
-        // program, never half of one.
-        for (uint32_t at = 0; at < SECTOR + len; at += SECTOR) erase(store() + at);
-        write(store() + SECTOR, bytes, len);
-        Header h = {MAGIC, len, vp_crc32(0, bytes, len), 0};
-        write(store(), (const uint8_t*)&h, sizeof h);
-        uint32_t written = 0;
-        const uint8_t* program = vein_store_program(&written);
-        if (program != nullptr && written == len) {
-            *saved = true;
-            free(bytes);
-            return program;
-        }
-    }
-    ram_program = bytes;
-    return bytes;
+    direct_crc = 0;
+    if (!flash_ok || len > max_len) return false;
+    erase(store());
+    return true;
+}
+
+// Pieces start on a page (256 bytes), which is what the flash writes at once.
+bool vein_store_direct_put(uint32_t at, const uint8_t* bytes, uint32_t len) {
+    if (at % FLASH_PAGE_SIZE != 0) return false;
+    // Sectors are erased as they are reached; `first` is the first one that begins in this piece.
+    uint32_t first = (at + SECTOR - 1) & ~(SECTOR - 1);
+    for (uint32_t s = first; s < at + len; s += SECTOR) erase(store() + SECTOR + s);
+    direct_crc = vp_crc32(direct_crc, bytes, len);
+    write(store() + SECTOR + at, bytes, len);
+    return true;
+}
+
+const uint8_t* vein_store_direct_end(uint32_t len) {
+    Header h = {MAGIC, len, direct_crc, 0};
+    write(store(), (const uint8_t*)&h, sizeof h);
+    uint32_t written = 0;
+    const uint8_t* program = vein_store_program(&written);
+    return written == len ? program : nullptr;
 }
 
 void vein_store_release() {
@@ -257,9 +263,7 @@ bool vein_store_wifi(char* ssid, size_t ssid_cap, char* pass, size_t pass_cap) {
     return true;
 }
 
-const char* vein_store_kind() {
-    return flash_ok ? "flash" : "none";
-}
+bool vein_store_works() { return flash_ok; }
 
 #else
 // ---- other boards: nothing survives a reset ----
@@ -271,12 +275,11 @@ bool vein_store_begin(uint32_t max_program) {
 
 const uint8_t* vein_store_program(uint32_t*) { return nullptr; }
 
-const uint8_t* vein_store_adopt(uint8_t* bytes, uint32_t, bool* saved) {
-    vein_store_release();
-    *saved = false;
-    ram_program = bytes;
-    return bytes;
-}
+bool vein_store_direct_begin(uint32_t) { return false; }
+
+bool vein_store_direct_put(uint32_t, const uint8_t*, uint32_t) { return false; }
+
+const uint8_t* vein_store_direct_end(uint32_t) { return nullptr; }
 
 void vein_store_release() { free_ram(); }
 
@@ -284,6 +287,20 @@ bool vein_store_save_wifi(const char*, const char*) { return false; }
 
 bool vein_store_wifi(char*, size_t, char*, size_t) { return false; }
 
-const char* vein_store_kind() { return "none"; }
+bool vein_store_works() { return false; }
 
 #endif
+
+// ---- every board ----
+
+const uint8_t* vein_store_adopt(uint8_t* bytes, uint32_t len, bool* saved) {
+    const uint8_t* program = nullptr;
+    if (vein_store_direct_begin(len) && vein_store_direct_put(0, bytes, len)) program = vein_store_direct_end(len);
+    *saved = program != nullptr;
+    if (*saved) {
+        free(bytes);
+        return program;
+    }
+    ram_program = bytes;
+    return bytes;
+}

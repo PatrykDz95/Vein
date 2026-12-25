@@ -28,6 +28,10 @@ typedef struct {
 #define VEIN_WASM3_STACK (8 * 1024)
 #endif
 
+// How much memory the program's stack and constants take from the start: the end of its last data
+// segment. 0 when the module has none, or cannot be read.
+uint32_t vein_host_static_memory(const uint8_t* wasm, size_t len);
+
 // The low end of the stack the next vein_host_run calls will run on, or NULL when unknown. With
 // it, wasm3 traps with "stack overflow" before the program runs past the end of that stack.
 void vein_host_set_stack(void* low_end);

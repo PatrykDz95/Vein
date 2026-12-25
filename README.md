@@ -63,7 +63,7 @@ On the simulated board in CI, with the BMP280 datasheet's example sensor values:
 ```
 
 Best fit: an ESP32-C3 or C6, a Pico 2 W, or an ESP32 or ESP32-S3 with PSRAM; a plain ESP32 runs
-every example too. Boards, memory figures, the program template and the design choices behind it:
+every example too, the MQTT ones with little RAM to spare (in an emulator so far). Boards, memory figures, the program template and the design choices behind it:
 [docs/microcontrollers.md](docs/microcontrollers.md).
 
 New to it? [docs/tutorial.md](docs/tutorial.md) goes from a bare board to your own tested program

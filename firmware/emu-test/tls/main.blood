@@ -1,0 +1,92 @@
+namespace emutls
+
+// The TLS half of the network test (../net): the right certificate, and every kind of wrong one.
+
+const HOST: str = "10.0.2.2"
+const NOTES: u16 = 18800       // sends the authority's certificate and closes
+const CLOSED: u16 = 18801      // nobody listens
+const HTTP: u16 = 18803
+const BROKER_TLS: u16 = 18831  // Mosquitto over TLS, with a password
+const HTTPS: u16 = 18840
+const STRANGER: u16 = 18841    // a certificate of another authority
+const MISNAMED: u16 = 18842    // of ours, for another host
+const EXPIRED: u16 = 18843     // of ours, out of date
+
+/// What an operation ended with, as text: "ok" or the error.
+fn outcome(r: Result<(), vein.Error>) -> str {
+    match r {
+        .Ok(_) => "ok",
+        .Err(e) => "$e",
+    }
+}
+
+/// Everything the server on NOTES has to say.
+fn notes() -> str needs { vein.Net } fails { vein.Error } {
+    let conn: u32 = vein.Net.connect(HOST, NOTES, std.time.seconds(5))?
+    let text: std.bytes.Bytes = std.bytes.Bytes.new()
+    loop {
+        let got = try vein.Net.receive(conn, mut text, std.time.seconds(5))
+        if got is .Err(_) { break }
+        if got is .Ok(n) && n == 0 { break }
+    }
+    vein.Net.close(conn)
+    vein.text_of(text.view_of())
+}
+
+/// Subscribes, publishes to itself and pings.
+fn talk(mut m: vein.Mqtt, topic: str) needs { vein.Net, std.sys.Clock, vein.BoardHal } fails { vein.Error } {
+    m.subscribe(topic)?
+    let long: Vec<u8> = Vec.filled<u8>(3000, 'x')
+    m.publish(topic, long.view_of(), false)?
+    let .Some(back) = m.poll(std.time.seconds(5))? else { vein.board_log("$topic: nothing came back"); return }
+    m.ping()?
+    vein.board_log("$topic: ${back.payload.len()} bytes back on ${back.topic}")
+    m.disconnect()?
+}
+
+fn encrypted() needs { vein.Net, vein.Tls, std.sys.Clock, vein.BoardHal } fails { vein.Error } {
+    let ca: str = notes()?
+    vein.board_log("notes: ${ca.len()} bytes")
+    let login: vein.MqttLogin = vein.MqttLogin { user: "vein", password: "secret" }
+    vein.board_log("mqtts: ${outcome(try {
+        let m: vein.Mqtt = vein.Mqtt.connect_tls_login(HOST, BROKER_TLS, "emunet-tls", 60, login, ca)?
+        talk(mut m, "emunet/tls")?
+    })}")
+    let got = try vein.https_get(HOST, HTTPS, "/9000", ca)
+    match got {
+        .Ok(r) => vein.board_log("https: ${r.status}, ${r.body.len()} bytes"),
+        .Err(e) => vein.board_log("https: $e"),
+    }
+    for c in [("stranger", STRANGER), ("misnamed", MISNAMED), ("expired", EXPIRED), ("not TLS", HTTP), ("closed", CLOSED)] {
+        vein.board_log("tls ${c.0}: ${outcome(try {
+            let conn: u32 = vein.Tls.open(HOST, c.1, ca, std.time.seconds(10))?
+            vein.Net.close(conn)
+        })}")
+    }
+    vein.board_log("tls no certificate: ${outcome(try { let _ = vein.Tls.open(HOST, HTTPS, "", std.time.seconds(10))? })}")
+    vein.board_log("tls bad certificate: ${outcome(try { let _ = vein.Tls.open(HOST, HTTPS, "nonsense", std.time.seconds(10))? })}")
+    let good: u64 = 0
+    for _ in 0..5u64 {
+        let again = try vein.Tls.open(HOST, HTTPS, ca, std.time.seconds(10))
+        if again is .Ok(conn) {
+            vein.Net.close(conn)
+            good += 1
+        }
+    }
+    vein.board_log("tls five times: $good")
+}
+
+/// The firmware calls this after loading the program.
+@export("vein_main")
+pub fn vein_main() -> i32 {
+    provide { std.Unsafe, vein.BoardSys, vein.BoardImports, vein.BoardClock, vein.Board } {
+        if !vein.board_online() {
+            vein.board_log("tls: offline")
+            return 1
+        }
+        let done = try encrypted()
+        if done is .Err(e) { vein.board_log("tls: $e") }
+        vein.board_log("tls: done")
+        0i32
+    }
+}

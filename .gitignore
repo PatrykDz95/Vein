@@ -17,3 +17,4 @@ firmware/vein-runner/build/
 # firmware/emu-test
 firmware/emu-test/node_modules/
 firmware/emu-test/.cache/
+__pycache__/

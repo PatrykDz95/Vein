@@ -5,11 +5,29 @@ namespace vein
 // Pi or a computer (`vein.HostNet`), and in tests (`vein.BoardSim`). TLS (`vein.Tls`, for cloud
 // brokers and https) is the firmware's: on boards only, as Blood's std has no TLS client.
 
-/// Bytes from the network as text. ASCII, the usual case, goes through std's small ASCII check;
-/// only other text reaches std's full UTF-8 validator, which is about 55 KB of WebAssembly that
-/// wasm3 then compiles into a board's RAM. Text that is not UTF-8 comes back empty.
-priv fn text_of(bytes: [u8]) -> str {
-    std.bytes.to_str_ascii(bytes) catch { std.Malformed { .. } => std.bytes.to_str(bytes) ?? "" }
+/// Bytes from the network as text; empty when they are not UTF-8. Decoded here a character at a
+/// time, because std's fast validator is 48 KB of WebAssembly: half of a program that subscribes to
+/// a topic, and more than a board has the RAM to compile.
+pub fn text_of(bytes: [u8]) -> str {
+    let out: str = ""
+    let i: u64 = 0
+    while i < bytes.len() {
+        let b: u32 = bytes[i].to_u32()
+        // How many bytes follow the first, and the smallest number that takes so many.
+        let rest: u64 = if b < 0x80 { 0 } else if b >= 0xC2 && b < 0xE0 { 1 } else if b >= 0xE0 && b < 0xF0 { 2 } else if b >= 0xF0 && b < 0xF5 { 3 } else { return "" }
+        let least: u32 = if rest == 2 { 0x800 } else if rest == 3 { 0x10000 } else { 0 }
+        if i + rest >= bytes.len() { return "" }
+        let c: u32 = if rest == 0 { b } else { b & (0x3F >> rest.to_u32()) }
+        for k in 1..(rest + 1) {
+            let next: u32 = bytes[i + k].to_u32()
+            if (next & 0xC0) != 0x80 { return "" }
+            c = (c << 6) | (next & 0x3F)
+        }
+        if c < least || c > 0x10FFFF || (c >= 0xD800 && c < 0xE000) { return "" }
+        out.push(std.text.from_scalar(c))
+        i += 1 + rest
+    }
+    out
 }
 
 /// TCP connections by handle.
@@ -459,6 +477,41 @@ pub fn http_request_bytes(req: HttpRequest, body: [u8]) -> Vec<u8> {
     out
 }
 
+/// Where the body of the response in `raw` starts, once all the headers are there.
+priv fn http_body_at(raw: [u8]) -> Option<u64> {
+    let i: u64 = 0
+    while i + 3 < raw.len() {
+        if raw[i] == 0x0D && raw[i + 1] == 0x0A && raw[i + 2] == 0x0D && raw[i + 3] == 0x0A { return .Some(i + 4) }
+        i += 1
+    }
+    .None
+}
+
+priv const LENGTH_HEADER: str = "\ncontent-length:"
+
+/// How long the headers in `head` say the body is, if they do.
+priv fn http_length(head: [u8]) -> Option<u64> {
+    let n: u64 = LENGTH_HEADER.len()
+    for i in 0..head.len() {
+        if i + n > head.len() { break }
+        let same: bool = for k in 0..n {
+            let c: u8 = head[i + k]
+            let lower: u8 = if c >= 0x41 && c <= 0x5A { c + 32 } else { c }
+            if lower != LENGTH_HEADER.byte(k) { break false }
+        } else { true }
+        if !same { continue }
+        let at: u64 = i + n
+        while at < head.len() && head[at] == 0x20 { at += 1 }
+        let v: u64 = 0
+        while at < head.len() && head[at] >= 0x30 && head[at] <= 0x39 && v < 1_000_000_000 {
+            v = v * 10 + (head[at] - 0x30).to_u64()
+            at += 1
+        }
+        return .Some(v)
+    }
+    .None
+}
+
 /// Parses a whole response: "HTTP/1.x NNN ...", headers, a blank line, the body.
 pub fn http_parse(raw: [u8]) -> HttpResponse fails { Error } {
     if raw.len() < 12 || raw[0] != 0x48 { fail .Protocol { byte: if raw.len() > 0 { raw[0] } else { 0u8 } } }
@@ -468,16 +521,15 @@ pub fn http_parse(raw: [u8]) -> HttpResponse fails { Error } {
         if d < 0x30 || d > 0x39 { fail .Protocol { byte: d } }
         status = status * 10 + (d - 0x30).to_u16()
     }
-    let start: u64 = raw.len()
-    for i in 0..raw.len() {
-        if start == raw.len() && i + 3 < raw.len() && raw[i] == 0x0D && raw[i + 1] == 0x0A && raw[i + 2] == 0x0D && raw[i + 3] == 0x0A { start = i + 4 }
-    }
+    let start: u64 = http_body_at(raw) ?? raw.len()
     let body: Vec<u8> = []
     for i in start..raw.len() { body.push(raw[i]) }
     HttpResponse { status, body }
 }
 
-/// One HTTP request to a plain-HTTP server; reads until the server closes or `timeout` passes.
+/// One HTTP request to a plain-HTTP server. Reads as much as the response's Content-Length says, and
+/// fails `Disconnected` when less arrives within `timeout`; without that header, until the server
+/// closes or `timeout` passes.
 pub fn http_request(req: HttpRequest, body: [u8], timeout: std.time.Duration) -> HttpResponse needs { Net, std.sys.Clock } fails { Error } {
     let conn: u32 = Net.connect(req.host, req.port, timeout)?
     http_exchange(conn, req, body, timeout)?
@@ -498,6 +550,8 @@ priv fn http_exchange(conn: u32, req: HttpRequest, body: [u8], timeout: std.time
     }
     let raw: Vec<u8> = []
     let start: u64 = std.sys.Clock.now()
+    let head: u64 = 0            // where the body starts, once known
+    let total: Option<u64> = .None  // how much there is to read, if the headers say so
     let open: bool = true
     while open && std.sys.Clock.now() - start < timeout.ns.to_u64() {
         let chunk: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -511,9 +565,18 @@ priv fn http_exchange(conn: u32, req: HttpRequest, body: [u8], timeout: std.time
                 }
             },
         }
+        if head == 0 {
+            head = http_body_at(raw.view_of()) ?? 0
+            if head > 0 && req.method != "HEAD" {
+                if http_length(raw.slice(0, head).view_of()) is .Some(n) { total = .Some(head + n) }
+            }
+        }
+        if total is .Some(n) && raw.len() >= n { open = false }
     }
     Net.close(conn)
-    http_parse(raw.view_of())?
+    let response: HttpResponse = http_parse(raw.view_of())?
+    if total is .Some(n) && raw.len() < n && response.status != 204 && response.status != 304 { fail .Disconnected }
+    response
 }
 
 pub fn http_get(host: str, port: u16, path: str) -> HttpResponse needs { Net, std.sys.Clock } fails { Error } {

@@ -32,7 +32,8 @@ extern "C" {
 #error "vein-runner needs the ESP32 Arduino core 3.2.1 or newer (Tools > Board > Boards Manager)"
 #endif
 // Programs run on a stack of their own (src/vein_run.h); the loop task only takes uploads.
-SET_LOOP_TASK_STACK_SIZE(12 * 1024);
+// Connecting and an upload take 3 KB of it.
+SET_LOOP_TASK_STACK_SIZE(8 * 1024);
 #define VEIN_MAX_PROGRAM (192u * 1024u)
 #include <esp_heap_caps.h>
 #include <esp_system.h>
@@ -58,16 +59,6 @@ static void say(const char* a, const char* b = "") {
     int n = snprintf(line, sizeof line, "vein: %s%s", a, b);
     if (n >= (int)sizeof line) n = (int)sizeof line - 1;
     if (n > 0) vb_log(line, (uint32_t)n);
-}
-
-static unsigned long free_heap() {
-#if defined(ESP32)
-    return ESP.getFreeHeap();
-#elif defined(ARDUINO_ARCH_RP2040)
-    return rp2040.getFreeHeap();
-#else
-    return 0;
-#endif
 }
 
 // --- uploads and settings, over serial or the network (src/vein_proto.h) ---
@@ -96,16 +87,30 @@ static uint8_t* upload_alloc(void*, uint32_t size) {
     free(receiving);
 #if defined(ESP32)
     // Internal RAM, though malloc would put it in PSRAM where there is some: flash is written from
-    // PSRAM a few bytes at a time.
-    receiving = (uint8_t*)heap_caps_malloc_prefer(size, 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT, MALLOC_CAP_DEFAULT);
+    // PSRAM a few bytes at a time. What does not fit there goes to flash as it arrives (upload_begin).
+    receiving = (uint8_t*)heap_caps_malloc(size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (receiving == nullptr && !vein_store_works()) receiving = (uint8_t*)malloc(size);
 #else
     receiving = (uint8_t*)malloc(size);
 #endif
     return receiving;
 }
 
+// A program bigger than the free RAM in one piece (107 KB at best on an ESP32 without PSRAM) goes
+// straight to flash, over the saved one.
+static int upload_begin(void*, uint32_t size) {
+    program = nullptr;
+    return vein_store_direct_begin(size) ? 0 : -1;
+}
+
+static int upload_keep(void*, uint32_t at, const uint8_t* bytes, uint32_t len) {
+    return vein_store_direct_put(at, bytes, len) ? 0 : -1;
+}
+
+static void load_program();
+
 static void receive_upload(Stream* from) {
-    vp_io io = {from, stream_read, stream_write, upload_alloc};
+    vp_io io = {from, stream_read, stream_write, upload_alloc, upload_begin, upload_keep};
     uint8_t* bytes = nullptr;
     uint32_t len = 0;
     const char* err = nullptr;
@@ -113,13 +118,26 @@ static void receive_upload(Stream* from) {
         free(receiving);
         receiving = nullptr;
         say("upload failed: ", err);
+        if (program == nullptr) {  // the saved one was already being overwritten
+            load_program();
+            finished = false;
+        }
         return;
     }
     receiving = nullptr;
+    finished = false;
+    if (bytes == nullptr) {
+        program = vein_store_direct_end(len);
+        program_len = len;
+        if (program == nullptr) {
+            say("the program did not read back from flash as it was sent; upload it again");
+            load_program();
+        }
+        return;
+    }
     bool saved = false;
     program = vein_store_adopt(bytes, len, &saved);
     program_len = len;
-    finished = false;
     if (!saved) say("could not save the program; it runs until the next reset");
 }
 
@@ -164,7 +182,7 @@ static void wifi_start_saved() {
 }
 
 static void receive_wifi(Stream* from) {
-    vp_io io = {from, stream_read, stream_write, upload_alloc};
+    vp_io io = {from, stream_read, stream_write, upload_alloc, nullptr, nullptr};
     char ssid[64], pass[96];
     const char* err = nullptr;
     if (vp_receive_wifi(&io, ssid, sizeof ssid, pass, sizeof pass, &err) != 0) {
@@ -222,7 +240,7 @@ void setup() {
     char hello[112];
     vb_log("", 0);
     int n = snprintf(hello, sizeof hello, "vein-runner " VEIN_RUNNER_VERSION " ready: ABI 2, programs up to %lu KB, free heap %lu",
-                     (unsigned long)(VEIN_MAX_PROGRAM / 1024), free_heap());
+                     (unsigned long)(VEIN_MAX_PROGRAM / 1024), (unsigned long)vein_free_memory());
     if (n > 0) vb_log(hello, (uint32_t)n);
     if (!vein_store_begin(VEIN_MAX_PROGRAM)) say("nowhere to save programs: uploads last until the next reset");
     bool crashed = crashed_last_time();

@@ -127,7 +127,7 @@ tools/mcu sim path/to/mylamp -- --at 2000:17=1 --stop-after 40000   # on a simul
 tools/mcu build path/to/mylamp lamp.wasm      # just the .wasm
 ```
 
-`tools/mcu` builds without SIMD (wasm3 has none), with a 16 KiB stack instead of Blood's 1 MiB
+`tools/mcu` builds without SIMD (wasm3 has none), with an 8 KiB stack instead of Blood's 1 MiB
 default (`VEIN_STACK_SIZE` to change), optimised for size; it needs `wasm-ld` (the `lld`
 package). The uploader sends the program, the board checks its CRC-32, saves it to flash and runs
 it, and the board's console shows up in your terminal. With `watch`, a save is on the board two or
@@ -206,14 +206,17 @@ let m = vein.Mqtt.connect_tls_login("xyz.s1.eu.hivemq.cloud", 8883, "garden", 60
   the last certificate it shows, and its authority publishes it. There is no mode that skips
   the check; a missing or malformed certificate fails `Io { code: 22 }`.
 - **RAM:** a TLS session takes about 40 KB, so a board keeps two at most (`Io { code: 24 }` for
-  a third), and an ESP32 refuses one with less than 48 KB free (`Io { code: 12 }`). A plain
-  ESP32 running a middle-sized program may not have that much; one with PSRAM, an ESP32-C3 or
-  C6, or a Pico 2 W will.
-- **Time:** certificates have dates, so the board asks NTP servers (pool.ntp.org) for the time at
-  its first TLS connection. A Pico W needs it to check a certificate and fails `Io { code: 62 }`
-  if no answer comes; an ESP32 waits up to 2 s for it and goes on without, as its mbedTLS is
-  not normally built to check dates.
+  a third), and an ESP32 refuses one with less than 48 KB free (`Io { code: 12 }`). On a plain
+  ESP32 `mcucloud` fits with 8 KB to spare, on the emulated one; a larger program needs PSRAM, an
+  ESP32-C3 or C6, or a Pico 2 W.
+- **Time:** certificates have dates, so the board asks NTP servers (pool.ntp.org) for the time once
+  Wi-Fi is up. A Pico W needs it to check a certificate and fails `Io { code: 62 }` if no answer
+  comes. An ESP32 waits up to 2 s for it, then goes on without looking at the dates and says so in
+  the log. (Its mbedTLS is built without date checks; vein-runner makes them itself.)
 - A failed handshake or certificate check fails `Io { code: 71 }`, and the board's log says why.
+- CI runs all of this on an emulated ESP32 against Mosquitto and HTTPS servers
+  (`firmware/emu-test/net`): the right certificate, one of another authority, for another host, and
+  out of date.
 - In `vein-sim` and `vein.BoardSim` a TLS connection is a plain one, so tests run against a fake
   broker; `vein.BoardBench.tls_cas()` shows the certificate each was to check against. On a
   computer `vein.HostNet` fails `Unsupported`: Blood's std has no TLS client yet.
@@ -268,21 +271,29 @@ no Wi-Fi:
 
 | Program | Size | C stack used: ESP32, ESP32-C3, Pico | Least free RAM: ESP32, ESP32-C3, Pico |
 | --- | --- | --- | --- |
-| Button toggle, from the tutorial | 21 KB | 7, 6, 6 KB | 55, 43, 88 KB |
-| Benchmark | 21 KB | 7, 6, 5 KB | 45, 25, 77 KB |
-| Parking sensor, HC-SR04 and WS2812 | 23 KB | Pico: 6 KB | Pico: 77 KB |
-| Knob: encoder, servo, LED | 28 KB | 12, 10, 9 KB | 36, 32, 66 KB |
-| Weather station with display | 32 KB | Pico: 11 KB | Pico: 33 KB |
-| BME280 to MQTT, with Home Assistant discovery | 49 KB | about 18 KB, from the host sim | see Wi-Fi below |
+| Button toggle, from the tutorial | 21 KB | 7, 6, 5 KB | 86, 48, 88 KB |
+| Benchmark | 21 KB | 7, 6, 5 KB | 86, 35, 76 KB |
+| Parking sensor, HC-SR04 and WS2812 | 23 KB | Pico: 6 KB | Pico: 78 KB |
+| Knob: encoder, servo, LED | 28 KB | 12, 10, 9 KB | 79, 42, 65 KB |
+| Weather station with display | 32 KB | Pico: 11 KB | Pico: 53 KB |
 
-A program starts with about 223 KB free on a plain ESP32, 198 KB on an ESP32-C3 and 244 KB on a
-Pico. Out of that come its C stack, its WebAssembly memory, and wasm3's compiled code: 1.2 to 2.4
-times the program's size, plus about 28 KB.
+And on an ESP32 with the network on (see Wi-Fi below), without and with PSRAM:
+
+| Program | Size | C stack used | Least free RAM |
+| --- | --- | --- | --- |
+| Weather station with display | 32 KB | 14 KB | 33, 92 KB |
+| BME280 to MQTT, with Home Assistant discovery | 46 KB | 12 KB | 17, 89 KB |
+| BME280 to MQTT over TLS | 37 KB | 14 KB | 8, 52 KB |
+
+A program starts with about 223 KB free on a plain ESP32, 202 KB on an ESP32-C3 and 244 KB on a
+Pico. Out of that come its C stack, its WebAssembly memory, and wasm3's compiled code: 1.2 to 2.7
+times the program's size, plus about 28 KB. A plain ESP32 has 50 KB more for that code: instruction
+RAM, which the runner frees by leaving wasm3's own operations in flash.
 
 **WebAssembly memory** comes in pages of 64 KB, and one is a lot for these boards: an ESP32's
-largest free block is about 107 KB. The examples touch 21 KB of theirs, so where RAM is short the
-runner backs only part of the page, 24 KB at least, and says so when the program ends (`RAM is
-short here: the program had 37 KB of memory instead of 64`). A program that goes past its part stops
+largest free block is about 107 KB. The examples touch 13 KB of theirs, so where RAM is short the
+runner backs only part of the page, 16 KB at least, and says so when the program ends (`RAM is
+short here: the program had 16 KB of memory instead of 64`). A program that goes past its part stops
 with `out of memory`. A second page is out of reach without PSRAM.
 
 **C stack and tail calls.** wasm3 moves from one instruction to the next with a tail call. GCC
@@ -306,34 +317,37 @@ loop task's:
 | Board | C stack per program |
 | --- | --- |
 | ESP32, ESP32-S3 with PSRAM | 64 KB: wasm3's heap goes to PSRAM |
-| Other ESP32 boards | 40 KB, down to 32 KB where that leaves more in one piece |
+| Other ESP32 boards | 40 KB, or 28 where RAM is short, as with Wi-Fi on |
 | Pico 2 (RP2350) | 64 KB |
 | Pico (RP2040) | 40 KB |
 
 wasm3 is told where that stack ends and checks it at calls, loops and before compiling a function,
 so a program that needs more, such as one that recurses deeply, stops with `out of C stack`. Below
 the last check it keeps a margin for what runs in between, the board's own functions included: a
-quarter of the stack, at most 16 KB. Should something run past it all the same, an ESP32's stack
+quarter of the stack, at most 16 KB (12 on an ESP32 without PSRAM). Should something run past it all the same, an ESP32's stack
 canary or a Pico 2's MSPLIM stops the board, while an RP2040 has no such guard. After each program
 the runner logs how much it used: `C stack: 14 KB used of 40 KB`. If a program crashes the board all the same, the runner does not
 start it again by itself after the restart (an ESP32 would otherwise crash and restart for ever):
 reset, or upload a program, to run one.
 
 **Code size is memory.** wasm3 compiles each function a program calls, so a program's WebAssembly
-size shows up several times over in RAM. Converting bytes to `str` (`std.bytes.to_str`) pulls in
-std's UTF-8 validator, about 55 KB of code: Vein builds its JSON from `str` pieces for that reason,
-which halved the MQTT example. `Mqtt.poll` (for the topic) and `HttpResponse.text` take ASCII
-through std's small ASCII check and reach the full validator only for other text.
+size shows up several times over in RAM. Two things in std are large: converting bytes to `str`
+(`std.bytes.to_str`, 48 KB of code for its fast UTF-8 validator) and formatting integers (`"$n"`,
+4 KB). Vein has small ones of its own, which its drivers, `Mqtt.poll` and `HttpResponse.text` use:
+`vein.text_of(bytes)`, `vein.push_digits` and `vein.fixed(2508, 100, 2)`. On a plain ESP32 with
+Wi-Fi they are worth using in a program too.
 
 **Programs stay in flash.** An upload is saved to flash and run from there, mapped into memory, so
-it takes no RAM. On an ESP32 that is the partition after the app (the "spiffs" one), and Wi-Fi
+it takes no RAM. One too big for the RAM that is free goes to flash as it arrives, in the place of
+the saved program. On an ESP32 that is the partition after the app (the "spiffs" one), and Wi-Fi
 settings go to NVS; on a Pico both go to the flash set aside for a file system.
 
 **Wi-Fi** takes about 45 KB of an ESP32's heap
 ([measured on arduino-esp32 3.0.7](https://forum.arduino.cc/t/esp32-using-more-than-50-000-bytes-of-memory-for-wifi/1378106):
-about 311 KB free before, 264 KB after). On a plain ESP32 the MQTT example then has
-about 178 KB, and needs about 170 with the smallest stack and memory: it may just fit, or not. With
-PSRAM, or on a Pico 2 W, there is room. The runner logs the free heap when a program starts and the
+about 311 KB free before, 264 KB after), and name lookup, mDNS and the time some more. CI runs the
+MQTT examples on an emulated plain ESP32 with the network on: Wi-Fi's own buffers are allocated and
+QEMU's Ethernet card stands in for the radio, which leaves 156 KB, 71 less than without. They fit;
+on a real board that is still to be seen. With PSRAM, or on a Pico 2 W, there is plenty. The runner logs the free heap when a program starts and the
 lowest point while it ran.
 
 ## Limits

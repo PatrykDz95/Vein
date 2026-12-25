@@ -62,6 +62,26 @@ test "HTTP: the request, and a response read until the server closes" {
     }
 }
 
+test "HTTP: as much as Content-Length says, whether the server closes or not" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        let start: u64 = std.sys.Clock.now()
+        vein.BoardBench.net_reply(b"HTTP/1.1 200 OK\r\nCONTENT-LENGTH: 5\r\n\r\nhello", false)
+        assert vein.http_get("example.local", 80, "/api")?.text() == "hello"
+        assert std.sys.Clock.now() - start < 1_000_000_000
+        // Less than that is an error, not a short body.
+        vein.BoardBench.net_reply(b"HTTP/1.0 200 OK\r\nContent-Length: 9\r\n\r\nhello", true)
+        let cut = try { let _ = vein.http_get("example.local", 80, "/api")?; false } catch { vein.Error.Disconnected => true, _ => ? }
+        assert cut
+        // A HEAD request, and 204, have headers that speak of a body and none.
+        let none: [u8; 0] = []
+        vein.BoardBench.net_reply(b"HTTP/1.0 200 OK\r\nContent-Length: 9\r\n\r\n", true)
+        let head = vein.http_request(vein.HttpRequest { method: "HEAD", host: "h", port: 80, path: "/", content_type: "" }, none, std.time.seconds(5))?
+        assert head.status == 200 && head.body.is_empty()
+        vein.BoardBench.net_reply(b"HTTP/1.0 204 No Content\r\nContent-Length: 9\r\n\r\n", true)
+        assert vein.http_get("example.local", 80, "/api")?.status == 204
+    }
+}
+
 test "HTTP POST carries Content-Length" {
     let b = vein.http_request_bytes(vein.HttpRequest { method: "POST", host: "h", port: 80, path: "/x", content_type: "application/json" }, b"{}")
     let text: str = std.bytes.to_str(b.view_of()) ?? ""
@@ -131,4 +151,26 @@ test "HTTP bodies as text: ASCII and UTF-8" {
     let bad: Vec<u8> = [0x61u8, 0xFFu8, 0x62u8]
     let broken = vein.HttpResponse { status: 200, body: bad }
     assert broken.text() == ""
+}
+
+test "text from the network: UTF-8 as std reads it, and nothing for anything else" {
+    let good: [str; 6] = ["", "plain", "22.5 °C", "żółw", "€ 5", "a😀b"]
+    for t in good {
+        assert vein.text_of(std.bytes.of_str(t).view_of()) == t
+    }
+    // Every two and three bytes that start something longer, and the edges of four: the same
+    // verdict as std's validator.
+    for first in 0x7Fu64..0x100u64 {
+        for second in [0x00u8, 0x7F, 0x80, 0x8F, 0x90, 0x9F, 0xA0, 0xBF, 0xC0, 0xFF] {
+            for third in [0x41u8, 0x80, 0xBF, 0xC2] {
+                let bytes: [u8; 4] = [first.to_u8(), second, third, 0x80]
+                for n in 1..5u64 {
+                    let part: Vec<u8> = []
+                    for i in 0..n { part.push(bytes[i]) }
+                    let want: str = std.bytes.to_str(part.view_of()) ?? ""
+                    assert vein.text_of(part.view_of()) == want
+                }
+            }
+        }
+    }
 }

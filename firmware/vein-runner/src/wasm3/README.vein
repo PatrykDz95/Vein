@@ -15,7 +15,8 @@ Changes, each marked "vein-runner":
   (return_call reuses the frame, as the native stack no longer grows). m3_bounce is
   M3_THREAD_LOCAL. op_CallRef and op_Resume check the native stack; ReplayFrames reports the
   native overflow as such.
-- m3_config_platforms.h: d_m3MaxNativeStack on for microcontrollers, with a 16 KB margin, so a
+- m3_config_platforms.h: d_m3MaxNativeStack on for microcontrollers, with a 16 KB margin (12 on
+  ESP32 boards without PSRAM), so a
   program traps ("stack overflow") instead of overflowing the C stack.
 - m3_host_none.h: m3_HostStackBase returns m3_hostStackBase, which the runner sets to the low
   end of the stack it runs the program on.
@@ -26,8 +27,11 @@ Changes, each marked "vein-runner":
   they need not.)
 - m3_config_platforms.h: no thread-local storage on microcontrollers: arduino-pico cannot link
   it, and the stack base must not be cached between programs.
-- m3_config_platforms.h: on a plain ESP32 with arduino-esp32 older than 4.0 the operations go
-  without IRAM_ATTR (M3_OPS_IN_FLASH): 3.3.13 leaves 11 KB too little IRAM for them.
+- m3_config_platforms.h: on a plain ESP32 the operations go without IRAM_ATTR (M3_OPS_IN_FLASH),
+  and m3_code.c puts the code pages in the 50 KB of instruction RAM that frees: a program and
+  Wi-Fi do not fit otherwise. That RAM takes only whole, aligned words, so EmitWord32 and
+  EmitWord64 write words instead of calling memcpy; firmware/host-test/word_access.c checks every
+  access. Code pages are 4 KB there and on the other boards (were 1 KB).
 - m3_config_platforms.h: d_m3MaxFunctionStackHeight is 512 everywhere (was 128, or 256 on an
   ESP32): at 128 vein_main of the larger programs did not compile on a Pico. The embedded
   defaults also apply with VEIN_SIM, which the simulators are built with, so that they run

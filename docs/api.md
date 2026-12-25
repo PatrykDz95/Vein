@@ -38,6 +38,7 @@ pub const BMP280_CHIP_ID: u8
 pub fn bme280_calibration(tp: [u8], h: [u8]) -> Bme280Cal  // Calibration from its two register blocks: 0x88..0xA1 (26 bytes) and 0xE1..0xE7 (7 bytes).
 pub fn bme280_compensate(c: Bme280Cal, adc_t: i64, adc_p: i64, adc_h: i64, humidity: bool) -> Bme280Reading  // Bosch's integer compensation for raw 20-bit temperature and pressure and 16-bit humidity.
 pub fn fixed(value: i64, scale: i64, digits: u64) -> str  // `value / scale` with `digits` decimals, truncated: fixed(-512, 100, 2) is "-5.12".
+pub fn push_digits(mut out: str, n: u64, point: u64)  // Appends `n` with a point before its last `point` digits (0 for none).
 pub struct Bme280  // An opened sensor: where it is, whether it measures humidity, and its calibration.
 pub fn Bme280.open(addr: u8) -> Bme280 needs { I2c } fails { Error }  // Finds the chip at `addr`, reads its calibration and leaves it asleep until `read`.
 pub fn Bme280.read(dev: Bme280) -> Bme280Reading needs { I2c, std.sys.Clock } fails { Error }  // Takes one forced-mode measurement (about 10 ms) and returns it compensated.
@@ -521,7 +522,7 @@ pub layer Tcp(host: str, port: u16): Wire needs { std.sys.Net, std.sys.Dns, std.
 pub fn http_get(host: str, port: u16, path: str) -> HttpResponse needs { Net, std.sys.Clock } fails { Error }
 pub fn http_parse(raw: [u8]) -> HttpResponse fails { Error }  // Parses a whole response: "HTTP/1.x NNN ...", headers, a blank line, the body.
 pub fn http_post(host: str, port: u16, path: str, content_type: str, body: [u8]) -> HttpResponse needs { Net, std.sys.Clock } fails { Error }  // POSTs `body`, labelled `content_type` (such as "application/json").
-pub fn http_request(req: HttpRequest, body: [u8], timeout: std.time.Duration) -> HttpResponse needs { Net, std.sys.Clock } fails { Error }  // One HTTP request to a plain-HTTP server; reads until the server closes or `timeout` passes.
+pub fn http_request(req: HttpRequest, body: [u8], timeout: std.time.Duration) -> HttpResponse needs { Net, std.sys.Clock } fails { Error }  // One HTTP request to a plain-HTTP server.
 pub fn http_request_bytes(req: HttpRequest, body: [u8]) -> Vec<u8>  // The request bytes: request line, Host, Connection: close, and the body if any.
 pub fn https_get(host: str, port: u16, path: str, ca_pem: str) -> HttpResponse needs { Net, Tls, std.sys.Clock } fails { Error }  // GETs `path` over HTTPS (port 443 usually), checking the server against `ca_pem`.
 pub fn https_post(host: str, port: u16, path: str, content_type: str, body: [u8], ca_pem: str) -> HttpResponse needs { Net, Tls, std.sys.Clock } fails { Error }  // POSTs `body` over HTTPS, labelled `content_type`, checking the server against `ca_pem`.
@@ -535,6 +536,7 @@ pub fn tcp_close_raw(raw: i32) needs { std.sys.Net }
 pub fn tcp_open(host: str, port: u16) -> i32 needs { std.sys.Net, std.sys.Dns } fails { Error }  // Opens a non-blocking TCP connection and returns its descriptor as a plain integer.
 pub fn tcp_receive_raw(raw: i32, mut into: std.bytes.Bytes, timeout: std.time.Duration) -> u64 needs { std.sys.Net, std.sys.Clock } fails { Error }  // Reads what arrives within `timeout`; 0 on timeout, `Disconnected` at the end of the stream.
 pub fn tcp_send_raw(raw: i32, bytes: [u8]) needs { std.sys.Net } fails { Error }
+pub fn text_of(bytes: [u8]) -> str  // Bytes from the network as text; empty when they are not UTF-8.
 pub struct HttpRequest  // Where an HTTP request goes and what it carries.
 pub struct HttpResponse  // An HTTP response: status code and body.
 pub fn HttpResponse.text(r: HttpResponse) -> str

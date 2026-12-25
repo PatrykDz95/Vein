@@ -85,7 +85,7 @@ int vp_receive(const vp_io* io, uint32_t max_size, uint8_t** out, uint32_t* out_
         return -1;
     }
     uint8_t* buf = io->alloc(io->ctx, size);
-    if (!buf) {
+    if (!buf && (!io->begin || io->begin(io->ctx, size) != 0)) {
         *err = "out of memory";
         say(io, "ERR memory\n");
         return -1;
@@ -95,8 +95,10 @@ int vp_receive(const vp_io* io, uint32_t max_size, uint8_t** out, uint32_t* out_
     while (io->read_byte(io->ctx, 0) >= 0) {
     }
     say(io, "READY\n");
-    uint32_t got = 0;
+    uint32_t got = 0, sum = 0;
     while (got < size) {
+        uint8_t piece[VP_CHUNK];
+        uint32_t chunk_at = got;
         uint32_t chunk_end = got + VP_CHUNK < size ? got + VP_CHUNK : size;
         while (got < chunk_end) {
             int b = io->read_byte(io->ctx, 2000);
@@ -105,11 +107,20 @@ int vp_receive(const vp_io* io, uint32_t max_size, uint8_t** out, uint32_t* out_
                 say(io, "ERR timeout\n");
                 return -1;
             }
-            buf[got++] = (uint8_t)b;
+            piece[got++ - chunk_at] = (uint8_t)b;
         }
+        sum = vp_crc32(sum, piece, got - chunk_at);
+        if (buf) {
+            memcpy(buf + chunk_at, piece, got - chunk_at);
+        } else if (io->keep(io->ctx, chunk_at, piece, got - chunk_at) != 0) {
+            *err = "could not write to flash";
+            say(io, "ERR flash\n");
+            return -1;
+        }
+        // Only now: nothing arrives while the flash is being written.
         say(io, ".");
     }
-    if (vp_crc32(0, buf, size) != crc) {
+    if (sum != crc) {
         *err = "CRC mismatch";
         say(io, "ERR crc\n");
         return -1;

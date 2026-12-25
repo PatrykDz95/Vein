@@ -1,0 +1,83 @@
+namespace emunet
+
+// Uses the network the way programs do and logs what came of it. net.py plays the servers, on the
+// address QEMU gives the computer it runs on.
+
+const HOST: str = "10.0.2.2"
+const CLOSED: u16 = 18801      // nobody listens
+const MUTE: u16 = 18802        // accepts and says nothing
+const HTTP: u16 = 18803
+const KEPT: u16 = 18804        // HTTP that leaves the connection open after its answer
+const SHORT: u16 = 18805       // HTTP that promises more than it sends
+const BROKER: u16 = 18830      // Mosquitto
+
+/// What an operation ended with, as text: "ok" or the error.
+fn outcome(r: Result<(), vein.Error>) -> str {
+    match r {
+        .Ok(_) => "ok",
+        .Err(e) => "$e",
+    }
+}
+
+fn since(start: u64) -> u64 needs { std.sys.Clock } {
+    (std.sys.Clock.now() - start) / 1_000_000
+}
+
+/// Subscribes, publishes to itself and pings.
+fn talk(mut m: vein.Mqtt, topic: str) needs { vein.Net, std.sys.Clock, vein.BoardHal } fails { vein.Error } {
+    m.subscribe(topic)?
+    let long: Vec<u8> = Vec.filled<u8>(3000, 'x')
+    m.publish(topic, long.view_of(), false)?
+    let .Some(back) = m.poll(std.time.seconds(5))? else { vein.board_log("$topic: nothing came back"); return }
+    m.ping()?
+    vein.board_log("$topic: ${back.payload.len()} bytes back on ${back.topic}")
+    m.disconnect()?
+}
+
+fn plain() needs { vein.Net, std.sys.Clock, vein.BoardHal } {
+    vein.board_log("unknown host: ${outcome(try { let _ = vein.Net.connect("no-such-host.invalid", 80, std.time.seconds(5))? })}")
+    vein.board_log("closed port: ${outcome(try { let _ = vein.Net.connect(HOST, CLOSED, std.time.seconds(5))? })}")
+    let start: u64 = std.sys.Clock.now()
+    let mute = try {
+        let conn: u32 = vein.Net.connect(HOST, MUTE, std.time.seconds(5))?
+        let into: std.bytes.Bytes = std.bytes.Bytes.new()
+        let n: u64 = vein.Net.receive(conn, mut into, std.time.millis(700))?
+        vein.Net.close(conn)
+        n
+    }
+    if mute is .Ok(n) { vein.board_log("mute server: $n bytes after ${since(start)} ms") }
+    let got = try vein.http_get(HOST, HTTP, "/2000")
+    match got {
+        .Ok(r) => vein.board_log("http: ${r.status}, ${r.body.len()} bytes"),
+        .Err(e) => vein.board_log("http: $e"),
+    }
+    let from: u64 = std.sys.Clock.now()
+    let kept = try vein.http_get(HOST, KEPT, "/2000")
+    match kept {
+        .Ok(r) => vein.board_log("http kept open: ${r.status}, ${r.body.len()} bytes in ${since(from)} ms"),
+        .Err(e) => vein.board_log("http kept open: $e in ${since(from)} ms"),
+    }
+    let short = try vein.http_get(HOST, SHORT, "/2000")
+    match short {
+        .Ok(r) => vein.board_log("http cut short: ${r.status}, ${r.body.len()} bytes"),
+        .Err(e) => vein.board_log("http cut short: $e"),
+    }
+    vein.board_log("mqtt: ${outcome(try {
+        let m: vein.Mqtt = vein.Mqtt.connect_available(HOST, BROKER, "emunet", 60, "emunet/status")?
+        talk(mut m, "emunet/plain")?
+    })}")
+}
+
+/// The firmware calls this after loading the program.
+@export("vein_main")
+pub fn vein_main() -> i32 {
+    provide { std.Unsafe, vein.BoardSys, vein.BoardImports, vein.BoardClock, vein.Board } {
+        if !vein.board_online() {
+            vein.board_log("net: offline")
+            return 1
+        }
+        plain()
+        vein.board_log("net: done")
+        0i32
+    }
+}

@@ -191,7 +191,7 @@ jobs:
       - name: Build the example programs and the runner
         run: |
           mkdir -p wasm
-          for p in mcublink mculamp mcuweather mcuparking mcunet mcutoggle mcucloud mcuknob mcuclock mcubench emudevices; do
+          for p in mcublink mculamp mcuweather mcuparking mcunet mcutoggle mcucloud mcuknob mcuclock mcubench emudevices emunet emutls; do
             tools/build-mcu.sh "$p.vein_main" "wasm/$p.wasm"
           done
           arduino-cli compile --fqbn "${{ matrix.fqbn }}" ${{ matrix.flags }} --output-dir build firmware/vein-runner
@@ -205,6 +205,14 @@ jobs:
           tar xJf "$f"
           python3 firmware/emu-test/esp32.py --machine "${{ matrix.machine || matrix.board }}" ${{ matrix.options }} --wasm wasm \
             --qemu "qemu/bin/qemu-system-${{ matrix.qemu }}" --flash build/vein-runner.ino.merged.bin
+      - name: Run it with a network
+        # QEMU's Ethernet card in the place of Wi-Fi; Mosquitto, HTTP and TLS servers on the runner.
+        if: matrix.qemu == 'xtensa'
+        run: |
+          sudo apt-get install -yq mosquitto mosquitto-clients
+          FQBN="${{ matrix.fqbn }}" firmware/emu-test/net/build.sh net
+          python3 firmware/emu-test/net/net.py ${{ matrix.options }} --wasm wasm \
+            --qemu qemu/bin/qemu-system-xtensa --flash net/build/vein-runner.ino.merged.bin
       - uses: actions/setup-node@v4
         if: matrix.board == 'pico'
         with:

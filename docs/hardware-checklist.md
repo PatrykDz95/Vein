@@ -95,7 +95,8 @@ On a Pico, the encoder's A and B must be on neighbouring pins for hardware count
 With a broker on your network (Mosquitto, or Home Assistant's add-on), set `BROKER` at the top
 of `examples/mcunet/main.blood` and a BME280 on I2C, then `tools/mcu run examples/mcunet PORT`.
 Expect `mqtt: connected to ...`, a reading published every 10 s, and in Home Assistant a new
-device with its sensors. On a plain ESP32 without PSRAM, **note** whether it runs or reports too little memory.
+device with its sensors. On a plain ESP32 without PSRAM, **note** the `lowest free memory` line: 17 KB in
+the emulator, and here is where a real board's Wi-Fi shows.
 
 ## 8. TLS
 

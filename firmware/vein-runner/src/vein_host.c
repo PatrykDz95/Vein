@@ -342,6 +342,49 @@ void vein_host_set_memory_limit(uint32_t bytes) {
 }
 void (*vein_host_before_free)(void);
 
+// An unsigned LEB128 number at *at; moves *at past it, or to `end` if it does not fit there.
+static uint32_t leb(const uint8_t** at, const uint8_t* end) {
+    uint32_t v = 0;
+    for (unsigned shift = 0; *at < end; shift += 7) {
+        uint8_t b = *(*at)++;
+        if (shift < 32) v |= (uint32_t)(b & 0x7F) << shift;
+        if (!(b & 0x80)) return v;
+    }
+    return 0;
+}
+
+uint32_t vein_host_static_memory(const uint8_t* wasm, size_t len) {
+    const uint8_t *at = wasm + 8, *end = wasm + len;
+    uint32_t last = 0;
+    if (len < 8) return 0;
+    while (at < end) {
+        uint8_t id = *at++;
+        uint32_t size = leb(&at, end);
+        if (size > (size_t)(end - at)) return 0;
+        if (id != 11) {  // the data section
+            at += size;
+            continue;
+        }
+        end = at + size;
+        for (uint32_t n = leb(&at, end); n > 0 && at < end; n--) {
+            uint32_t flags = leb(&at, end);
+            uint32_t offset = 0;
+            if (flags == 2) leb(&at, end);  // which memory
+            if (flags != 1) {               // 1: a passive segment, which has no place
+                if (at >= end || *at++ != 0x41) return last;  // i32.const, as wasm-ld writes them
+                offset = leb(&at, end);  // signed, but the same for an offset, which is not negative
+                if (at >= end || *at++ != 0x0B) return last;
+            }
+            uint32_t bytes = leb(&at, end);
+            if (bytes > (size_t)(end - at)) return last;
+            at += bytes;
+            if (flags != 1 && offset + bytes > last) last = offset + bytes;
+        }
+        return last;
+    }
+    return last;
+}
+
 void vein_host_run(const uint8_t* wasm, size_t len, vein_run_result* out) {
     memset(out, 0, sizeof *out);
     IM3Environment env = m3_NewEnvironment();

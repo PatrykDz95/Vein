@@ -7,6 +7,7 @@
 //                                  on the port, and takes the next upload while it runs
 //            [--uploads N]         with --pty: exit once the Nth program has run
 //            [--lose-byte N]       lose the Nth byte that arrives, once, as a bad cable would
+//            [--tight]             take uploads in pieces, as a board without the RAM for them does
 //   vein-sim --tcp PORT [options]  the same over the network, as vein-runner on Wi-Fi
 //   devices: --pulse PIN=US, --dht, --ds18b20 PIN[=CENTI], --connect-to HOST:PORT, --offline,
 //            --woke (the board says it woke from deep sleep)
@@ -52,6 +53,32 @@ static uint8_t* read_file(const char* path, size_t* len) {
     fclose(f);
     *len = (size_t)n;
     return buf;
+}
+
+// --tight: no room for a whole upload, so it is kept piece by piece, as a board short of RAM writes
+// it straight to flash.
+static int tight;
+static uint8_t* pieces;
+static uint32_t pieces_len;
+
+static uint8_t* pty_alloc_tight(void* ctx, uint32_t size) {
+    (void)ctx, (void)size;
+    return NULL;
+}
+
+static int pieces_begin(void* ctx, uint32_t size) {
+    (void)ctx;
+    pieces = malloc(size);
+    pieces_len = 0;
+    return pieces ? 0 : -1;
+}
+
+static int pieces_keep(void* ctx, uint32_t at, const uint8_t* bytes, uint32_t len) {
+    (void)ctx;
+    if (at != pieces_len || at % VP_CHUNK != 0) return -1;
+    memcpy(pieces + at, bytes, len);
+    pieces_len += len;
+    return 0;
 }
 
 static long lose_byte;  // --lose-byte: which byte to lose, 0 for none
@@ -130,7 +157,7 @@ static uint8_t* receive_over_pty(int* master_fd, size_t* len) {
     int kind = sim_upload_waiting();
     for (;;) {
         if (kind == VP_WIFI) {
-            vp_io wio = {master_fd, pty_read, pty_write, pty_alloc};
+            vp_io wio = {master_fd, pty_read, pty_write, pty_alloc, NULL, NULL};
             char ssid[64], pass[96];
             const char* werr = NULL;
             if (vp_receive_wifi(&wio, ssid, sizeof ssid, pass, sizeof pass, &werr) == 0) {
@@ -163,7 +190,7 @@ static uint8_t* receive_over_pty(int* master_fd, size_t* len) {
     }
     int master = *master_fd;
     sim_upload_clear();
-    vp_io io = {&master, pty_read, pty_write, pty_alloc};
+    vp_io io = {&master, pty_read, pty_write, tight ? pty_alloc_tight : pty_alloc, pieces_begin, pieces_keep};
     uint8_t* prog = NULL;
     uint32_t n = 0;
     const char* err = NULL;
@@ -171,7 +198,8 @@ static uint8_t* receive_over_pty(int* master_fd, size_t* len) {
         fprintf(stderr, "upload failed: %s\n", err);
         return NULL;
     }
-    printf("received %u bytes\n", n);
+    if (!prog) prog = pieces;
+    printf("received %u bytes%s\n", n, tight ? " in pieces" : "");
     fflush(stdout);
     *len = n;
     return prog;
@@ -208,6 +236,8 @@ int main(int argc, char** argv) {
             use_pty = 1;
         } else if (!strcmp(argv[i], "--lose-byte") && i + 1 < argc) {
             lose_byte = strtol(argv[++i], NULL, 10);
+        } else if (!strcmp(argv[i], "--tight")) {
+            tight = 1;
         } else if (!strcmp(argv[i], "--uploads") && i + 1 < argc) {
             uploads = atoi(argv[++i]);
         } else if (!strcmp(argv[i], "--tcp") && i + 1 < argc) {
@@ -273,6 +303,7 @@ int main(int argc, char** argv) {
     printf("C stack used: %zu bytes\n", stack_size - untouched);
     printf("result: %s\n", job.result.message);
     if (sim_oled_bytes()) printf("display: %lu bytes sent\n", sim_oled_bytes());
+    printf("static memory: %u bytes\n", vein_host_static_memory(job.wasm, job.len));
     printf("heap peak: %zu bytes, program memory %u bytes\n", sim_heap_peak(), job.result.memory_bytes);
     return job.result.status == VEIN_RUN_RETURNED || job.result.status == VEIN_RUN_STOPPED ? 0 : 1;
 }

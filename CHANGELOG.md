@@ -35,6 +35,22 @@
   - ESP32: with a servo and an LED at different frequencies, each write put the servo on the LED's
     frequency for a moment; a stack that just missed one RAM region left no 64 KB in one piece; an
     LED strip driver that never finished would have blocked uploads for good
+- CI runs the runner's network side on an emulated ESP32 (`firmware/emu-test/net`): MQTT with Home
+  Assistant discovery, MQTT over TLS, HTTP, HTTPS and uploads over TCP, against Mosquitto and servers
+  that also misbehave. What it found:
+  - The MQTT example did not fit a plain ESP32 with Wi-Fi on. Now it and the one over TLS do: the
+    compiled code goes to 50 KB of instruction RAM that wasm3's operations took (they run from flash
+    now), and a program's own stack is 8 KB (none of the examples uses 5), so that 16 KB of memory do
+  - A program that subscribes to a topic or reads an HTTP response as text is 48 KB smaller, without
+    std's UTF-8 validator; numbers with decimals and Home Assistant's JSON take less code too.
+    Control characters in that JSON are all written `\u00XX`
+  - A plain ESP32 could not take a program over 107 KB, or less with Wi-Fi on: it goes to flash as it
+    arrives now
+  - ESP32: an expired certificate passed, as the core's mbedTLS is built without date checks. The
+    runner checks the dates, once it has the time from NTP
+  - ESP32: a host name that does not exist was reported as a refused connection, not `UnknownHost`
+  - `http_get` and the others waited for the timeout when a server kept the connection open, and
+    returned a response cut short as if it were whole; they follow `Content-Length` now
 - CI runs the Raspberry Pi backends on a real kernel (`tools/pi-test`): Ubuntu's Raspberry Pi kernel
   on an emulated Pi 3 and Pi 4, with devices on its I2C and SPI buses and the kernel's `gpio-sim` as
   the wiring. What it found:
@@ -47,9 +63,9 @@
   - A pin that could not be switched between input and output left a closed descriptor behind
 - ESP32-C3, C6 and S3: the runner uses the chip's own USB port as well as UART0, so boards with only
   that connector (a C3 SuperMini, say) show their output and take uploads
-- A program gets part of its 64 KB page where RAM is short, 24 KB at least, instead of not starting;
-  its stack is 16 KB of that instead of 32 (`VEIN_STACK_SIZE`). 40 KB of C stack on ESP32 boards
-  without PSRAM, as the emulated ones use 14 KB at most
+- A program gets part of its 64 KB page where RAM is short instead of not starting, and its stack is
+  8 KB of that instead of 32 (`VEIN_STACK_SIZE` to change). 40 KB of C stack on ESP32 boards without
+  PSRAM, 28 with Wi-Fi on, as the emulated ones use 14 KB at most
 - From a review of these changes against the cores' sources, for real boards: PWM above 2.4 kHz
   works on the ESP32-C3, C6 and S3 (their PWM clock is 40 MHz, not 80), 100% brightness no longer
   overflows their duty counter, and the built-in RGB LED takes a brightness; an input that was a PWM
