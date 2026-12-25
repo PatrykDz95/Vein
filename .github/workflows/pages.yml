@@ -1,0 +1,91 @@
+# The browser installer (site/index.html, ESP Web Tools) on GitHub Pages, with the firmware of
+# the latest release. Runs when a release is published, once the firmware job has attached its
+# files, and by hand (Actions > pages > Run workflow).
+#
+# Needs GitHub Pages turned on with "GitHub Actions" as the source (Settings > Pages); until then
+# it says so and stops without failing.
+name: pages
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      enabled: ${{ steps.pages.outputs.enabled }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Is GitHub Pages on?
+        id: pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh api "repos/${{ github.repository }}/pages" > /dev/null 2>&1; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::GitHub Pages is off. Turn it on with GitHub Actions as the source (Settings > Pages), then run this workflow."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Fetch the latest release's firmware
+        if: steps.pages.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${{ github.event.release.tag_name }}"
+          [ -n "$tag" ] || tag=$(gh release view --repo "${{ github.repository }}" --json tagName -q .tagName)
+          want="vein-runner-esp32.bin vein-runner-esp32s3-psram.bin vein-runner-esp32c3.bin vein-runner-esp32c6.bin"
+          # The firmware job attaches the files to a release it is still building: wait up to 40 minutes.
+          for _ in $(seq 1 80); do
+            have=$(gh release view "$tag" --repo "${{ github.repository }}" --json assets -q '.assets[].name')
+            missing=""
+            for f in $want; do echo "$have" | grep -qx "$f" || missing="$missing $f"; done
+            [ -z "$missing" ] && break
+            echo "waiting for:$missing"; sleep 30
+          done
+          [ -z "$missing" ] || { echo "the release lacks:$missing" >&2; exit 1; }
+          mkdir -p _site
+          for f in $want; do gh release download "$tag" --repo "${{ github.repository }}" -p "$f" -D _site; done
+          version="${tag#v}"
+          sed "s/VERSION/$version/" site/index.html > _site/index.html
+          cat > _site/manifest.json <<JSON
+          {
+            "name": "vein-runner",
+            "version": "$version",
+            "new_install_prompt_erase": true,
+            "builds": [
+              { "chipFamily": "ESP32",    "parts": [{ "path": "vein-runner-esp32.bin",         "offset": 0 }] },
+              { "chipFamily": "ESP32-S3", "parts": [{ "path": "vein-runner-esp32s3-psram.bin", "offset": 0 }] },
+              { "chipFamily": "ESP32-C3", "parts": [{ "path": "vein-runner-esp32c3.bin",       "offset": 0 }] },
+              { "chipFamily": "ESP32-C6", "parts": [{ "path": "vein-runner-esp32c6.bin",       "offset": 0 }] }
+            ]
+          }
+          JSON
+          python3 -m json.tool _site/manifest.json > /dev/null
+      - uses: actions/upload-pages-artifact@v3
+        if: steps.pages.outputs.enabled == 'true'
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    if: needs.build.outputs.enabled == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

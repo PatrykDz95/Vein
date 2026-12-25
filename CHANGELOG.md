@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A browser installer for ESP32 boards (`site/`, ESP Web Tools) and a workflow that publishes it
+  on GitHub Pages with each release's firmware; it waits for Pages to be turned on
 - Programs that use pins are a quarter of their size (blink 70 KB to 19 KB of WebAssembly, about
   100 KB less RAM on the board): `vein.Board` and `vein.Pca9685Pwm` kept their state behind a
   `Mutex`, whose wait path pulled std's whole thread pool in; atomics now. `tools/wasm-size.py`

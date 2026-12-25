@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Install vein-runner</title>
+<script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+<style>
+  :root { color-scheme: light dark; --fg: #1d1d1f; --muted: #5b5b66; --line: #d9d9e0; --accent: #a3122a; }
+  @media (prefers-color-scheme: dark) { :root { --fg: #ececf1; --muted: #a0a0ab; --line: #3a3a44; --accent: #ff6b7f; } }
+  body { font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--fg); max-width: 40rem; margin: 3rem auto; padding: 0 1.25rem; }
+  h1 { font-size: 1.6rem; margin-bottom: .25rem; }
+  .lead { color: var(--muted); margin-top: 0; }
+  ol { padding-left: 1.2rem; } li { margin: .4rem 0; }
+  code { font: .92em ui-monospace, SFMono-Regular, Menlo, monospace; }
+  pre { border: 1px solid var(--line); border-radius: 8px; padding: .75rem 1rem; overflow-x: auto; }
+  .box { border: 1px solid var(--line); border-radius: 10px; padding: 1.25rem; margin: 1.5rem 0; }
+  a { color: var(--accent); }
+  esp-web-install-button button[slot="activate"] { font: inherit; padding: .6rem 1.2rem; border-radius: 8px; border: 0; background: var(--accent); color: #fff; cursor: pointer; }
+  .small { color: var(--muted); font-size: .9rem; }
+</style>
+</head>
+<body>
+<h1>Install vein-runner</h1>
+<p class="lead">The firmware that runs <a href="https://github.com/PatrykDz95/Vein">Vein</a> programs, written in Blood, on an ESP32. Version <span id="version">VERSION</span>.</p>
+
+<div class="box">
+  <ol>
+    <li>Plug the board in over USB. Use Chrome or Edge on a computer.</li>
+    <li>Press the button and pick the board's serial port.</li>
+    <li>Choose <em>Install</em>. It erases the board and writes the runner, which takes about a minute.</li>
+  </ol>
+  <esp-web-install-button manifest="manifest.json">
+    <button slot="activate">Connect and install</button>
+    <span slot="unsupported">This browser cannot talk to serial ports. Use Chrome or Edge on a computer.</span>
+    <span slot="not-allowed">The page must be opened over https.</span>
+  </esp-web-install-button>
+  <p class="small">ESP32, ESP32-S3 (built for octal PSRAM; boards without it run without PSRAM), ESP32-C3 and ESP32-C6.
+  For a Raspberry Pi Pico, hold BOOTSEL while plugging it in and copy the <code>.uf2</code> file from the
+  <a href="https://github.com/PatrykDz95/Vein/releases/latest">latest release</a> onto it.</p>
+</div>
+
+<h2>Then</h2>
+<p>Send it a program from your computer:</p>
+<pre><code>git clone https://github.com/PatrykDz95/Vein && cd Vein
+tools/mcu run examples/mcublink /dev/ttyUSB0</code></pre>
+<p>The <a href="https://github.com/PatrykDz95/Vein/blob/main/docs/tutorial.md">tutorial</a> goes from here to your own tested program in ten minutes.
+Vein is pre-alpha: expect rough edges, and please report what you find.</p>
+</body>
+</html>
