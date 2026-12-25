@@ -1000,6 +1000,7 @@ d_m3Op(Call)
 // reference the validator only knows as $t, and null has to trap.
 d_m3Op(CallRef)
 {
+    d_m3CheckNativeStack();     // vein-runner: recursion through call_ref nests C frames too
     IM3Function function = slot(IM3Function);
     IM3FuncType type = immediate(IM3FuncType);
     i32         stackOffset = immediate(i32);
@@ -2470,7 +2471,7 @@ m3ret_t ReplayFrames (IM3Continuation i_cont, i32 i_depth, M3MemoryHeader* _mem)
         void* limit = runtime->stackLimit;
 
         if (M3_UNLIKELY(limit and m3_NativeStackPtr() < limit)) {
-            return m3Err_trapStackOverflow;
+            return m3Err_trapNativeStackOverflow;   // vein-runner: the C stack, not wasm3's
         }
     }
 #  endif
@@ -2864,6 +2865,7 @@ void TakeContinuationResults (IM3Continuation i_cont, m3stack_t i_sp, pc_t i_res
 // is written once.
 d_m3Op(Resume)
 {
+    d_m3CheckNativeStack();     // vein-runner: nested resumes nest C frames
     IM3Runtime      runtime = m3MemRuntime(_mem);
     IM3FuncType     contFuncType = immediate(IM3FuncType);
     i32             contSlot = immediate(i32);

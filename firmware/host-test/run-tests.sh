@@ -61,14 +61,18 @@ expect "$out/nosensor.txt" "log: weather: no BME280 at 0x76 or 0x77"
 # wasm3 hands each next operation back to a dispatch loop (a trampoline), so the C stack grows
 # with calls and loops, not with the code run.
 # A 32-bit sim built that way checks it and estimates what programs need there (x86 passes
-# arguments on the stack, so it errs on the high side), and must behave exactly as the 64-bit sim
-# with tail calls does.
+# arguments on the stack, so it errs on the high side), and must behave exactly as a 32-bit sim
+# with guaranteed tail calls does. Those need musttail: clang, or GCC 15 and later (the ESP32 and
+# Pico cores ship GCC 15 and 16; an older GCC would quietly build the trampoline into it too).
 CC="${CC:-cc} -m32" "$here/build.sh" "$out/vein-sim-notail" -DM3_HAS_TAIL_CALL=0 -fno-optimize-sibling-calls \
     -Dd_m3NativeStackMargin=16384 > /dev/null
+CC="${TAIL_CC:-clang} -m32" "$here/build.sh" "$out/vein-sim-tail" > /dev/null \
+    || fail "no compiler with musttail for the reference sim (set TAIL_CC, e.g. to clang)"
+if nm "$out/vein-sim-tail" | grep -q " m3_bounce$"; then fail "the reference sim uses the trampoline: its compiler lacks musttail"; fi
 for p in mcublink mculamp mcuparking mcuweather mcutoggle; do
     set -- --bme280 --ssd1306 --pulse 5=1166 --at 1500:17=1 --at 1000:4=0 --at 1100:4=1 --stop-after 3000 "$out/$p.wasm"
     "$out/vein-sim-notail" "$@" > "$out/notail-$p.txt" 2>&1 || true
-    "$out/vein-sim" "$@" > "$out/tail-$p.txt" 2>&1 || true
+    "$out/vein-sim-tail" "$@" > "$out/tail-$p.txt" 2>&1 || true
     grep -v "^C stack used\|^heap peak" "$out/tail-$p.txt" > "$out/tail-$p.cmp"
     grep -v "^C stack used\|^heap peak" "$out/notail-$p.txt" > "$out/notail-$p.cmp"
     cmp -s "$out/tail-$p.cmp" "$out/notail-$p.cmp" || { diff "$out/tail-$p.cmp" "$out/notail-$p.cmp" >&2; fail "$p behaves differently without tail calls"; }

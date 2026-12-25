@@ -9,6 +9,7 @@
 //   vein-sim --tcp PORT [options]  the same over the network, as vein-runner on Wi-Fi
 //   devices: --pulse PIN=US, --dht, --ds18b20 PIN[=CENTI], --connect-to HOST:PORT, --offline,
 //            --woke (the board says it woke from deep sleep)
+#define _DEFAULT_SOURCE  // cfmakeraw, usleep
 #define _XOPEN_SOURCE 700
 #include <errno.h>
 #include <fcntl.h>

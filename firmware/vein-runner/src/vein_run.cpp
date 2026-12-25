@@ -25,8 +25,9 @@ uint32_t choose_stack() {
     if (size + 8u * 1024u > largest) size = largest > 40u * 1024u ? (uint32_t)largest - 8u * 1024u : 32u * 1024u;
     return size & ~15u;
 #elif defined(ESP32) || defined(PICO_RP2350)
-    // RISC-V and Cortex-M33 make tail calls, and programs need 7-23 KB; these boards have RAM
-    // to spare, so 64 KB, which leaves the full 16 KB margin under the limit (vein_run.h).
+    // RISC-V and Cortex-M33 make tail calls with the cores' GCC 15/16 (musttail), and programs need
+    // 7-18 KB; these boards have RAM to spare, so 64 KB, which leaves the full 16 KB margin under
+    // the limit (vein_run.h).
     return 64u * 1024u;
 #elif defined(ARDUINO_ARCH_RP2040)
     // No tail calls, but wasm3 bounces between operations, as on Xtensa; 264 KB in all.

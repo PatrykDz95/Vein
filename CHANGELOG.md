@@ -16,8 +16,10 @@
   dispatch loop (a trampoline), so the C stack grows with calls and loops alone:
   the MQTT example needs 19 KB instead of 133 KB, the weather station 22 KB instead of 103 KB, and
   every example runs on a plain ESP32. Programs get 48 KB there (64 KB with PSRAM) instead of up
-  to 192 KB, which leaves the RAM to wasm3. The board tests check that programs behave exactly as
-  with tail calls
+  to 192 KB, which leaves the RAM to wasm3. It costs speed: a tight loop runs at about a third of
+  its speed with tail calls on the sim. `return_call` reuses the frame there too. The board tests
+  check that programs behave exactly as on a sim with real tail calls (clang), and an independent
+  review found no bug in it; it also added C stack checks to `call_ref` and `resume` (sim builds)
 - docs/tutorial.md: from a bare board to your own tested program in ten minutes;
   `examples/mcutoggle`, a button that switches an LED, with its tests
 - vein-sim models pull-ups: an input nothing drives reads high with a pull-up, low with a pull-down

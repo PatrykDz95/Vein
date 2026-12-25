@@ -85,8 +85,15 @@
 // -- otherwise runaway tail recursion would blow the native stack with nothing to trap it.
 // Where that doesn't hold they compile to a plain call followed by a return: still
 // correct, just not iterative, and the m3 stack keeps overflowing (and trapping) first.
+// vein-runner: where tail calls aren't guaranteed, operations bounce through a dispatch loop
+// (m3_exec_defs.h), so the native stack doesn't grow there either and return_call can reuse the
+// frame too.
+#ifndef d_m3UseTrampoline
+#  define d_m3UseTrampoline                    (!M3_GUARANTEED_TAIL_CALL && !(d_m3EnableOpProfiling || d_m3EnableOpTracing))
+#endif
+
 #ifndef d_m3CanTailCall
-#  define d_m3CanTailCall                      (!d_m3EntryKeepsFrame && M3_GUARANTEED_TAIL_CALL)
+#  define d_m3CanTailCall                      (!d_m3EntryKeepsFrame && (M3_GUARANTEED_TAIL_CALL || d_m3UseTrampoline))
 #endif
 
 

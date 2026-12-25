@@ -67,10 +67,7 @@ typedef m3ret_t(vectorcall* IM3Operation)(d_m3OpSig);
 // (Letting operations nest a few frames before bouncing ran faster on x86, but the test inlined
 // in every operation made the interpreter half again as big, past the ESP32's IRAM, and a shared
 // step function for it was slower than bouncing every time.)
-#ifndef d_m3UseTrampoline
-#  define d_m3UseTrampoline         (!M3_GUARANTEED_TAIL_CALL && !(d_m3EnableOpProfiling || d_m3EnableOpTracing))
-#endif
-
+// (d_m3UseTrampoline is set in m3_config.h.)
 #if d_m3UseTrampoline
 typedef struct M3Bounce
 {
@@ -84,7 +81,7 @@ typedef struct M3Bounce
 }
 M3Bounce;
 
-extern M3Bounce m3_bounce;          // one program runs at a time
+extern M3_THREAD_LOCAL M3Bounce m3_bounce;   // per thread where the host has threads
 extern const char m3_bounceNext [];
 #  define m3BounceNext              ((m3ret_t) m3_bounceNext)
 

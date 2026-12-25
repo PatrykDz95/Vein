@@ -217,28 +217,31 @@ Measured with the same wasm3 build on a 32-bit simulated board (`firmware/host-t
 
 | Program | Size | Heap while running | C stack, tail calls | C stack, none |
 | --- | --- | --- | --- | --- |
-| Blink (built in, read from flash) | 19 KB | ~137 KB | 7 KB | 9 KB |
+| Blink (built in, read from flash) | 19 KB | ~137 KB | 7 KB | 8 KB |
 | Motion lamp (uploaded) | 19 KB | ~127 KB | 7 KB | 8 KB |
-| Button toggle, from the tutorial (uploaded) | 21 KB | ~147 KB | 12 KB | 13 KB |
-| Parking sensor, HC-SR04 and WS2812 (uploaded) | 23 KB | ~160 KB | 13 KB | 12 KB |
-| Weather station with display (uploaded) | 32 KB | ~210 KB | 23 KB | 23 KB |
-| BME280 to MQTT, with Home Assistant discovery (uploaded) | 49 KB | ~276 KB | 19 KB | 19 KB |
+| Button toggle, from the tutorial (uploaded) | 21 KB | ~147 KB | 11 KB | 12 KB |
+| Parking sensor, HC-SR04 and WS2812 (uploaded) | 23 KB | ~160 KB | 10 KB | 12 KB |
+| Weather station with display (uploaded) | 32 KB | ~210 KB | 18 KB | 22 KB |
+| BME280 to MQTT, with Home Assistant discovery (uploaded) | 49 KB | ~276 KB | 15 KB | 18 KB |
 
 Each program gets 64 KB of WebAssembly memory, the smallest a module can have; wasm3's compiled
 code takes most of the rest. The sim counts the program's own bytes too; on an ESP32 those stay
 in flash (below), so take the program's size off there.
 
 **C stack and tail calls.** wasm3 moves from one instruction to the next with a tail call. GCC
-can make those on RISC-V (ESP32-C3, C6) and on the Pico 2's Cortex-M33, but not on Xtensa
+15 and later guarantee those (`musttail`) on RISC-V (ESP32-C3, C6) and on the Pico 2's Cortex-M33,
+and the Arduino cores ship GCC 15 (ESP32) and 16 (Pico); an older GCC gets the trampoline below
+there too. Tail calls are impossible on Xtensa
 (ESP32, ESP32-S3), whose register windows rule it out
 ([wasm3 #74](https://github.com/wasm3/wasm3/issues/74)), or on the first Pico's Cortex-M0+.
 There each instruction would cost a stack frame until its function returned: the MQTT example
 needed 133 KB. vein-runner's wasm3 instead hands each next instruction back to a dispatch loop
 (a trampoline), so the stack grows with calls and loops alone: the last column, from a sim built
-without tail calls (x86 frames, which err high). A tight loop runs about as fast as with tail calls
-and less than half as fast as with nested calls on the sim (x86); on Xtensa, where deep call
-chains spill register windows, the gap should be smaller. Programs that mostly wait on pins and the
-network won't notice.
+without tail calls (x86 frames, which err high), next to one built with them (clang). The price is
+speed: on the sim a tight loop runs at about a third of the speed it has with tail calls (0.50 s
+against 0.16 s for 20 million rounds), where nested calls managed 0.21 s. On Xtensa, whose deep
+call chains spill register windows, nested calls would lose some of that lead. Programs that mostly
+wait on pins and the network won't notice; for number crunching pick a board with tail calls.
 
 So the runner gives each program a C stack of its own, sized for the board, rather than the
 loop task's:
