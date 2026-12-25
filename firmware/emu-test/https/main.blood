@@ -1,0 +1,39 @@
+namespace emuhttps
+
+// HTTPS from the internet over Wi-Fi, as ../internet does MQTT: a page from a server that Let's Encrypt
+// keeps for such tests, and refusals of one whose certificate has expired and of one that another
+// authority vouches for.
+
+const VALID: str = "valid.x1.test-certs.letsencrypt.org"
+const EXPIRED: str = "expired.x1.test-certs.letsencrypt.org"
+const STRANGER: str = "www.google.com"
+
+/// The firmware calls this after loading the program.
+@export("vein_main")
+pub fn vein_main() -> i32 {
+    provide { std.Unsafe, vein.BoardSys, vein.BoardImports, vein.BoardClock, vein.Board } {
+        if !vein.board_online() {
+            vein.board_log("https: offline")
+            return 1
+        }
+        let start: u64 = std.sys.Clock.now()
+        let got = try vein.https_get(VALID, 443, "/", vein.ISRG_ROOT_X1)
+        let ms: u64 = (std.sys.Clock.now() - start) / 1_000_000
+        match got {
+            .Ok(r) => vein.board_log("https: ${r.status}, ${r.body.len()} bytes in $ms ms"),
+            .Err(e) => vein.board_log("https: $e in $ms ms"),
+        }
+        for c in [("expired", EXPIRED), ("stranger", STRANGER)] {
+            let opened = try vein.Tls.open(c.1, 443, vein.ISRG_ROOT_X1, std.time.seconds(20))
+            match opened {
+                .Ok(conn) => {
+                    vein.board_log("tls ${c.0}: let in")
+                    vein.Net.close(conn)
+                },
+                .Err(e) => vein.board_log("tls ${c.0}: $e"),
+            }
+        }
+        vein.board_log("https: done")
+        0i32
+    }
+}

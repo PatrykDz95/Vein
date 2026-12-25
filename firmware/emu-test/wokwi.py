@@ -31,7 +31,7 @@ Failed = boards.Failed
 # Wokwi's part for each chip and its attributes.
 BOARDS = {
     "esp32": ("board-esp32-devkit-c-v4", {}),
-    "esp32s3": ("board-esp32-s3-devkitc-1", {"flashSize": "8", "psramSize": "8", "psramType": "octal"}),
+    "esp32s3": ("board-esp32-s3-devkitc-1", {"psramSize": "8", "psramType": "octal"}),
     "esp32c3": ("board-esp32-c3-devkitm-1", {}),
     "esp32c6": ("board-esp32-c6-devkitc-1", {}),
 }
@@ -59,13 +59,74 @@ def connect():
     return client
 
 
-def diagram(name):
+# What the examples want on an ESP32's pins: part, attributes and its pins. GPIO 13 is the LED strip's in one
+# example and the servo's in another; the analyzer watches it for both.
+PARTS = {
+    "led": ("wokwi-led", {"color": "red"}, {"A": "2", "C": "GND.1"}),
+    "button": ("wokwi-pushbutton", {}, {"1.l": "4", "2.l": "GND.1"}),
+    "sonar": ("wokwi-hc-sr04", {"distance": "50"}, {"VCC": "5V", "GND": "GND.1", "TRIG": "4", "ECHO": "5"}),
+    "strip": ("wokwi-led-ring", {"pixels": "8"}, {"VCC": "5V", "GND": "GND.1", "DIN": "13"}),
+    "servo": ("wokwi-servo", {}, {"V+": "5V", "GND": "GND.1", "PWM": "13"}),
+    "knob": ("wokwi-ky-040", {}, {"VCC": "3V3", "GND": "GND.1", "CLK": "18", "DT": "19"}),
+    "lcd": ("wokwi-lcd1602", {"pins": "i2c"}, {"VCC": "5V", "GND": "GND.1", "SDA": "21", "SCL": "22"}),
+    "clock": ("wokwi-ds1307", {}, {"5V": "5V", "GND": "GND.1", "SDA": "21", "SCL": "22"}),
+    "analyzer": ("wokwi-logic-analyzer", {}, {"D0": "13", "D1": "2", "GND": "GND.1"}),
+}
+
+
+def diagram(name, parts):
     kind, attrs = BOARDS[name]
-    return {
+    d = {
         "version": 1, "author": "Vein", "editor": "wokwi",
         "parts": [{"type": kind, "id": "esp", "top": 0, "left": 0, "attrs": attrs}],
         "connections": [["esp:TX", "$serialMonitor:RX", "", []], ["esp:RX", "$serialMonitor:TX", "", []]],
     }
+    if parts:
+        for n, (part, (kind, attrs, pins)) in enumerate(PARTS.items()):
+            d["parts"].append({"type": kind, "id": part, "top": 200 * n, "left": 400, "attrs": attrs})
+            d["connections"] += [["%s:%s" % (part, pin), "esp:" + to, "black", []] for pin, to in pins.items()]
+    return d
+
+
+def changes(vcd, channel):
+    """What the analyzer saw on D`channel`: (seconds, level) pairs."""
+    if "$enddefinitions" not in vcd or not re.search(r"\sD%d\b" % channel, vcd):
+        raise Failed("the analyzer's file starts with " + vcd[:700])
+    unit = re.search(r"\$timescale\s+(\d+)\s*(\w+)", vcd)
+    scale = int(unit.group(1)) * {"ns": 1e-9, "us": 1e-6, "ps": 1e-12, "ms": 1e-3, "s": 1}[unit.group(2)]
+    mark = re.search(r"\$var\s+wire\s+1\s+(\S+)\s+D%d\b" % channel, vcd).group(1)
+    at, seen = 0, []
+    for line in vcd[vcd.index("$enddefinitions"):].splitlines():
+        if line.startswith("#"):
+            at = int(line[1:]) * scale
+        elif line[1:].strip() == mark and line[:1] in "01":
+            seen.append((at, int(line[0])))
+    return seen
+
+
+def pulses(seen):
+    """The high pulses in it: (when, how long, until the next one or None)."""
+    ups = [i for i, (_, level) in enumerate(seen[:-1]) if level == 1 and seen[i + 1][1] == 0]
+    return [(seen[i][0], seen[i + 1][0] - seen[i][0], seen[k][0] - seen[i][0] if k is not None else None)
+            for i, k in zip(ups, ups[1:] + [None])]
+
+
+def strip_colours(seen):
+    """The last whole frame a WS2812 strip got, as (red, green, blue) for each LED."""
+    frames, bits = [], []
+    for _, high, period in pulses(seen):
+        if not 0.15e-6 < high < 1.2e-6:
+            bits = []
+            continue
+        bits.append(1 if high > 0.55e-6 else 0)
+        if period is None or period > 40e-6:
+            frames.append(bits)
+            bits = []
+    whole = [f for f in frames if f and len(f) % 24 == 0]
+    if not whole:
+        raise Failed("no whole frame for the strip; their lengths in bits: %s" % sorted({len(f) for f in frames}))
+    values = [int("".join(map(str, whole[-1][i:i + 8])), 2) for i in range(0, len(whole[-1]), 8)]
+    return [(values[i + 1], values[i], values[i + 2]) for i in range(0, len(values), 3)]
 
 
 class Board(boards.Link):
@@ -78,7 +139,7 @@ class Board(boards.Link):
         self.client = connect()
         with open(args.flash, "rb") as f:
             image = f.read()
-        self.client.upload_text("diagram.json", json.dumps(diagram(args.board)))
+        self.client.upload_text("diagram.json", json.dumps(diagram(args.board, args.parts)))
         self.client.upload("flash.bin", image.rstrip(b"\xff"))
         inner = self.client._async_client._transport
         inner.add_event_listener("serial-monitor:data", lambda e: self.arrived.put(bytes(e["payload"]["bytes"])))
@@ -111,6 +172,68 @@ class Board(boards.Link):
         return chip, took
 
 
+def parts(checks, board):
+    """The examples with what they are for connected."""
+    client, expect = board.client, checks.expect
+
+    def seen(channel):
+        return changes(client.read_vcd()["vcd"], channel)
+
+    def button():
+        checks.run("mcutoggle")
+        expect(rb"toggle: click the button[^\n]*\n", 15)
+        for want, level in ((rb"toggle: on", True), (rb"toggle: off", False)):
+            client.set_control("button", "pressed", 1)
+            board.drain(0.1)
+            client.set_control("button", "pressed", 0)
+            expect(want, 5)
+            if client.read_pin("esp", "2")["value"] != level:
+                raise Failed("the LED's pin is not %s" % level)
+
+    checks.check("mcutoggle: a button and an LED", button)
+
+    def parking():
+        checks.run("mcuparking")
+        for cm, lit in ((50, 4), (12, 8), (90, 1)):
+            client.set_control("sonar", "distance", cm)
+            got = boards.number(r"parking: (\d+) cm", expect(rb"parking: %d\d* cm" % (cm // 10), 10))
+            if abs(got - cm) > 1:
+                raise Failed("%d cm away reads as %s cm" % (cm, got))
+            board.drain(0.4)
+            shown = strip_colours(seen(0))
+            if len(shown) != 8 or sum(1 for c in shown if any(c)) != lit:
+                raise Failed("at %d cm the strip shows %s" % (cm, shown))
+        return "the last frame: %s" % (shown[0],)
+
+    checks.check("mcuparking: HC-SR04 and an LED strip", parking)
+
+    def knob():
+        checks.run("mcuknob")
+        expect(rb"knob: turn the knob[^\n]*\n", 15)
+        board.drain(0.5)
+        widths = [round(high * 1e6) for _, high, _ in pulses(seen(0))[-5:]]
+        if any(abs(w - 1500) > 12 for w in widths):
+            raise Failed("the servo at 90 degrees gets pulses of %s us" % widths)
+        for _ in range(4):
+            client.set_control("knob", "rotate-cw", 1)
+            board.drain(0.15)
+        board.drain(0.3)
+        after = [round(high * 1e6) for _, high, _ in pulses(seen(0))[-3:]]
+        return "%s us, after four clicks %s us" % (widths[-1], after[-1])
+
+    checks.check("mcuknob: an encoder and a servo", knob)
+
+    def clock():
+        checks.run("mcuclock")
+        said = board.drain(4)
+        if "clock: Error" in said:
+            raise Failed(said)
+        with open("lcd.png", "wb") as f:
+            f.write(client.read_framebuffer_png_bytes("lcd"))
+
+    checks.check("mcuclock: a clock chip and an LCD", clock)
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--board", choices=BOARDS, default="esp32")
@@ -118,6 +241,7 @@ def main():
     p.add_argument("--wasm")
     p.add_argument("--token", action="store_true", help="only see whether Wokwi takes the token")
     p.add_argument("--only")
+    p.add_argument("--parts", action="store_true", help="sensors, a strip, a servo and so on; for an ESP32's pins")
     p.add_argument("--minutes", type=float, default=8)
     p.add_argument("--verbose", action="store_true")
     args = p.parse_args()
@@ -163,22 +287,32 @@ def main():
 
     check("Wi-Fi: joins an open network", joins)
 
-    def internet():
-        """HTTP, MQTT and both over TLS, to servers on the internet; and no TLS with the wrong ones."""
-        mark = len(board.log)
-        board.upload(example("emuinternet"))
-        expect(rb"internet: done", 180)
-        report = expect(rb"C stack: \d+ KB used of \d+ KB", 15)
-        said = board.log[mark:].decode(errors="replace")
-        wrong = [w for w in (r"http: \d+, [1-9]\d* bytes", r"mqtt: ok", r"https: \d+, [1-9]\d* bytes",
-                             r"tls expired: Error\.Io \{ code: 71", r"tls stranger: Error\.Io \{ code: 71", r"mqtts: ok") if not re.search(w, said)]
-        if wrong:
-            raise Failed("no " + ", no ".join(wrong))
-        return "C stack %s of %s KB, lowest free memory %s KB" % (
-            boards.number(r"C stack: (\d+) KB", report), boards.number(r"used of (\d+) KB", report),
-            boards.number(r"lowest free memory while it ran: (\d+) KB", report))
+    if args.parts:
+        parts(checks, board)
+    else:
+        check("mcubench: runs to the end", checks.example("mcubench", rb"bench: summary loop=[1-9]\d*k[^\n]*\n", True))
 
-    check("the internet: HTTP, MQTT, TLS", internet)
+    def online(name, done, *lines):
+        """Runs a program that talks to servers on the internet, and looks for `lines` in what it says."""
+        def body():
+            mark = len(board.log)
+            board.upload(example(name))
+            expect(done, 90)
+            report = expect(rb"C stack: \d+ KB used of \d+ KB", 15)
+            said = board.log[mark:].decode(errors="replace")
+            missing = [line for line in lines if not re.search(line, said)]
+            if missing:
+                raise Failed("no " + ", no ".join(missing))
+            took = re.findall(r"^(\w+): (?:ok|200, \d+ bytes) in (\d+) ms", said, re.M)
+            return "C stack %s of %s KB, lowest free memory %s KB, %s" % (
+                boards.number(r"C stack: (\d+) KB", report), boards.number(r"used of (\d+) KB", report),
+                boards.number(r"lowest free memory while it ran: (\d+) KB", report), ", ".join("%s %s ms" % t for t in took))
+        return body
+
+    check("MQTT and HTTP over the internet, and TLS", online(
+        "emuinternet", rb"internet: done", r"mqtts: ok", r"http: 200, [1-9]\d* bytes", r"mqtt: ok"))
+    check("HTTPS, and certificates to refuse", online(
+        "emuhttps", rb"https: done", r"https: 200, [1-9]\d* bytes", r"tls expired: Error\.Io \{ code: 71", r"tls stranger: Error\.Io \{ code: 71"))
 
     chip, took = board.close()
     print("The chip ran for %.0f s, which took %.0f s." % (chip, took))

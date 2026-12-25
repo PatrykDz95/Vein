@@ -22,6 +22,13 @@ jobs:
         include:
           - board: esp32
             fqbn: esp32:esp32:esp32:PartitionScheme=huge_app
+            options: --parts
+          - board: esp32s3
+            fqbn: esp32:esp32:esp32s3:PartitionScheme=huge_app,PSRAM=opi
+          - board: esp32c3
+            fqbn: esp32:esp32:esp32c3:PartitionScheme=huge_app
+          - board: esp32c6
+            fqbn: esp32:esp32:esp32c6:PartitionScheme=huge_app
     name: simulated (${{ matrix.board }})
     steps:
       - uses: actions/checkout@v5
@@ -49,7 +56,7 @@ jobs:
       - name: Build the example programs and the runner
         run: |
           mkdir -p wasm
-          for p in mcublink mcubench mcuparking mcutoggle mcuknob mcuclock emuinternet; do
+          for p in mcublink mcubench mcuparking mcutoggle mcuknob mcuclock emuinternet emuhttps; do
             tools/build-mcu.sh "$p.vein_main" "wasm/$p.wasm"
           done
           arduino-cli compile --fqbn "${{ matrix.fqbn }}" --output-dir build firmware/vein-runner
@@ -57,5 +64,8 @@ jobs:
         env:
           WOKWI_CLI_TOKEN: ${{ secrets.WOKWI_CLI_TOKEN }}
         run: |
-          python3 firmware/emu-test/wokwi.py --board "${{ matrix.board }}" --wasm wasm --minutes 6 --verbose \
+          python3 firmware/emu-test/wokwi.py --board "${{ matrix.board }}" ${{ matrix.options }} --wasm wasm --minutes 5 --verbose \
             --flash build/vein-runner.ino.merged.bin
+      - name: What the LCD showed
+        if: always() && matrix.options
+        run: base64 -w0 lcd.png

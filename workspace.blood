@@ -1,4 +1,4 @@
 Workspace {
-    members: ["vein", "examples/*", "tools/upload", "tools/pi-test", "tools/pi-check", "firmware/emu-test/devices", "firmware/emu-test/net", "firmware/emu-test/tls", "firmware/emu-test/internet"]
+    members: ["vein", "examples/*", "tools/upload", "tools/pi-test", "tools/pi-check", "firmware/emu-test/devices", "firmware/emu-test/net", "firmware/emu-test/tls", "firmware/emu-test/internet", "firmware/emu-test/https"]
     toolchain: "0.0.22"
 }
