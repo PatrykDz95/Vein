@@ -995,7 +995,7 @@ static void tls_free(VeinTls& t) {
 
 static void net_say(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 static void net_say(const char* fmt, ...) {
-    char line[160];
+    char line[240];
     va_list args;
     va_start(args, fmt);
     int n = vsnprintf(line, sizeof line, fmt, args);
@@ -1179,7 +1179,7 @@ extern "C" int32_t vb_tls_connect(const char* host, uint32_t host_len, uint32_t 
     bool connected = t.client->connect(name, (uint16_t)port, (int32_t)((timeout_ms + 999) / 1000));  // TCP, in s
 #endif
     if (!connected) {
-        char why[100] = "";
+        char why[120] = "";
 #if defined(ESP32)
         if (code == 1) {
             snprintf(why, sizeof why, "nothing answers there");
@@ -1189,7 +1189,7 @@ extern "C" int32_t vb_tls_connect(const char* host, uint32_t host_len, uint32_t 
             snprintf(why, sizeof why, "not enough RAM for the handshake (%u bytes more)", (unsigned)alloc_failed);
         } else if (code == MBEDTLS_ERR_X509_CERT_VERIFY_FAILED && t.client->wrong != 0xFFFFFFFFu) {
             mbedtls_x509_crt_verify_info(why, sizeof why, "", t.client->wrong);
-            why[strcspn(why, "\n")] = 0;  // the first of its lines
+            for (char* line; (line = strchr(why, '\n'));) *line = line[1] ? ';' : 0;  // one line for each flag
         } else if (code == -0x50) {  // MBEDTLS_ERR_NET_CONN_RESET, another one it does not know
             snprintf(why, sizeof why, "the server hung up during the handshake");
         } else {

@@ -202,7 +202,10 @@ def parts(checks, board):
             if abs(got - cm) > 1:
                 raise Failed("%d cm away reads as %s cm" % (cm, got))
             board.drain(0.4)
-            shown = strip_colours(seen(0))
+            raw = client.read_vcd()["vcd"]
+            import base64, zlib
+            print("VCD", cm, len(raw), base64.b64encode(zlib.compress(raw[:200].encode() + b"\n....\n" + raw[-60000:].encode(), 9)).decode())
+            shown = strip_colours(changes(raw, 0))
             if len(shown) != 8 or sum(1 for c in shown if any(c)) != lit:
                 widths = sorted(round(high * 1e9) for _, high, _ in pulses(seen(0))[-600:])
                 raise Failed("at %d cm the strip shows %s; its pulses last %s ns" % (cm, shown, sorted(set(widths))[:20]))
@@ -317,8 +320,10 @@ def main():
 
     check("MQTT and HTTP over the internet, and TLS", online(
         "emuinternet", rb"internet: done", r"mqtts: ok", r"http: 200, [1-9]\d* bytes", r"mqtt: ok"))
-    check("HTTPS, and certificates to refuse", online(
-        "emuhttps", rb"https: done", r"https: 200, [1-9]\d* bytes", r"tls expired: Error\.Io \{ code: 71", r"tls stranger: Error\.Io \{ code: 71"))
+    # Nothing but the date is wrong with the first, so the chain up to Let's Encrypt's root holds.
+    check("certificates to refuse", online(
+        "emuhttps", rb"https: done", r"failed \(-\d+\): The certificate validity has expired\s*\n", r"tls expired: Error\.Io \{ code: 71",
+        r"failed \(-\d+\): The certificate is not correctly signed by the trusted CA\s*\n", r"tls stranger: Error\.Io \{ code: 71"))
 
     chip, took = board.close()
     print("The chip ran for %.0f s, which took %.0f s." % (chip, took))

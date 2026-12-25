@@ -1,11 +1,10 @@
 namespace emuhttps
 
-// HTTPS from the internet over Wi-Fi, as ../internet does MQTT: a page from Let's Encrypt's server for
-// tests, and refusals of one it keeps with an expired certificate and of one that another authority
-// vouches for. (It has one with a good certificate too, but that hangs up on a handshake of over 5 s,
-// which a simulated chip needs.)
+// Certificates to refuse, from the internet over Wi-Fi: one of Let's Encrypt's that has expired, on a
+// server it keeps for such tests, and a good one that another authority vouches for. (It has a server
+// with a good certificate too, but that hangs up on a handshake of over 5 s, which a simulated chip
+// needs. ../net has one of those, and ../internet talks to a broker with one.)
 
-const VALID: str = "acme-staging-v02.api.letsencrypt.org"
 const EXPIRED: str = "expired.x1.test-certs.letsencrypt.org"
 const STRANGER: str = "www.google.com"
 
@@ -16,13 +15,6 @@ pub fn vein_main() -> i32 {
         if !vein.board_online() {
             vein.board_log("https: offline")
             return 1
-        }
-        let start: u64 = std.sys.Clock.now()
-        let got = try vein.https_get(VALID, 443, "/directory", vein.ISRG_ROOT_X1)
-        let ms: u64 = (std.sys.Clock.now() - start) / 1_000_000
-        match got {
-            .Ok(r) => vein.board_log("https: ${r.status}, ${r.body.len()} bytes in $ms ms"),
-            .Err(e) => vein.board_log("https: $e in $ms ms"),
         }
         for c in [("expired", EXPIRED), ("stranger", STRANGER)] {
             let opened = try vein.Tls.open(c.1, 443, vein.ISRG_ROOT_X1, std.time.seconds(20))
