@@ -1,0 +1,101 @@
+namespace vein
+
+// The PCF8574 as `vein.Gpio`. Writes set the port (a 0 drives low, a 1 releases to the weak
+// pull-up); a read returns the pins.
+
+test "set drives one pin and keeps the others, starting from the chip's all-ones" {
+    provide { I2cExpect, std.sys.Clock.Test, Pcf8574Gpio(0x20) } {
+        I2cExpectBench.expect(I2cOp.write(0x20, [0xF7u8]))     // P3 low
+        I2cExpectBench.expect(I2cOp.write(0x20, [0xF6u8]))     // and P0
+        I2cExpectBench.expect(I2cOp.write(0x20, [0xFEu8]))     // P3 released
+        Gpio.set(3, false)?
+        Gpio.set(0, false)?
+        Gpio.set(3, true)?
+        assert I2cExpectBench.done() == ""
+    }
+}
+
+test "get reads the pins, releasing a pin driven low first, as reading makes it an input" {
+    provide { I2cExpect, std.sys.Clock.Test, Pcf8574Gpio(0x20) } {
+        I2cExpectBench.expect(I2cOp.write(0x20, [0xFEu8]))     // P0 low
+        I2cExpectBench.expect(I2cOp.read(0x20, [0xDEu8]))      // P5 already an input: no write
+        I2cExpectBench.expect(I2cOp.write(0x20, [0xFFu8]))     // P0 released for its read
+        I2cExpectBench.expect(I2cOp.read(0x20, [0xFFu8]))
+        Gpio.set(0, false)?
+        assert !Gpio.get(5)?
+        assert Gpio.get(0)?
+        assert I2cExpectBench.done() == ""
+    }
+}
+
+test "inputs take a pull-up or none, not a pull-down, and lines stop at 7" {
+    provide { I2cExpect, std.sys.Clock.Test, Pcf8574Gpio(0x38) } {
+        Gpio.input(2, .Up)?
+        Gpio.input(2, .None)?
+        let down = try Gpio.input(2, .Down)
+        assert down is .Err(.Unsupported)
+        let far = try Gpio.set(8, true)
+        assert far is .Err(.BadLine { line: 8 })
+        // Nothing reached the chip: its pins already were inputs.
+        assert I2cExpectBench.done() == ""
+    }
+}
+
+test "the low-level calls are one byte each way" {
+    provide { I2cExpect } {
+        I2cExpectBench.expect(I2cOp.write(0x27, [0x5Au8]))
+        I2cExpectBench.expect(I2cOp.read(0x27, [0xA5u8]))
+        pcf8574_write(0x27, 0x5A)?
+        assert pcf8574_read(0x27)? == 0xA5
+        assert I2cExpectBench.done() == ""
+    }
+}
+
+// A PCF8574 at 0x20 with a button from P4 to ground, pressed from 100 ms to 200 ms after the
+// first read, and read through `std.sys.Clock` so the button's polling moves time along.
+
+priv struct PressState {
+    first_ns: std.sync.Atomic<u64>,
+    reads: std.sync.Atomic<u64>,
+}
+
+priv layer PressedPcf(): I2c needs { std.sys.Clock } {
+    let st: std.sync.Shared<PressState> = std.sync.Shared.new<PressState>(PressState { first_ns: std.sync.Atomic.new<u64>(0), reads: std.sync.Atomic.new<u64>(0) });
+    fn write(addr: u8, bytes: [u8]) fails { Error } {
+        if addr != 0x20 || bytes.len() != 1 { fail .NoAck { addr } }
+    }
+    fn read(addr: u8, mut into: [u8]) fails { Error } {
+        if addr != 0x20 || into.len() != 1 { fail .NoAck { addr } }
+        let now: u64 = std.sys.Clock.now() + 1
+        let first: u64 = std.sync.Shared.with<PressState, u64>(st, |s: PressState| -> u64 {
+            let _ = s.reads.fetch_add(1, .Relaxed)
+            let (was, _) = s.first_ns.compare_exchange(0, now, .AcqRel, .Acquire)
+            if was == 0 { now } else { was }
+        })
+        let t: u64 = now - first
+        into[0] = if t >= 100_000_000 && t < 200_000_000 { 0xEFu8 } else { 0xFFu8 }
+    }
+    fn write_read(addr: u8, tx: [u8], mut rx: [u8]) fails { Error } {
+        fail .NoAck { addr }
+    }
+}
+
+test "vein.Button works on an expander pin through the layer" {
+    provide { std.sys.Clock.Test, PressedPcf(), Pcf8574Gpio(0x20) } {
+        let b = Button.new(4)
+        let event: Option<ButtonEvent> = b.next(std.time.seconds(2))?
+        assert event == .Some(.Click)
+    }
+}
+
+test "wait_edge polls the chip and reports the falling edge, then the rising one" {
+    provide { std.sys.Clock.Test, PressedPcf(), Pcf8574Gpio(0x20) } {
+        let .Some(down) = Gpio.wait_edge(4, .Falling, std.time.seconds(1))? else { assert false; return }
+        assert down.line == 4 && !down.rising
+        let .Some(up) = Gpio.wait_edge(4, .Rising, std.time.seconds(1))? else { assert false; return }
+        assert up.rising && up.at_ns > down.at_ns
+        assert up.at_ns - down.at_ns >= 99_000_000
+        let none: Option<EdgeEvent> = Gpio.wait_edge(4, .Both, std.time.millis(50))?
+        assert none.is_none()
+    }
+}

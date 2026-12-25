@@ -1,0 +1,90 @@
+namespace vein
+
+// PCF8574 and PCF8574A: eight quasi-bidirectional I/O pins over I2C. Writing a byte sets the
+// pins: a 0 pulls a pin low hard, a 1 lets a weak current source (about 100 uA) hold it high, so a
+// pin written 1 is also an input that something outside can pull low. Reading a byte returns the
+// pins' levels. One byte per transaction, no registers.
+
+/// The PCF8574's first address (A2-A0 low); 0x20-0x27 with the address pins.
+pub const PCF8574_ADDR: u8 = 0x20
+/// The PCF8574A's first address; 0x38-0x3F with the address pins.
+pub const PCF8574A_ADDR: u8 = 0x38
+
+/// Sets the eight pins of the PCF8574 at `addr` to the bits of `port` (bit 0 is P0). A pin read
+/// as an input must be written 1.
+pub fn pcf8574_write(addr: u8, port: u8) needs { I2c } fails { Error } {
+    let tx: [u8; 1] = [port]
+    I2c.write(addr, tx)?
+}
+
+/// The levels of the eight pins of the PCF8574 at `addr`, bit 0 for P0.
+pub fn pcf8574_read(addr: u8) -> u8 needs { I2c } fails { Error } {
+    let rx: [u8; 1] = [0u8]
+    I2c.read(addr, mut rx)?
+    rx[0]
+}
+
+/// What Vein last wrote to the expander: all ones at power-on, as the chip starts. An atomic,
+/// not a `Mutex`: on a board a mutex pulls std's thread pool in for its wait path.
+priv struct PcfState {
+    port: std.sync.Atomic<u32>,
+}
+
+priv fn pcf_line(line: u32) -> u32 fails { Error } {
+    if line > 7 { fail .BadLine { line } }
+    1u32 << line
+}
+
+/// Writes 1 to the pins in `bits` (making them inputs) unless they already are, and returns the
+/// port as written.
+priv fn pcf_release(st: std.sync.Shared<PcfState>, addr: u8, bits: u32) -> u32 needs { I2c } fails { Error } {
+    let before: u32 = std.sync.Shared.with<PcfState, u32>(st, |s: PcfState| -> u32 { s.port.fetch_or(bits, .AcqRel) })
+    let now: u32 = before | bits
+    if now != before { pcf8574_write(addr, now.to_u8())? }
+    now
+}
+
+/// The PCF8574 at `addr` as `vein.Gpio`: its pins P0-P7 are lines 0-7, so `vein.Button` and any
+/// driver that takes `vein.Gpio` work through it. `set(line, false)` pulls a pin low; `set(line,
+/// true)` and `input` release it to the chip's weak pull-up. `input` takes `.Up`, or `.None` for a
+/// pin driven from outside (the weak pull-up stays, but a driven input overrides it); `.Down` fails
+/// `Unsupported`. `wait_edge` polls the chip every millisecond. Provide it inside the layer that
+/// gives `vein.I2c`.
+pub layer Pcf8574Gpio(addr: u8): Gpio needs { I2c, std.sys.Clock } {
+    let st: std.sync.Shared<PcfState> = std.sync.Shared.new<PcfState>(PcfState { port: std.sync.Atomic.new<u32>(0xFF) });
+    fn set(line: u32, high: bool) fails { Error } {
+        let bit: u32 = pcf_line(line)?
+        let before: u32 = std.sync.Shared.with<PcfState, u32>(st, |s: PcfState| -> u32 {
+            if high { s.port.fetch_or(bit, .AcqRel) } else { s.port.fetch_and(bit ^ 0xFF, .AcqRel) }
+        })
+        let now: u32 = if high { before | bit } else { before & (bit ^ 0xFF) }
+        pcf8574_write(addr, now.to_u8())?
+    }
+    fn get(line: u32) -> bool fails { Error } {
+        let bit: u32 = pcf_line(line)?
+        let _ = pcf_release(st, addr, bit)?
+        (pcf8574_read(addr)?.to_u32() & bit) != 0
+    }
+    fn input(line: u32, pull: Pull) fails { Error } {
+        let bit: u32 = pcf_line(line)?
+        if pull == .Down { fail .Unsupported }
+        let _ = pcf_release(st, addr, bit)?
+    }
+    fn wait_edge(line: u32, edge: Edge, timeout: std.time.Duration) -> Option<EdgeEvent> fails { Error } {
+        let bit: u32 = pcf_line(line)?
+        let _ = pcf_release(st, addr, bit)?
+        let start: u64 = std.sys.Clock.now()
+        let limit: u64 = if timeout.ns > 0 { timeout.ns.to_u64() } else { 0 }
+        let was: bool = (pcf8574_read(addr)?.to_u32() & bit) != 0
+        loop {
+            let now: bool = (pcf8574_read(addr)?.to_u32() & bit) != 0
+            if now != was {
+                let wanted: bool = match edge { .Rising => now, .Falling => !now, .Both => true }
+                if wanted { return .Some(EdgeEvent { line, rising: now, at_ns: std.sys.Clock.now() }) }
+                was = now
+            }
+            if std.sys.Clock.now() - start >= limit { return .None }
+            std.sys.Clock.sleep(std.time.millis(1))
+        }
+    }
+}
