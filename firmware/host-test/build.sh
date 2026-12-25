@@ -9,7 +9,7 @@ out="${1:-$here/vein-sim}"
 [ $# -gt 0 ] && shift
 # Anything after the output path goes to the compiler, such as -DM3_HAS_TAIL_CALL=0.
 ${CC:-cc} -O2 -std=gnu11 -w "$@" \
-    -Dd_m3HasPosixHost=0 -Dd_m3MaxFunctionStackHeight=256 -Dd_m3CodePageAlignSize=1024 \
+    -DVEIN_SIM -Dd_m3HasPosixHost=0 \
     -I"$src" -I"$here" \
     "$here/main.c" "$here/sim_board.c" "$src/vein_host.c" "$src/vein_proto.c" "$src"/wasm3/*.c \
     -lm -lpthread -o "$out"

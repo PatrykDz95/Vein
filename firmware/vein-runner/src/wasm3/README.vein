@@ -28,3 +28,7 @@ Changes, each marked "vein-runner":
   it, and the stack base must not be cached between programs.
 - m3_config_platforms.h: on a plain ESP32 with arduino-esp32 older than 4.0 the operations go
   without IRAM_ATTR (M3_OPS_IN_FLASH): 3.3.13 leaves 11 KB too little IRAM for them.
+- m3_config_platforms.h: d_m3MaxFunctionStackHeight is 512 everywhere (was 128, or 256 on an
+  ESP32): at 128 vein_main of the larger programs did not compile on a Pico. The embedded
+  defaults also apply with VEIN_SIM, which the simulators are built with, so that they run
+  programs under the boards' limits.
