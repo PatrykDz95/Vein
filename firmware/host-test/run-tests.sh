@@ -141,6 +141,11 @@ expect "$out/touch.txt" "result: vein_main returned 0"
 "$out/vein-sim" "$out/touch.wasm" > "$out/touch.txt" 2>&1 || true
 expect "$out/touch.txt" "result: vein_main returned 1"
 
+# So is one whose vein_main wasm3 cannot compile. The runner used to say it was not exported.
+python3 "$here/stress_wasm.py" locals 600 "$out/locals.wasm"
+"$out/vein-sim" --stop-after 1000 "$out/locals.wasm" > "$out/locals.txt" 2>&1 || true
+expect "$out/locals.txt" "result: vein_main: compiling function overran its stack height limit"
+
 # Programs built to push the C stack end with a result, never a crash. Long code with no call,
 # loop or branch costs no stack now; a deep recursion that then compiles a deeply nested function
 # still runs out, and must say so. (wasm3 checks at calls and loops and keeps a margin below for

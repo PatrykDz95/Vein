@@ -4,8 +4,9 @@ You will flash an ESP32 (or a Pico W, or an ESP32-C3), run a Blood program on it
 and see the change land in about two seconds, then write a program of your own: a push button that
 switches an LED. You will test it on your computer first, with no board at all.
 
-> **Status: pre-alpha.** Every step below runs in CI against a simulated board, and the firmware
-> is compiled for every board listed. Nothing has run on a physical board yet. If a step fails on
+> **Status: pre-alpha.** Every step below runs in CI against a simulated board, and the real
+> firmware runs there on an emulated ESP32, ESP32-C3 and Pico. Nothing has run on a physical board
+> yet. If a step fails on
 > yours, open an issue with what your terminal printed: that is exactly the report we need.
 
 ## What you need

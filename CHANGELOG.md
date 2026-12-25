@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- CI runs the real firmware on emulated boards (`firmware/emu-test`): an ESP32 and an ESP32-C3 in
+  Espressif's QEMU, a Raspberry Pi Pico in rp2040js. It boots, takes uploads over its serial port,
+  runs and replaces the examples, keeps the last one across a reset and survives broken programs; on
+  the Pico the test also decodes the WS2812 waveform, servo pulses and encoder counts. What it found:
+  - Every board: a program that could not be loaded (too little memory, say) was freed twice and
+    crashed the board instead of being refused with the reason; "vein_main: not exported" was shown
+    whenever the function could not be compiled
+  - Pico: servos got 750 us every 10 ms instead of 1500 us every 20 ms, as arduino-pico raises any
+    PWM frequency below 100 Hz; the weather, knob and cloud programs did not run at all (a wasm3
+    limit); a BME280 at 0x77 was never found; saved programs were copied to RAM, leaving 1 KB for
+    the weather station. Programs now run from flash there too, which loses programs and Wi-Fi
+    settings saved by older runners
+  - Pico 2 W: the released firmware had no space set aside to save programs
+  - ESP32: with a servo and an LED at different frequencies, each write put the servo on the LED's
+    frequency for a moment; a stack that just missed one RAM region left no 64 KB in one piece; an
+    LED strip driver that never finished would have blocked uploads for good
+- ESP32-C3, C6 and S3: the runner uses the chip's own USB port as well as UART0, so boards with only
+  that connector (a C3 SuperMini, say) show their output and take uploads
+- A program gets part of its 64 KB page where RAM is short, 24 KB at least, instead of not starting;
+  its stack is 16 KB of that instead of 32 (`VEIN_STACK_SIZE`). 40 KB of C stack on ESP32 boards
+  without PSRAM, as the emulated ones use 14 KB at most
+- After each program the runner stops its PWM and gives back I2C, SPI and LED strip channels, whose
+  memory stayed in the middle of the ESP32's largest block. Its own messages go to Wi-Fi uploaders too
 - Firmware review of TLS and encoder counting (against the cores' and ESP-IDF's sources):
   connect timeouts now reach the TCP connect and the handshake on both cores (they were stuck at
   30 s / 5 s and 15 s); the Pico W starts SNTP when Wi-Fi connects and retries it, where one failed

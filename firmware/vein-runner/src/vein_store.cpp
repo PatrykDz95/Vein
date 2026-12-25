@@ -126,48 +126,92 @@ const char* vein_store_kind() {
 }
 
 #elif defined(ARDUINO_ARCH_RP2040)
-// ---- RP2040: LittleFS files ----
+// ---- RP2040 and RP2350: the flash set aside for a file system, as raw sectors ----
+//
+// Flash is mapped into memory there, so a program runs from where it is saved and takes no RAM,
+// which a Pico is short of. The first sector holds the program's header, the program follows,
+// and the last sector holds the Wi-Fi settings.
 
-#include <LittleFS.h>
+#include <hardware/flash.h>
+
+extern "C" uint8_t _FS_start, _FS_end;  // from the core's linker script (Tools > Flash Size)
 
 namespace {
-const char PROGRAM_PATH[] = "/vein.wasm";
-const char WIFI_PATH[] = "/wifi.txt";
-bool fs_ok;
+struct Header {
+    uint32_t magic;
+    uint32_t len;
+    uint32_t crc;
+    uint32_t reserved;
+};
+const uint32_t MAGIC = 0x50494556u;       // "VEIP"
+const uint32_t WIFI_MAGIC = 0x46494556u;  // "VEIF"
+const uint32_t SECTOR = FLASH_SECTOR_SIZE;
+bool flash_ok;
+
+const uint8_t* store() { return &_FS_start; }
+const uint8_t* wifi_sector() { return &_FS_end - SECTOR; }
+uint32_t offset_of(const uint8_t* at) { return (uint32_t)((uintptr_t)at - (uintptr_t)XIP_BASE); }
+
+// Nothing may read flash, code included, while it is erased or written: interrupts off and the
+// other core parked, a sector at a time so that USB and Wi-Fi are served in between.
+void erase(const uint8_t* at) {
+    noInterrupts();
+    rp2040.idleOtherCore();
+    flash_range_erase(offset_of(at), SECTOR);
+    rp2040.resumeOtherCore();
+    interrupts();
+}
+
+// `bytes` must be in RAM. The last page is filled up with 0xFF.
+void write(const uint8_t* at, const uint8_t* bytes, uint32_t len) {
+    static uint8_t page[FLASH_PAGE_SIZE];
+    for (uint32_t done = 0; done < len; done += FLASH_PAGE_SIZE) {
+        uint32_t n = len - done < FLASH_PAGE_SIZE ? len - done : FLASH_PAGE_SIZE;
+        memset(page, 0xFF, sizeof page);
+        memcpy(page, bytes + done, n);
+        noInterrupts();
+        rp2040.idleOtherCore();
+        flash_range_program(offset_of(at + done), page, FLASH_PAGE_SIZE);
+        rp2040.resumeOtherCore();
+        interrupts();
+    }
+}
 }
 
 bool vein_store_begin(uint32_t max_program) {
     max_len = max_program;
-    fs_ok = LittleFS.begin();
-    return fs_ok;
+    // The header's sector, the program, the Wi-Fi settings' sector.
+    flash_ok = (uint32_t)(&_FS_end - &_FS_start) >= SECTOR + max_program + SECTOR;
+    return flash_ok;
 }
 
 const uint8_t* vein_store_program(uint32_t* len) {
-    if (!fs_ok || !LittleFS.exists(PROGRAM_PATH)) return nullptr;
-    File f = LittleFS.open(PROGRAM_PATH, "r");
-    if (!f) return nullptr;
-    size_t size = f.size();
-    uint8_t* bytes = size > 0 && size <= max_len ? (uint8_t*)malloc(size) : nullptr;
-    bool ok = bytes != nullptr && f.read(bytes, size) == size;
-    f.close();
-    if (!ok) {
-        free(bytes);
-        return nullptr;
-    }
-    free_ram();
-    ram_program = bytes;
-    *len = (uint32_t)size;
-    return bytes;
+    if (!flash_ok) return nullptr;
+    Header h;
+    memcpy(&h, store(), sizeof h);
+    if (h.magic != MAGIC || h.len == 0 || h.len > max_len) return nullptr;
+    const uint8_t* program = store() + SECTOR;
+    if (vp_crc32(0, program, h.len) != h.crc) return nullptr;
+    *len = h.len;
+    return program;
 }
 
 const uint8_t* vein_store_adopt(uint8_t* bytes, uint32_t len, bool* saved) {
     vein_store_release();
     *saved = false;
-    if (fs_ok) {
-        File f = LittleFS.open(PROGRAM_PATH, "w");
-        if (f) {
-            *saved = f.write(bytes, len) == len;
-            f.close();
+    if (flash_ok && len <= max_len) {
+        // The header's sector is erased first and written last: power lost halfway leaves no
+        // program, never half of one.
+        for (uint32_t at = 0; at < SECTOR + len; at += SECTOR) erase(store() + at);
+        write(store() + SECTOR, bytes, len);
+        Header h = {MAGIC, len, vp_crc32(0, bytes, len), 0};
+        write(store(), (const uint8_t*)&h, sizeof h);
+        uint32_t written = 0;
+        const uint8_t* program = vein_store_program(&written);
+        if (program != nullptr && written == len) {
+            *saved = true;
+            free(bytes);
+            return program;
         }
     }
     ram_program = bytes;
@@ -179,38 +223,36 @@ void vein_store_release() {
 }
 
 bool vein_store_save_wifi(const char* ssid, const char* pass) {
-    if (!fs_ok) return false;
-    File f = LittleFS.open(WIFI_PATH, "w");
-    if (!f) return false;
-    f.print(ssid);
-    f.print("\n");
-    f.print(pass);
-    f.print("\n");
-    f.close();
-    return true;
+    uint8_t buf[256];
+    size_t ssid_len = strlen(ssid) + 1, pass_len = strlen(pass) + 1;
+    Header h = {WIFI_MAGIC, (uint32_t)(ssid_len + pass_len), 0, 0};
+    if (!flash_ok || sizeof h + h.len > sizeof buf) return false;
+    memcpy(buf + sizeof h, ssid, ssid_len);
+    memcpy(buf + sizeof h + ssid_len, pass, pass_len);
+    h.crc = vp_crc32(0, buf + sizeof h, h.len);
+    memcpy(buf, &h, sizeof h);
+    erase(wifi_sector());
+    write(wifi_sector(), buf, sizeof h + h.len);
+    return memcmp(wifi_sector(), buf, sizeof h + h.len) == 0;
 }
 
 bool vein_store_wifi(char* ssid, size_t ssid_cap, char* pass, size_t pass_cap) {
-    if (!fs_ok || !LittleFS.exists(WIFI_PATH)) return false;
-    File f = LittleFS.open(WIFI_PATH, "r");
-    if (!f) return false;
-    char buf[200];
-    size_t n = f.read((uint8_t*)buf, sizeof buf - 1);
-    f.close();
-    buf[n] = 0;
-    char* p = strchr(buf, '\n');
-    if (!p) return false;
-    *p++ = 0;
-    char* end = strchr(p, '\n');
-    if (end) *end = 0;
-    if (strlen(buf) == 0 || strlen(buf) >= ssid_cap || strlen(p) >= pass_cap) return false;
-    strcpy(ssid, buf);
-    strcpy(pass, p);
+    if (!flash_ok) return false;
+    Header h;
+    memcpy(&h, wifi_sector(), sizeof h);
+    const char* text = (const char*)wifi_sector() + sizeof h;
+    if (h.magic != WIFI_MAGIC || h.len < 2 || h.len > 256 - sizeof h) return false;
+    if (vp_crc32(0, (const uint8_t*)text, h.len) != h.crc) return false;
+    // Two C strings, one after the other; the CRC says they are as save_wifi wrote them.
+    size_t ssid_len = strlen(text), pass_len = strlen(text + ssid_len + 1);
+    if (ssid_len == 0 || ssid_len >= ssid_cap || pass_len >= pass_cap) return false;
+    strcpy(ssid, text);
+    strcpy(pass, text + ssid_len + 1);
     return true;
 }
 
 const char* vein_store_kind() {
-    return fs_ok ? "LittleFS" : "none";
+    return flash_ok ? "flash" : "none";
 }
 
 #else

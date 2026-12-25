@@ -6,8 +6,8 @@ an in-memory simulator in tests. **The same code runs on all of them.** In Blood
 service, so `provide` picks the backend and your logic never knows which one it got.
 
 > **Status: pre-alpha.** Everything below passes its tests against simulators, a fake Firmata
-> board, wasm3 on a simulated microcontroller and the kernel's ABI, but has not yet run on real
-> hardware. That is next. Blood itself is pre-alpha and changes every few days; this repo pins
+> board and the kernel's ABI, and CI runs the real microcontroller firmware on an emulated ESP32,
+> ESP32-C3 and Raspberry Pi Pico. It has not yet run on real hardware. That is next. Blood itself is pre-alpha and changes every few days; this repo pins
 > Blood 0.0.22.
 
 ## The idea in one test
@@ -206,8 +206,9 @@ Then `blood pkg lock`.
 ## Examples
 
 ```sh
-blood test                    # 114 tests, no hardware needed
+blood test                    # about 290 tests, no hardware needed
 firmware/host-test/run-tests.sh   # the board programs on wasm3 and a simulated board
+firmware/emu-test/                # the real firmware on an emulated ESP32, ESP32-C3 and Pico
 
 blood run blink.main          # Pi: blink an LED on GPIO 18
 blood run lamp.main           # Pi: motion sensor on GPIO 17 lights GPIO 18 for 30 s

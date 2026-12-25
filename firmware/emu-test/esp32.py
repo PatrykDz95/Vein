@@ -173,8 +173,11 @@ def main():
         before = len(board.log)
         try:
             note = body()
+            # Not before the runner is up: QEMU now and then trips over the second core's start, in
+            # ESP-IDF's call_start_cpu1, and the board restarts by itself.
+            up = board.log.find(b"vein-runner ")
             panic = re.search(rb"Guru Meditation[^\n]*|Stack canary[^\n]*|assert failed[^\n]*|CORRUPT HEAP[^\n]*",
-                              board.log[before:])
+                              board.log[max(before, up):])
             if panic:
                 raise Failed("the board crashed: " + panic.group(0).decode(errors="replace"))
             print("ok    %-34s %s" % (name, note or ""), flush=True)

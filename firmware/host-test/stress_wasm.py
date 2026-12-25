@@ -12,6 +12,9 @@
     stress_wasm.py touch ADDR OUT.wasm     stores to and loads from byte ADDR of its 64 KB page, then asks
                                            for another page: returns 1 if it got one, 0 if refused
 
+    stress_wasm.py locals N OUT.wasm       vein_main has N locals: too many for wasm3 to compile when
+                                           N is past its stack height limit
+
 Each must end with a result, "out of C stack" or a return, never a crash. (From the review of
 vein-runner 0.3.0, which found both overran the C stack before the checks were added.)
 """
@@ -76,6 +79,11 @@ def touch(addr):
     return module(types, vec([leb(0)]), [body])
 
 
+def many_locals(n):
+    types = vec([b"\x60" + vec([]) + vec([b"\x7f"])])
+    return module(types, vec([leb(0)]), [vec([leb(n) + b"\x7f"]) + b"\x20\x00\x0b"])
+
+
 def straight(n):
     types = vec([b"\x60" + vec([]) + vec([b"\x7f"])])
     body = bytearray(vec([leb(2) + b"\x7f"]))
@@ -100,6 +108,8 @@ if __name__ == "__main__":
         data, out = badload(), sys.argv[2]
     elif sys.argv[1] == "touch":
         data, out = touch(int(sys.argv[2])), sys.argv[3]
+    elif sys.argv[1] == "locals":
+        data, out = many_locals(int(sys.argv[2])), sys.argv[3]
     elif sys.argv[1] == "straight":
         data, out = straight(int(sys.argv[2])), sys.argv[3]
     else:

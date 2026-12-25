@@ -1,7 +1,7 @@
 # Hardware checklist
 
-Vein's microcontroller side is tested on simulated boards, and CI compiles the runner on the real
-Arduino cores. None of it has run on a real board yet. This list takes one session with a board
+CI runs the real firmware on an emulated ESP32, ESP32-C3 and Raspberry Pi Pico, but emulators have
+no Wi-Fi, no LED strip driver (ESP32) and no wires. None of it has run on a real board yet. This list takes one session with a board
 and covers everything in the order it builds up, from flashing to TLS. Each step says what to
 expect. Paste the terminal output of any step that differs into an issue, together with the
 board's name; that is all that is needed to fix it.

@@ -239,10 +239,12 @@ typedef int8_t         i8;
  * Device-specific defaults
  */
 
+// vein-runner: the same on every board and in the simulators. Blood inlines most of a program into
+// vein_main, and at wasm3's 128 for boards such as the Pico the weather, knob and cloud examples
+// did not compile; the cloud one takes nearly 256, wasm3's value for the ESP32. Doubled, for
+// larger programs: 4 KB more RAM than 128 takes, in the runtime and the validator.
 #ifndef d_m3MaxFunctionStackHeight
-#  if defined(ESP8266) || defined(ESP32) || defined(ARDUINO_AMEBA) || defined(TEENSYDUINO)
-#    define d_m3MaxFunctionStackHeight          256
-#  endif
+#  define d_m3MaxFunctionStackHeight            512
 #endif
 
 #ifndef d_m3FixedHeap
@@ -313,16 +315,15 @@ typedef int8_t         i8;
 #endif
 
 // Microcontrollers and other bare-metal targets, and any RTOS
+// vein-runner: and the simulators (VEIN_SIM), so they run programs under the boards' limits.
 #if defined(ARDUINO) || defined(PARTICLE) || defined(PLATFORMIO) || defined(__MBED__) || \
-  defined(ESP8266) || defined(ESP32) || defined(BLUE_PILL) || defined(WM_W600) || defined(FOMU)
+  defined(ESP8266) || defined(ESP32) || defined(BLUE_PILL) || defined(WM_W600) || defined(FOMU) || \
+  defined(VEIN_SIM)
 #  ifndef d_m3VerboseErrorMessages
 #    define d_m3VerboseErrorMessages             0
 #  endif
 #  ifndef d_m3MaxConstantTableSize
 #    define d_m3MaxConstantTableSize             64
-#  endif
-#  ifndef d_m3MaxFunctionStackHeight
-#    define d_m3MaxFunctionStackHeight           128
 #  endif
 // vein-runner: on, so a program that would overflow the C stack traps instead. The budget is a
 // ceiling that m3_NativeStackLimit cuts down to the stack the runner gave the program, less

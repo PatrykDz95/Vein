@@ -10,6 +10,7 @@ extern "C" {
 
 #include "vein_abi.h"
 #include "vein_board.h"
+#include "vein_host.h"
 #include "vein_proto.h"
 }
 #include "vein_board_arduino.h"
@@ -105,6 +106,46 @@ extern "C" int32_t vb_digital_read(uint32_t pin) {
 // The frequency each pin's PWM runs at, 0 for none.
 static uint32_t pwm_hz[VEIN_PIN_COUNT];
 
+#if defined(ARDUINO_ARCH_RP2040)
+#include <hardware/clocks.h>
+#include <hardware/gpio.h>
+#include <hardware/pwm.h>
+
+static uint32_t pwm_freq[NUM_PWM_SLICES];     // what each slice runs at, 0 before its first use
+static uint16_t pwm_duty[NUM_PWM_SLICES][2];  // and its two channels' duties
+
+static uint32_t pwm_level(uint32_t duty, uint32_t counts) {
+    return (uint32_t)(((uint64_t)duty * counts + 32767u) / 65535u);  // `counts` is always high
+}
+
+// The slices directly, not analogWrite: arduino-pico raises any frequency under 100 Hz to 100, so
+// a servo's 50 Hz came out twice as fast with pulses half as long, and it keeps one frequency for
+// all pins, restarting them all when it changes.
+static int32_t pwm_start(uint32_t pin, uint32_t freq_hz, uint32_t duty) {
+    if (pin >= NUM_BANK0_GPIOS) return VEIN_UNSUPPORTED;  // the Pico W's LED is on the radio chip
+    // The period in sixteenths of a clock, the divider's unit, over a counter of at most 65535.
+    uint64_t period16 = (uint64_t)clock_get_hz(clk_sys) * 16u / freq_hz;
+    uint32_t div16 = (uint32_t)((period16 + 65534u) / 65535u);
+    if (div16 < 16) div16 = 16;
+    if (div16 > 0xFFF) return VEIN_UNSUPPORTED;  // under 12 Hz at 200 MHz
+    uint32_t counts = (uint32_t)(period16 / div16);
+    if (counts < 2) return VEIN_UNSUPPORTED;
+    uint slice = pwm_gpio_to_slice_num(pin), channel = pwm_gpio_to_channel(pin);
+    pwm_duty[slice][channel] = (uint16_t)(duty > 65535u ? 65535u : duty);
+    if (pwm_freq[slice] != freq_hz) {
+        pwm_set_clkdiv_int_frac(slice, (uint8_t)(div16 >> 4), (uint8_t)(div16 & 15));
+        pwm_set_wrap(slice, (uint16_t)(counts - 1));
+        // The slice's other pin takes the new frequency too, and keeps its duty.
+        pwm_set_chan_level(slice, channel ^ 1u, (uint16_t)pwm_level(pwm_duty[slice][channel ^ 1u], counts));
+        pwm_freq[slice] = freq_hz;
+    }
+    pwm_set_chan_level(slice, channel, (uint16_t)pwm_level(pwm_duty[slice][channel], counts));
+    pwm_set_enabled(slice, true);
+    gpio_set_function(pin, GPIO_FUNC_PWM);
+    return 0;
+}
+#endif
+
 extern "C" int32_t vb_pwm(uint32_t pin, uint32_t freq_hz, uint32_t duty) {
     if (!valid_pin(pin)) return -1;
     if (duty > 65535) duty = 65535;
@@ -115,7 +156,7 @@ extern "C" int32_t vb_pwm(uint32_t pin, uint32_t freq_hz, uint32_t duty) {
     if (freq_hz == 0) {
 #if defined(ESP32)
         if (running_hz != 0) ledcDetach(pin);
-#else
+#elif !defined(ARDUINO_ARCH_RP2040)
         analogWrite(pin, 0);
 #endif
         pinMode(pin, OUTPUT);
@@ -140,10 +181,7 @@ extern "C" int32_t vb_pwm(uint32_t pin, uint32_t freq_hz, uint32_t duty) {
     }
     if (!ledcWrite(pin, level)) return -5;
 #elif defined(ARDUINO_ARCH_RP2040)
-    // One frequency for every PWM pin on the Pico.
-    analogWriteFreq(freq_hz);
-    analogWriteRange(65535);
-    analogWrite(pin, (int)duty);
+    return pwm_start(pin, freq_hz, duty);
 #else
     // Other boards: the core's fixed PWM frequency, 8 bits.
     analogWrite(pin, (int)(duty >> 8));
@@ -161,6 +199,11 @@ extern "C" int32_t vb_i2c(uint32_t addr, const uint8_t* tx, uint32_t tx_len, uin
         Wire.beginTransmission((uint8_t)addr);
         if (tx_len > 0) Wire.write(tx, tx_len);
         uint8_t status = Wire.endTransmission(rx_len == 0);
+#if defined(ARDUINO_ARCH_RP2040)
+        // arduino-pico gives 4 ("other error") when the device does not acknowledge, 5 for a
+        // timeout; other cores say 2 or 3. Drivers tell a missing device by it.
+        if (status == 4) status = 2;
+#endif
         if (status != 0) return status;
     }
     if (rx_len > 0) {
@@ -295,7 +338,10 @@ static void mem_sample(bool now) {
     }
 }
 
+static void mem_sample_now() { mem_sample(true); }
+
 void vein_memory_reset() {
+    vein_host_before_free = mem_sample_now;
     mem_lowest = 0xFFFFFFFFu;
     mem_warned = false;
     mem_sample(true);

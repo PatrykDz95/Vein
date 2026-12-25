@@ -77,7 +77,7 @@ jobs:
             index: https://espressif.github.io/arduino-esp32/package_esp32_index.json
             check_only: true
           - board: pico2w
-            fqbn: rp2040:rp2040:rpipico2w
+            fqbn: rp2040:rp2040:rpipico2w:flash=4194304_1048576
             core: rp2040:rp2040
             version: 6.5.0
             index: https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json
@@ -133,3 +133,78 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "${{ github.event.release.tag_name }}" dist/* --clobber --repo "${{ github.repository }}"
+
+  # The real firmware on emulated boards: it boots, takes the example programs over its serial port,
+  # runs them, replaces them, keeps the last one across a reset, and reports what goes wrong. QEMU
+  # is Espressif's; the ESP32 builds use FlashMode=dio, the one its flash emulation reads right.
+  emulated:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - board: esp32
+            fqbn: esp32:esp32:esp32:PartitionScheme=huge_app,FlashMode=dio
+            core: esp32:esp32
+            version: 4.0.0
+            index: https://espressif.github.io/arduino-esp32/package_esp32_index.json
+            qemu: xtensa
+            sha256: fbc3bffa9fa71192847969a627a584aabe2e86d85bed4902a096ff06c2b8a815
+          # A C3 board whose LED is a plain pin: QEMU has no RMT, which drives RGB ones.
+          - board: esp32c3
+            fqbn: esp32:esp32:nologo_esp32c3_super_mini:PartitionScheme=huge_app,FlashMode=dio
+            flags: --build-property build.cdc_on_boot=0
+            core: esp32:esp32
+            version: 4.0.0
+            index: https://espressif.github.io/arduino-esp32/package_esp32_index.json
+            qemu: riscv32
+            sha256: afa59465495295b8aa4f804768983fa30b0bbf33d0f68a047f9caa436b9164c0
+          - board: pico
+            fqbn: rp2040:rp2040:rpipico:flash=2097152_1048576
+            core: rp2040:rp2040
+            version: 6.5.0
+            index: https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json
+    name: emulated (${{ matrix.board }})
+    steps:
+      - uses: actions/checkout@v5
+      - uses: arduino/setup-arduino-cli@v2
+      - uses: actions/cache@v4
+        with:
+          path: ~/.arduino15
+          key: arduino-${{ matrix.core }}-${{ matrix.version }}
+      - name: Install Blood 0.0.22, wasm-ld and the ${{ matrix.core }} core
+        run: |
+          curl -fsSLO --retry 5 --retry-all-errors --retry-delay 5 https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh
+          sh install.sh --version 0.0.22
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          sudo apt-get update -q
+          sudo apt-get install -yq lld clang libslirp0
+          arduino-cli core update-index --additional-urls "${{ matrix.index }}"
+          arduino-cli core install "${{ matrix.core }}@${{ matrix.version }}" --additional-urls "${{ matrix.index }}"
+      - name: Build the example programs and the runner
+        run: |
+          mkdir -p wasm
+          for p in mcublink mculamp mcuweather mcuparking mcunet mcutoggle mcucloud mcuknob mcuclock mcubench; do
+            tools/build-mcu.sh "$p.vein_main" "wasm/$p.wasm"
+          done
+          arduino-cli compile --fqbn "${{ matrix.fqbn }}" ${{ matrix.flags }} --output-dir build firmware/vein-runner
+      - name: Run it on an emulated ESP32
+        if: matrix.qemu
+        run: |
+          v=esp_develop_9.2.2_20261109
+          f="qemu-${{ matrix.qemu }}-softmmu-$v-x86_64-linux-gnu.tar.xz"
+          curl -fsSLO --retry 5 --retry-all-errors --retry-delay 5 "https://github.com/espressif/qemu/releases/download/esp-develop-9.2.2-20261109/$f"
+          echo "${{ matrix.sha256 }}  $f" | sha256sum -c
+          tar xJf "$f"
+          python3 firmware/emu-test/esp32.py --machine "${{ matrix.board }}" --wasm wasm \
+            --qemu "qemu/bin/qemu-system-${{ matrix.qemu }}" --flash build/vein-runner.ino.merged.bin
+      - uses: actions/setup-node@v4
+        if: matrix.board == 'pico'
+        with:
+          node-version: 22
+      - name: Run it on an emulated Pico
+        if: matrix.board == 'pico'
+        run: |
+          cd firmware/emu-test
+          npm ci
+          node pico.mjs ../../build/vein-runner.ino.uf2 ../../wasm

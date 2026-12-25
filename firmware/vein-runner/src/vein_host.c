@@ -335,6 +335,7 @@ static uint32_t memory_limit;
 void vein_host_set_memory_limit(uint32_t bytes) {
     memory_limit = bytes;
 }
+void (*vein_host_before_free)(void);
 
 void vein_host_run(const uint8_t* wasm, size_t len, vein_run_result* out) {
     memset(out, 0, sizeof *out);
@@ -365,7 +366,12 @@ void vein_host_run(const uint8_t* wasm, size_t len, vein_run_result* out) {
     }
     IM3Function main_fn;
     r = m3_FindFunction(&main_fn, runtime, "vein_main");
-    if (r) { fail(out, VEIN_RUN_BAD_MODULE, "vein_main", "not exported; build with tools/build-mcu.sh"); goto done; }
+    if (r == m3Err_functionLookupFailed) {
+        fail(out, VEIN_RUN_BAD_MODULE, "vein_main", "not exported; build with tools/build-mcu.sh");
+        goto done;
+    }
+    // Finding it compiles it, which can fail for reasons of its own: usually too little memory.
+    if (r) { fail(out, VEIN_RUN_BAD_MODULE, "vein_main", r); goto done; }
     r = m3_CallV(main_fn);
     if (r == VEIN_TRAP_SLEEP || (r && strcmp(r, VEIN_TRAP_SLEEP) == 0)) {
         out->status = VEIN_RUN_STOPPED;
@@ -397,6 +403,7 @@ void vein_host_run(const uint8_t* wasm, size_t len, vein_run_result* out) {
     }
 done:
     if (module && out->status != VEIN_RUN_BAD_MODULE) out->memory_bytes = (uint32_t)m3_GetMemorySize(module, 0);
+    if (vein_host_before_free) vein_host_before_free();
     m3_FreeRuntime(runtime);
     m3_FreeEnvironment(env);
 }

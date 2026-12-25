@@ -14,9 +14,9 @@ The program talks to the board through Vein's usual services (`vein.Gpio`, `vein
 `vein.I2c`, `vein.Spi`, `vein.Adc`, `std.sys.Clock`), so the same functions run on a Raspberry Pi,
 on the board and in tests.
 
-> **Status:** every part runs in CI: the Blood programs on wasm3 with a simulated board, the
-> upload over a pseudo-terminal, the firmware compiled against the ESP32 and Pico Arduino APIs and
-> cross-compiled for a Cortex-M0+. Nothing has run on a physical board yet.
+> **Status:** the real firmware runs in CI on an emulated ESP32, ESP32-C3 and Raspberry Pi Pico: it
+> boots, takes programs over its serial port, runs them and keeps them across a reset. The emulators
+> have no Wi-Fi, and nothing has run on a physical board yet.
 
 ## Boards
 
@@ -26,8 +26,8 @@ on the board and in tests.
 | Raspberry Pi Pico 2 W, Pico 2 (RP2350) | 520 KB | Best fit, for the same reason; Wi-Fi on the 2 W |
 | ESP32, ESP32-S3 with PSRAM | 520 KB, 512 KB + PSRAM | Good: the program's heap goes to PSRAM |
 | ESP32, ESP32-S3 (Xtensa) | 520 KB, 512 KB | Good: every example fits; RAM, not stack, is the limit (see Memory) |
-| Raspberry Pi Pico W, Pico (RP2040) | 264 KB | Small programs only: little RAM |
-| ESP8266, Arduino Uno/Nano | 80 KB, 2 KB | No: a WebAssembly program needs at least 64 KB of memory |
+| Raspberry Pi Pico W, Pico (RP2040) | 264 KB | Good without a network; with Wi-Fi, RAM is the limit |
+| ESP8266, Arduino Uno/Nano | 80 KB, 2 KB | No: too little RAM for wasm3 and a program |
 
 ## 1. Flash vein-runner (once)
 
@@ -56,6 +56,10 @@ each CI run (Actions, the run, Artifacts):
   with Espressif's [esptool-js](https://espressif.github.io/esptool-js/).
 - Picos: hold BOOTSEL while plugging the board in, then copy `vein-runner-pico.uf2` (or
   `-picow`, `-pico2w`) onto the drive that appears.
+
+ESP32-C3, C6 and S3 boards have a USB-serial chip, the chip's own USB port, or both. The runner
+listens and prints on both, so either connector works. Leave the USB pins alone in your programs:
+GPIO 18 and 19 on a C3, 12 and 13 on a C6, 19 and 20 on an S3.
 
 Programs need the runner they were built for: one that uses a function the runner lacks is
 refused when it loads, with the function's name. Reflash the runner after updating Vein.
@@ -121,7 +125,7 @@ tools/mcu sim path/to/mylamp -- --at 2000:17=1 --stop-after 40000   # on a simul
 tools/mcu build path/to/mylamp lamp.wasm      # just the .wasm
 ```
 
-`tools/mcu` builds without SIMD (wasm3 has none), with a 32 KiB stack instead of Blood's 1 MiB
+`tools/mcu` builds without SIMD (wasm3 has none), with a 16 KiB stack instead of Blood's 1 MiB
 default (`VEIN_STACK_SIZE` to change), optimised for size; it needs `wasm-ld` (the `lld`
 package). The uploader sends the program, the board checks its CRC-32, saves it to flash and runs
 it, and the board's console shows up in your terminal. With `watch`, a save is on the board two or
@@ -257,20 +261,27 @@ as `poll` and `track` do, which wants a call every millisecond or so. `e.in_hard
 
 ## Memory
 
-Measured with the same wasm3 build on a 32-bit simulated board (`firmware/host-test`):
+Measured with the real firmware on emulated boards (`firmware/emu-test`, in CI on every push), with
+no Wi-Fi:
 
-| Program | Size | Heap while running | C stack, tail calls | C stack, none |
-| --- | --- | --- | --- | --- |
-| Blink (built in, read from flash) | 19 KB | ~137 KB | 7 KB | 8 KB |
-| Motion lamp (uploaded) | 19 KB | ~127 KB | 7 KB | 8 KB |
-| Button toggle, from the tutorial (uploaded) | 21 KB | ~147 KB | 11 KB | 12 KB |
-| Parking sensor, HC-SR04 and WS2812 (uploaded) | 23 KB | ~160 KB | 10 KB | 12 KB |
-| Weather station with display (uploaded) | 32 KB | ~210 KB | 18 KB | 22 KB |
-| BME280 to MQTT, with Home Assistant discovery (uploaded) | 49 KB | ~276 KB | 15 KB | 18 KB |
+| Program | Size | C stack used: ESP32, ESP32-C3, Pico | Least free RAM: ESP32, ESP32-C3, Pico |
+| --- | --- | --- | --- |
+| Button toggle, from the tutorial | 21 KB | 7, 6, 6 KB | 55, 43, 88 KB |
+| Benchmark | 21 KB | 7, 6, 5 KB | 45, 25, 77 KB |
+| Parking sensor, HC-SR04 and WS2812 | 23 KB | Pico: 6 KB | Pico: 77 KB |
+| Knob: encoder, servo, LED | 28 KB | 12, 10, 9 KB | 36, 32, 66 KB |
+| Weather station with display | 32 KB | Pico: 11 KB | Pico: 33 KB |
+| BME280 to MQTT, with Home Assistant discovery | 49 KB | about 18 KB, from the host sim | see Wi-Fi below |
 
-Each program gets 64 KB of WebAssembly memory, the smallest a module can have; wasm3's compiled
-code takes most of the rest. The sim counts the program's own bytes too; on an ESP32 those stay
-in flash (below), so take the program's size off there.
+A program starts with about 223 KB free on a plain ESP32, 198 KB on an ESP32-C3 and 244 KB on a
+Pico. Out of that come its C stack, its WebAssembly memory, and wasm3's compiled code: 1.2 to 2.4
+times the program's size, plus about 28 KB.
+
+**WebAssembly memory** comes in pages of 64 KB, and one is a lot for these boards: an ESP32's
+largest free block is about 107 KB. The examples touch 21 KB of theirs, so where RAM is short the
+runner backs only part of the page, 24 KB at least, and says so when the program ends (`RAM is
+short here: the program had 37 KB of memory instead of 64`). A program that goes past its part stops
+with `out of memory`. A second page is out of reach without PSRAM.
 
 **C stack and tail calls.** wasm3 moves from one instruction to the next with a tail call. GCC
 15 and later guarantee those (`musttail`) on RISC-V (ESP32-C3, C6) and on the Pico 2's Cortex-M33,
@@ -293,8 +304,8 @@ loop task's:
 | Board | C stack per program |
 | --- | --- |
 | ESP32, ESP32-S3 with PSRAM | 64 KB: wasm3's heap goes to PSRAM |
-| ESP32, ESP32-S3 without | 48 KB, leaving internal RAM to wasm3 and Wi-Fi |
-| ESP32-C3, C6, Pico 2 | 64 KB |
+| Other ESP32 boards | 40 KB, down to 32 KB where that leaves more in one piece |
+| Pico 2 (RP2350) | 64 KB |
 | Pico (RP2040) | 40 KB |
 
 wasm3 is told where that stack ends and checks it at calls, loops and before compiling a function,
@@ -302,7 +313,7 @@ so a program that needs more, such as one that recurses deeply, stops with `out 
 the last check it keeps a margin for what runs in between, the board's own functions included: a
 quarter of the stack, at most 16 KB. Should something run past it all the same, an ESP32's stack
 canary or a Pico 2's MSPLIM stops the board, while an RP2040 has no such guard. After each program
-the runner logs how much it used: `C stack: 21 KB used of 48 KB`. If a program crashes the board all the same, the runner does not
+the runner logs how much it used: `C stack: 14 KB used of 40 KB`. If a program crashes the board all the same, the runner does not
 start it again by itself after the restart (an ESP32 would otherwise crash and restart for ever):
 reset, or upload a program, to run one.
 
@@ -312,16 +323,16 @@ std's UTF-8 validator, about 55 KB of code: Vein builds its JSON from `str` piec
 which halved the MQTT example. `Mqtt.poll` (for the topic) and `HttpResponse.text` take ASCII
 through std's small ASCII check and reach the full validator only for other text.
 
-**Programs stay in flash on an ESP32.** An upload is written to the partition after the app
-(the "spiffs" one) and run from there, mapped into memory, so it takes no RAM; Wi-Fi settings go
-to NVS. On a Pico the program is a LittleFS file read into RAM.
+**Programs stay in flash.** An upload is saved to flash and run from there, mapped into memory, so
+it takes no RAM. On an ESP32 that is the partition after the app (the "spiffs" one), and Wi-Fi
+settings go to NVS; on a Pico both go to the flash set aside for a file system.
 
 **Wi-Fi** takes about 45 KB of an ESP32's heap
 ([measured on arduino-esp32 3.0.7](https://forum.arduino.cc/t/esp32-using-more-than-50-000-bytes-of-memory-for-wifi/1378106):
-about 311 KB free before, 264 KB after). On a plain ESP32 with Wi-Fi on, that leaves a
-middle-sized program about 60-70 KB of stack, which is not enough for the MQTT example; with PSRAM,
-or on an ESP32-C3 or C6, or a Pico 2 W, it fits. The runner logs the free heap when a program
-starts and the lowest point while it ran.
+about 311 KB free before, 264 KB after). On a plain ESP32 the MQTT example then has
+about 178 KB, and needs about 170 with the smallest stack and memory: it may just fit, or not. With
+PSRAM, or on a Pico 2 W, there is room. The runner logs the free heap when a program starts and the
+lowest point while it ran.
 
 ## Limits
 
@@ -333,8 +344,9 @@ starts and the lowest point while it ran.
   not for bit-banged protocols with microsecond timing. The ones above are firmware functions;
   others (IR remotes, for one) would need one too.
 - Interrupts are off for a DHT or 1-Wire transfer (about 5 ms and 1 ms), so Wi-Fi traffic waits.
-- PWM: exact frequency and 14-bit resolution on an ESP32 (servos included); on a Pico one frequency
-  for all pins; on other boards the core's fixed frequency with 8 bits.
+- PWM: exact frequency and 14-bit resolution on an ESP32 (servos included); on a Pico 12 Hz and up
+  with up to 16 bits (servos included), where pins 0 and 1, 2 and 3 and so on, and pins 16 apart,
+  share a frequency; on other boards the core's fixed frequency with 8 bits.
 - Network: four TCP connections and two TLS ones at a time. HTTP is 1.0 with `Content-Length`
   bodies (no chunked responses). Wi-Fi on ESP32, Pico W and Pico 2 W only.
 
