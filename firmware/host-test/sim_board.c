@@ -251,6 +251,7 @@ int32_t vb_pwm(uint32_t pin, uint32_t freq_hz, uint32_t duty) {
 }
 
 int32_t vb_i2c(uint32_t addr, const uint8_t* tx, uint32_t tx_len, uint8_t* rx, uint32_t rx_len) {
+    if (tx_len > 256 || rx_len > 256) return 1;  // as the boards: more than Wire's buffer holds
     if (addr == 0x76 && bme280_on) {
         if (tx_len > 0) {
             bme_ptr = tx[0];
@@ -298,7 +299,8 @@ int32_t vb_i2c(uint32_t addr, const uint8_t* tx, uint32_t tx_len, uint8_t* rx, u
 }
 
 int32_t vb_spi(uint32_t cs, uint32_t speed_hz, uint32_t mode, const uint8_t* tx, uint8_t* rx, uint32_t len) {
-    (void)cs; (void)speed_hz; (void)mode; (void)tx;
+    (void)cs; (void)mode; (void)tx;
+    if (speed_hz == 0) return 22;
     memset(rx, 0, len);
     return 0;
 }

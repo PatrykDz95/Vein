@@ -101,6 +101,7 @@ bool rmtWrite(int pin, rmt_data_t* data, size_t num_rmt_symbols, uint32_t timeou
 void analogWriteFreq(uint32_t freq);
 void analogWriteRange(uint32_t range);
 uint64_t time_us_64(void);
+void busy_wait_us_32(uint32_t us);
 struct RP2040Class { int getFreeHeap(); void reboot(); void idleOtherCore(); void resumeOtherCore(); };
 extern RP2040Class rp2040;
 #endif

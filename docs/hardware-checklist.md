@@ -1,8 +1,9 @@
 # Hardware checklist
 
 CI runs the real firmware on an emulated ESP32, ESP32-C3 and Raspberry Pi Pico, but emulators have
-no Wi-Fi, no LED strip driver (ESP32) and no wires. None of it has run on a real board yet. This list takes one session with a board
-and covers everything in the order it builds up, from flashing to TLS. Each step says what to
+no Wi-Fi, no LED strip driver (ESP32) and no wires. None of it has run on a real board yet. This
+list takes one session with a board and covers everything in the order it builds up, from flashing
+to TLS. Each step says what to
 expect. Paste the terminal output of any step that differs into an issue, together with the
 board's name; that is all that is needed to fix it.
 
@@ -25,6 +26,10 @@ vein-runner 0.3.0 ready: ABI 2, programs up to ...
 
 followed by a line about free memory, then the built-in blink (the LED changes every 1.4 s).
 **Note** the free-memory line and whether the board has PSRAM.
+
+On an ESP32-C3, C6 or S3 whose USB connector goes straight to the chip (a C3 SuperMini, say) the
+port is `/dev/ttyACM0`. No emulator has that port, so steps 1 and 2 over it are worth the most on
+such a board: **note** whether the first upload works, and one right after a reset.
 
 ## 2. Upload, and change a program live
 
@@ -79,6 +84,7 @@ Whichever you have; the wiring is at the top of each example's `main.blood`.
 | BME280 and SSD1306 (I2C) | `tools/mcu run examples/mcuweather PORT` | Temperature, humidity and pressure on the display, every 2 s |
 | HC-SR04 and a WS2812 strip | `tools/mcu run examples/mcuparking PORT` | More LEDs light as something comes closer |
 | PIR sensor and an LED | `tools/mcu run examples/mculamp PORT` | The LED lights for 30 s after motion |
+| DS18B20 on GPIO 4 with a 4.7 kOhm pull-up, or a DHT22 | The sensor's snippet in docs/microcontrollers.md | A reading close to the room's, every time |
 | Rotary encoder and a servo | `tools/mcu run examples/mcuknob PORT` | The servo turns 5 degrees a click, a click on the knob sends it back to the middle. Also turn it fast: no steps should be lost |
 | DS3231 and a 16x2 LCD on a backpack | `tools/mcu run examples/mcuclock PORT` | Date, weekday, time and temperature, the seconds ticking |
 
@@ -103,6 +109,13 @@ lines.
 Add `vein.board_deep_sleep(std.time.seconds(10))?` at the end of a program's `run`. Expect the
 board to go quiet for 10 s, then start the program again from the beginning. On an ESP32 the
 current should drop to microamps while it sleeps.
+
+## 10. A Raspberry Pi instead
+
+On 64-bit Raspberry Pi OS with the settings from the README's Raspberry Pi section, run `blood run
+blink.main` (LED on GPIO 18), `lamp.main` (PIR on GPIO 17) and `weather.main` (BME280 on I2C). On a
+Pi 4 or older, build them on a PC with `BLOOD_CPU=generic`. **Note** the model and `uname -r`. A Pi 5
+is the one worth trying: CI covers a Pi 3 and a Pi 4 in an emulator, but there is none for a Pi 5.
 
 ## What to send back
 

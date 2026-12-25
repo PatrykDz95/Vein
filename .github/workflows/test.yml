@@ -191,7 +191,7 @@ jobs:
       - name: Build the example programs and the runner
         run: |
           mkdir -p wasm
-          for p in mcublink mculamp mcuweather mcuparking mcunet mcutoggle mcucloud mcuknob mcuclock mcubench; do
+          for p in mcublink mculamp mcuweather mcuparking mcunet mcutoggle mcucloud mcuknob mcuclock mcubench emudevices; do
             tools/build-mcu.sh "$p.vein_main" "wasm/$p.wasm"
           done
           arduino-cli compile --fqbn "${{ matrix.fqbn }}" ${{ matrix.flags }} --output-dir build firmware/vein-runner
