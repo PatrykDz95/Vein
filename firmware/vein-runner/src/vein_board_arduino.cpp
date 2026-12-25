@@ -128,6 +128,11 @@ extern "C" int32_t vb_i2c(uint32_t addr, const uint8_t* tx, uint32_t tx_len, uin
         Wire.beginTransmission((uint8_t)addr);
         if (tx_len > 0) Wire.write(tx, tx_len);
         uint8_t status = Wire.endTransmission(rx_len == 0);
+#if defined(ARDUINO_ARCH_RP2040)
+        // arduino-pico gives 4 ("other error") when the device does not acknowledge, 5 for a
+        // timeout; other cores say 2 or 3. Drivers tell a missing device by it.
+        if (status == 4) status = 2;
+#endif
         if (status != 0) return status;
     }
     if (rx_len > 0) {
