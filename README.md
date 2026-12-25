@@ -158,8 +158,11 @@ connect or drops mid-message (`I2cBench.fail_after`, `BoardBench.drop_after_sent
 And for the network, over `vein.Net`: an **MQTT 3.1.1** client (`vein.Mqtt.connect`, `publish`,
 `subscribe`, `poll`; QoS 0, last will) and **HTTP/1.0** `vein.http_get` and `vein.http_post`.
 **Home Assistant** finds Vein sensors by itself: `m.announce(...)` publishes MQTT discovery
-configs, and `vein.Mqtt.connect_available` keeps the device's online/offline state. Plain TCP only:
-no TLS yet, so keep them on your own network (a local broker such as Mosquitto or Home Assistant's).
+configs, and `vein.Mqtt.connect_available` keeps the device's online/offline state. On boards with
+Wi-Fi they also go over **TLS**: `vein.Mqtt.connect_tls_login(...)` for a cloud broker such as
+HiveMQ Cloud, `vein.https_get` and `vein.https_post`, each checked against a CA you pass
+(`vein.ISRG_ROOT_X1` covers Let's Encrypt). On Linux, Blood has no TLS yet, so those fail
+`Unsupported` there.
 
 Writing a driver of your own: `vein.RegField` describes a field of bits in a register
 (`read_field`, `write_field`), with 16-bit big- and little-endian helpers.
@@ -242,7 +245,7 @@ the fake board, but have not met a real board yet.
 - [x] Blood programs running on the microcontroller itself (vein-runner, wasm3)
 - [x] Uploads over Wi-Fi to an ESP32 (and a Pico W)
 - [x] HC-SR04, DHT, DS18B20, WS2812, MPU6050, BH1750, PCA9685; MQTT and HTTP clients
-- [ ] TLS for MQTT and HTTP
+- [x] TLS for MQTT and HTTP (boards with Wi-Fi; untested on hardware)
 - [ ] VL53L0X distance sensor (its setup is undocumented ST code; wants a board to test on)
 - [ ] A faster runner for the ESP32 (WAMR with ahead-of-time compilation)
 - [ ] Release builds translated to C (wasm2c): native speed, flashed like any firmware

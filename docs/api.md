@@ -53,7 +53,7 @@ pub service Adc  // Analog inputs: microcontrollers have ADCs; `sample` gives th
     fn sample(pin: u32) -> u16 fails { Error }
     fn bits() -> u32
 pub const BOARD_PINS: u64  // How many pins `Board` keeps track of.
-pub layer Board(): Gpio, Pwm, I2c, Adc, Pulse, Dht, LedStrip, OneWire, Net needs { BoardHal }  // Everything the board the program runs on can do, over `BoardHal`: pins, PWM, I2C, ADC, pulse timing, DHT sensors, WS2812 strips, 1-Wire and TCP.
+pub layer Board(): Gpio, Pwm, I2c, Adc, Pulse, Dht, LedStrip, OneWire, Net, Tls needs { BoardHal }  // Everything the board the program runs on can do, over `BoardHal`: pins, PWM, I2C, ADC, pulse timing, DHT sensors, WS2812 strips, 1-Wire, TCP and TLS.
 pub layer BoardClock(): std.sys.Clock needs { BoardHal }  // Blood's clock on the board's microsecond timer, so `std.sys.Clock.sleep` and every Vein helper that waits work on a microcontroller.
 pub layer BoardImports(): BoardHal needs { BoardSys }  // `BoardHal` from the firmware's imports: what a program on the board provides.
 pub layer BoardSpi(cs: u32, speed_hz: u32, mode: u32): Spi needs { BoardHal }  // SPI on the board, one device: chip select `cs`, clock `speed_hz`, clock mode 0-3.
@@ -88,6 +88,7 @@ pub service BoardBench  // Test-only control over `BoardSim`.
     fn net_reply(bytes: [u8], then_close: bool)
     fn net_sent() -> std.Vec<u8>
     fn net_hosts() -> std.Vec<str>
+    fn tls_cas() -> std.Vec<str>
     fn set_online(on: bool)
     fn slept() -> std.Option<i64>
     fn set_woke(woke: bool)
@@ -111,6 +112,12 @@ pub fn Button.new(pin: u32) -> Button  // A button that reads low when pressed, 
 pub fn Button.next(mut b: Button, timeout: std.time.Duration) -> Option<ButtonEvent> needs { Gpio, std.sys.Clock } fails { Error }  // Waits up to `timeout` for the button to do something, polling every 5 ms.
 pub fn Button.poll(mut b: Button) -> Option<ButtonEvent> needs { Gpio, std.sys.Clock } fails { Error }  // Reads the button once and returns what it did, if anything.
 pub enum ButtonEvent  // What a button did.
+```
+
+## certs
+
+```blood
+pub const ISRG_ROOT_X1: str  // ISRG Root X1, the root Let's Encrypt chains to: for HiveMQ Cloud and other brokers and sites with Let's Encrypt certificates.
 ```
 
 ## drivers
@@ -425,13 +432,17 @@ pub struct PollFd
 ## net
 
 ```blood
-pub layer HostNet(): Net needs { std.sys.Net, std.sys.Dns, std.sys.Clock }  // `vein.Net` over the operating system's sockets, for a Raspberry Pi, a computer or tests against real servers.
+pub layer HostNet(): Net, Tls needs { std.sys.Net, std.sys.Dns, std.sys.Clock }  // `vein.Net` over the operating system's sockets, for a Raspberry Pi, a computer or tests against real servers.
 pub layer Tcp(host: str, port: u16): Wire needs { std.sys.Net, std.sys.Dns, std.sys.Clock } fails { Error }  // A TCP connection as `vein.Wire`: uploads to vein-runner over Wi-Fi, or Firmata over the network.
 pub fn http_get(host: str, port: u16, path: str) -> HttpResponse needs { Net, std.sys.Clock } fails { Error }
 pub fn http_parse(raw: [u8]) -> HttpResponse fails { Error }  // Parses a whole response: "HTTP/1.x NNN ...", headers, a blank line, the body.
 pub fn http_post(host: str, port: u16, path: str, content_type: str, body: [u8]) -> HttpResponse needs { Net, std.sys.Clock } fails { Error }  // POSTs `body`, labelled `content_type` (such as "application/json").
 pub fn http_request(req: HttpRequest, body: [u8], timeout: std.time.Duration) -> HttpResponse needs { Net, std.sys.Clock } fails { Error }  // One HTTP request to a plain-HTTP server; reads until the server closes or `timeout` passes.
 pub fn http_request_bytes(req: HttpRequest, body: [u8]) -> Vec<u8>  // The request bytes: request line, Host, Connection: close, and the body if any.
+pub fn https_get(host: str, port: u16, path: str, ca_pem: str) -> HttpResponse needs { Net, Tls, std.sys.Clock } fails { Error }  // GETs `path` over HTTPS (port 443 usually), checking the server against `ca_pem`.
+pub fn https_post(host: str, port: u16, path: str, content_type: str, body: [u8], ca_pem: str) -> HttpResponse needs { Net, Tls, std.sys.Clock } fails { Error }  // POSTs `body` over HTTPS, labelled `content_type`, checking the server against `ca_pem`.
+pub fn https_request(req: HttpRequest, body: [u8], ca_pem: str, timeout: std.time.Duration) -> HttpResponse needs { Net, Tls, std.sys.Clock } fails { Error }  // One HTTPS request, the server's certificate checked against `ca_pem`; on a board only.
+pub fn mqtt_connect_login_packet(client_id: str, keepalive_s: u16, login: MqttLogin) -> Vec<u8>  // The CONNECT packet with a user name and password: flags user name (bit 7) and password (bit 6), and both after the client id.
 pub fn mqtt_connect_packet(client_id: str, keepalive_s: u16) -> Vec<u8>  // The CONNECT packet: protocol "MQTT" level 4, clean session.
 pub fn mqtt_connect_will_packet(client_id: str, keepalive_s: u16, will: MqttWill) -> Vec<u8>  // The CONNECT packet with a last will (QoS 0): flags will (bit 2) and will retain (bit 5), and the will's topic and payload after the client id.
 pub fn mqtt_packet(kind: u8, body: [u8]) -> Vec<u8>  // A packet: fixed header byte, remaining length (1-4 bytes, 7 bits each), body.
@@ -445,12 +456,16 @@ pub struct HttpResponse  // An HTTP response: status code and body.
 pub fn HttpResponse.text(r: HttpResponse) -> str
 pub struct Mqtt  // A connection to an MQTT broker: QoS 0 publish and subscribe, keep-alive pings.
 pub fn Mqtt.connect(host: str, port: u16, client_id: str, keepalive_s: u16) -> Mqtt needs { Net, std.sys.Clock } fails { Error }  // Connects to the broker at `host`:`port` (1883 usually) as `client_id`.
+pub fn Mqtt.connect_tls(host: str, port: u16, client_id: str, keepalive_s: u16, ca_pem: str) -> Mqtt needs { Net, Tls, std.sys.Clock } fails { Error }  // Connects to the broker over TLS (port 8883 usually), checking its certificate against `ca_pem` (`vein.ISRG_ROOT_X1` for HiveMQ Cloud and other brokers with Let's Encrypt certificates).
+pub fn Mqtt.connect_tls_login(host: str, port: u16, client_id: str, keepalive_s: u16, login: MqttLogin, ca_pem: str) -> Mqtt needs { Net, Tls, std.sys.Clock } fails { Error }  // `Mqtt.connect_tls` with a user name and password, as HiveMQ Cloud and other hosted brokers require (port 8883, `vein.ISRG_ROOT_X1`).
+pub fn Mqtt.connect_tls_with_will(host: str, port: u16, client_id: str, keepalive_s: u16, will: MqttWill, ca_pem: str) -> Mqtt needs { Net, Tls, std.sys.Clock } fails { Error }  // `Mqtt.connect_tls` with a last will, as `Mqtt.connect_with_will`.
 pub fn Mqtt.connect_with_will(host: str, port: u16, client_id: str, keepalive_s: u16, will: MqttWill) -> Mqtt needs { Net, std.sys.Clock } fails { Error }  // Connects as `Mqtt.connect` does, with a last will the broker publishes if this client goes away without `disconnect` (power lost, Wi-Fi gone).
 pub fn Mqtt.disconnect(m: Mqtt) needs { Net } fails { Error }  // Says goodbye and closes the connection (closed even when the goodbye fails).
 pub fn Mqtt.ping(mut m: Mqtt) needs { Net, std.sys.Clock } fails { Error }  // Keeps the connection alive and checks it: sends a ping and waits up to 5 s for the answer, failing `Disconnected` without one.
 pub fn Mqtt.poll(mut m: Mqtt, timeout: std.time.Duration) -> Option<MqttMessage> needs { Net, std.sys.Clock } fails { Error }  // The next message from a subscription within `timeout`, or `.None`.
 pub fn Mqtt.publish(m: Mqtt, topic: str, payload: [u8], retain: bool) needs { Net } fails { Error }  // Publishes `payload` on `topic` at QoS 0.
 pub fn Mqtt.subscribe(mut m: Mqtt, topic: str) needs { Net, std.sys.Clock } fails { Error }  // Subscribes to `topic` (wildcards allowed) at QoS 0 and waits for the broker's SUBACK.
+pub struct MqttLogin  // A user name and password, which cloud brokers such as HiveMQ Cloud ask for.
 pub struct MqttMessage  // One message from a subscription.
 pub struct MqttWill  // A last will: what the broker publishes for a client that goes away without saying goodbye, such as "offline" on a status topic, retained so that late subscribers see it too.
 pub service Net  // TCP connections by handle.
@@ -458,6 +473,8 @@ pub service Net  // TCP connections by handle.
     fn send(conn: u32, bytes: [u8]) fails { Error }
     fn receive(conn: u32, mut into: std.bytes.Bytes, timeout: std.time.Duration) -> u64 fails { Error }
     fn close(conn: u32)
+pub service Tls  // TLS connections, whose handles the same layer's `Net.send`, `Net.receive` and `Net.close` take.
+    fn open(host: str, port: u16, ca_pem: str, timeout: std.time.Duration) -> u32 fails { Error }
 ```
 
 ## pwm

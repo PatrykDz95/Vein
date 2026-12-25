@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- TLS on boards with Wi-Fi (ESP32 with mbedTLS, Pico W with BearSSL): `vein.Tls.open` gives a
+  connection for `Net.send/receive/close`; `Mqtt.connect_tls`, `connect_tls_with_will`,
+  `connect_tls_login` (with `MqttLogin`, which plain MQTT gains too), `https_get`, `https_post`,
+  `https_request`. A CA is required; `vein.ISRG_ROOT_X1` is Let's Encrypt's root. Two TLS
+  connections at a time, SNTP for certificate dates on the Pico W. `examples/mcucloud` sends a
+  BME280's readings to a cloud broker. On Linux `Tls` fails `Unsupported`. Not yet tried on a board
 - A browser installer for ESP32 boards (`site/`, ESP Web Tools) and a workflow that publishes it
   on GitHub Pages with each release's firmware; it waits for Pages to be turned on
 - Programs that use pins are a quarter of their size (blink 70 KB to 19 KB of WebAssembly, about
