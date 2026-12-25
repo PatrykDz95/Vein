@@ -220,6 +220,8 @@ priv struct LineSlot {
 
 priv struct LinuxState {
     chip: i32,
+    /// How many lines the chip has.
+    count: u32,
     lines: Vec<LineSlot>,
 }
 
@@ -253,6 +255,23 @@ priv fn find_slot(s: LinuxState, line: u32) -> Option<u64> {
     .None
 }
 
+/// Closes the line in slot `i` and requests it again as `mode` with `bias`. The slot goes first,
+/// so a refused request leaves no closed descriptor behind.
+priv fn reopen(mut s: LinuxState, i: u64, mode: LineMode, bias: u64) -> i32 needs { GpioSys } fails { Error } {
+    let line: u32 = s.lines[i].line
+    let _ = GpioSys.close(s.lines[i].fd) ?? 0
+    let _ = s.lines.swap_remove(i) catch { _ => fail .BadLine { line } }
+    open_line(mut s, line, mode, bias)?
+}
+
+/// Requests `line`, which has no slot, as `mode` with `bias`, and keeps it.
+priv fn open_line(mut s: LinuxState, line: u32, mode: LineMode, bias: u64) -> i32 needs { GpioSys } fails { Error } {
+    if line >= s.count { fail .BadLine { line } }
+    let fd: i32 = request_line_biased(s.chip, line, mode, bias) catch { e => fail line_error(e, line) }
+    s.lines.push(LineSlot { line, fd, output: mode is .Output { .. }, edges: mode == .InputEdges, bias })
+    fd
+}
+
 /// Makes sure `line` is requested in the mode the caller needs, re-requesting it when the
 /// mode changes. Returns the line's descriptor.
 priv fn ensure_line(mut s: LinuxState, line: u32, mode: LineMode) -> i32 needs { GpioSys } fails { Error } {
@@ -263,14 +282,9 @@ priv fn ensure_line(mut s: LinuxState, line: u32, mode: LineMode) -> i32 needs {
         if slot.output == output && (output || slot.edges || !edges) {
             return slot.fd
         }
-        let _ = GpioSys.close(slot.fd) ?? 0
-        let fd: i32 = request_line_biased(s.chip, line, mode, slot.bias) catch { e => fail line_error(e, line) }
-        s.lines[i] = LineSlot { line, fd, output, edges, bias: slot.bias }
-        return fd
+        return reopen(mut s, i, mode, slot.bias)?
     }
-    let fd: i32 = request_line(s.chip, line, mode) catch { e => fail line_error(e, line) }
-    s.lines.push(LineSlot { line, fd, output, edges, bias: 0 })
-    fd
+    open_line(mut s, line, mode, 0)?
 }
 
 /// Requests `line` as an input with `bias`, keeping edge detection if it had it.
@@ -279,13 +293,10 @@ priv fn ensure_bias(mut s: LinuxState, line: u32, bias: u64) needs { GpioSys } f
         let slot: LineSlot = s.lines[i]
         if !slot.output && slot.bias == bias { return }
         let mode: LineMode = if slot.edges && !slot.output { .InputEdges } else { .Input }
-        let _ = GpioSys.close(slot.fd) ?? 0
-        let fd: i32 = request_line_biased(s.chip, line, mode, bias) catch { e => fail line_error(e, line) }
-        s.lines[i] = LineSlot { line, fd, output: false, edges: mode == .InputEdges, bias }
+        let _ = reopen(mut s, i, mode, bias)?
         return
     }
-    let fd: i32 = request_line_biased(s.chip, line, .Input, bias) catch { e => fail line_error(e, line) }
-    s.lines.push(LineSlot { line, fd, output: false, edges: false, bias })
+    let _ = open_line(mut s, line, .Input, bias)?
 }
 
 priv fn line_error(e: std.os.Errno, line: u32) -> Error {
@@ -294,7 +305,13 @@ priv fn line_error(e: std.os.Errno, line: u32) -> Error {
 
 priv fn linux_init() -> std.sync.Shared<std.sync.Mutex<LinuxState>> needs { std.sys.Fs, std.sys.Env, GpioSys } fails { Error } {
     let chip: i32 = open_chip()?
-    std.sync.Shared.new_mutex<LinuxState>(LinuxState { chip, lines: [] })
+    let info: ChipInfo = ChipInfo { name: [0u8; 32], label: [0u8; 32], lines: 0 }
+    let asked = try GpioSys.chip_info(chip, GPIO_GET_CHIPINFO_IOCTL, mut info)
+    if asked.is_err() {
+        let _ = GpioSys.close(chip) ?? 0
+        fail .NoChip
+    }
+    std.sync.Shared.new_mutex<LinuxState>(LinuxState { chip, count: info.lines, lines: [] })
 }
 
 priv fn linux_release(st: std.sync.Shared<std.sync.Mutex<LinuxState>>) needs { GpioSys } {

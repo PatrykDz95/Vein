@@ -21,6 +21,16 @@
   - ESP32: with a servo and an LED at different frequencies, each write put the servo on the LED's
     frequency for a moment; a stack that just missed one RAM region left no 64 KB in one piece; an
     LED strip driver that never finished would have blocked uploads for good
+- CI runs the Raspberry Pi backends on a real kernel (`tools/pi-test`): Ubuntu's Raspberry Pi kernel
+  on an emulated Pi 3 and Pi 4, with devices on its I2C and SPI buses and the kernel's `gpio-sim` as
+  the wiring. What it found:
+  - `PwmSysfs` never worked outside tests: its writes went through a temporary file, which sysfs
+    refuses, and it set the duty of a fresh channel before its period, which the kernel refuses.
+    Changing the period no longer drops the output to 0 for a moment either, and a new channel is
+    waited for until udev has given its files to the `gpio` group
+  - A line or PWM channel the board does not have fails `BadLine`, as in the simulators, and errors
+    from files carry their real code instead of 5
+  - A pin that could not be switched between input and output left a closed descriptor behind
 - ESP32-C3, C6 and S3: the runner uses the chip's own USB port as well as UART0, so boards with only
   that connector (a C3 SuperMini, say) show their output and take uploads
 - A program gets part of its 64 KB page where RAM is short, 24 KB at least, instead of not starting;

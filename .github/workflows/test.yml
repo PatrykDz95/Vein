@@ -216,10 +216,31 @@ jobs:
           npm ci
           node pico.mjs ../../build/vein-runner.ino.uf2 ../../wasm
 
+  # The Linux backends on a real Raspberry Pi kernel, booted on an emulated Pi 3 and Pi 4. Ubuntu
+  # 24.04's QEMU has no I2C and SPI for them, so it comes from 26.04.
+  raspberry-pi:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/cache@v4
+        with:
+          path: .vein/pi-test/deb
+          key: pi-test-${{ hashFiles('tools/pi-test/run.sh') }}
+      - name: Install Blood 0.0.22, the device tree tools and QEMU
+        run: |
+          curl -fsSLO --retry 5 --retry-all-errors --retry-delay 5 https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh
+          sh install.sh --version 0.0.22
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          sudo apt-get update -q
+          sudo apt-get install -yq lld clang device-tree-compiler cpio zstd
+          printf 'FROM ubuntu:26.04\nRUN apt-get update -q && apt-get install -yq --no-install-recommends qemu-system-arm\n' | docker build -t qemu -
+      - name: Run the checks on an emulated Raspberry Pi
+        run: QEMU="docker run --rm -v $PWD:$PWD qemu qemu-system-aarch64" tools/pi-test/run.sh
+
   # A published release gets the firmware files once every test has passed.
   release:
     if: github.event_name == 'release'
-    needs: [test, board, firmware, emulated]
+    needs: [test, board, firmware, emulated, raspberry-pi]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

@@ -235,9 +235,13 @@ tools/mcu run examples/mcubench /dev/ttyUSB0     # how fast Blood runs on this b
   never by number, because the number changed between Pi 5 kernels. `VEIN_GPIOCHIP=/dev/gpiochipN`
   overrides it.
 - Your user needs to be in the `gpio` group. Hardware PWM needs `dtoverlay=pwm-2chan`.
-- SPI needs `dtparam=spi=on` and the `spi` group; CE0 is `/dev/spidev0.0`.
+- SPI needs `dtparam=spi=on` and the `spi` group; CE0 is `/dev/spidev0.0`. One transfer moves at
+  most 4096 bytes.
 - I2C needs `dtparam=i2c_arm=on` and the `i2c` group; the header's SDA/SCL (GPIO 2 and 3) are
   `/dev/i2c-1`.
+
+`tools/pi-test/run.sh` boots Ubuntu's Raspberry Pi kernel on an emulated Pi 3 and Pi 4 and checks
+all of this against its real drivers; CI does it on every push. A Pi 5 cannot be emulated yet.
 
 ## A board over USB (Firmata)
 

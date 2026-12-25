@@ -1,0 +1,49 @@
+#!/bin/busybox sh
+# The first process on the emulated Pi: loads the drivers Raspberry Pi OS would, plays the wiring
+# with the kernel's gpio-sim, runs each part of pitest and turns the machine off.
+export PATH=/bin
+/bin/busybox --install -s /bin
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev
+exec > /dev/ttyAMA1 2>&1 < /dev/null
+for m in i2c-mux i2c-bcm2835 spi-bcm2835 spidev pwm-bcm2835 gpio-sim; do
+    insmod "/mod/$m.ko" || echo "FAIL no module $m"
+done
+mount -t configfs config /sys/kernel/config
+sleep 1
+echo "=== $(cat /proc/device-tree/model), Linux $(uname -r)"
+
+sim=/sys/kernel/config/gpio-sim/vein
+mkdir -p $sim/bank
+echo 32 > $sim/bank/num_lines
+echo 1 > $sim/live
+chip=$(cat $sim/bank/chip_name)
+
+as=
+sep=
+part() {
+    echo "--- $*"
+    $as /bin/pitest $sep "$@" && echo "=== $1 passed"
+}
+for p in $(cat /parts); do
+    case $p in
+        sim) VEIN_GPIOCHIP=/dev/$chip part sim "/sys/devices/platform/$(cat $sim/dev_name)/$chip" ;;
+        pwm) part pwm /sys/class/pwm/pwmchip0 ;;
+        pwm-user)
+            # Not root: as on Raspberry Pi OS, udev hands a new channel's files over a moment
+            # after the kernel made them.
+            cd /sys/class/pwm/pwmchip0
+            echo 1 > unexport
+            chown 1000 export
+            (while [ ! -d pwm1 ]; do :; done; usleep 200000; chown -R 1000 pwm1/) &
+            cd /
+            as="start-stop-daemon -S -c pi -x" sep=-- part pwm-user /sys/class/pwm/pwmchip0
+            ;;
+        *) part "$p" ;;
+    esac
+done
+dmesg | grep -i -E "i2c|spi|pwm|gpio-sim|Oops|segfault|unhandled" | tail -20
+echo "=== end"
+sleep 1
+poweroff -f

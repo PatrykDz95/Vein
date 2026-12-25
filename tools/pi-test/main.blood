@@ -1,0 +1,236 @@
+namespace pitest
+
+// Vein's Linux backends against a real kernel: `run.sh` boots Ubuntu's Raspberry Pi kernel on an
+// emulated Pi 4 and runs this in it, one part at a time. A part prints "ok" or "FAIL" for each
+// check and exits 1 if any failed.
+
+/// One line per check; returns 1 for a failed one, to add up.
+priv fn check(name: str, passed: bool) -> u32 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(if passed { "ok   $name" } else { "FAIL $name" })
+    if passed { 0 } else { 1 }
+}
+
+priv fn check_text(name: str, got: str, want: str) -> u32 needs { std.sys.Stdio } {
+    let bad: u32 = check(name, got == want)
+    if bad > 0 { std.sys.Stdio.eprintln("     got $got, want $want") }
+    bad
+}
+
+/// What an operation ended with, as text: "ok" or the error.
+priv fn outcome(r: Result<(), vein.Error>) -> str {
+    match r {
+        .Ok(_) => "ok",
+        .Err(e) => "$e",
+    }
+}
+
+priv fn read(path: str) -> str needs { std.sys.Fs } {
+    let text: str = std.sys.Fs.read_text(path) ?? "(no $path)"
+    "${std.text.trim(text)}"
+}
+
+/// One plain write, as sysfs wants it.
+priv fn write(path: str, text: str) needs { std.sys.Fs } fails { vein.Error } {
+    let fd: std.os.Fd = std.sys.Fs.open(path, std.sys.OpenHow.WriteOnly) catch { e => fail .Io { code: vein.io_code(e) } }
+    let wrote = try std.sys.Fs.write_all(fd, std.bytes.of_str(text).view_of())
+    let _ = std.sys.Fs.close(move fd) ?? ()
+    if wrote is .Err(e) { fail .Io { code: vein.io_code(e) } }
+}
+
+/// The Pi's own pins, on its header controller.
+pub fn pins() -> u32 needs { vein.Gpio, std.sys.Stdio } fails { vein.Error } {
+    let bad: u32 = 0
+    vein.Gpio.set(18, true)?
+    bad += check("GPIO 18 high reads back high", vein.Gpio.get(18)?)
+    vein.Gpio.set(18, false)?
+    bad += check("GPIO 18 low reads back low", !vein.Gpio.get(18)?)
+    for pull in [vein.Pull.Up, vein.Pull.Down, vein.Pull.None] {
+        bad += check_text("GPIO 17 as an input, pull $pull", outcome(try vein.Gpio.input(17, pull)), "ok")
+        let _ = vein.Gpio.get(17)?
+    }
+    bad += check_text("a line the Pi does not have", outcome(try vein.Gpio.set(999, true)), "Error.BadLine { line: 999 }")
+    bad += check_text("and as an input", outcome(try vein.Gpio.input(999, .Up)), "Error.BadLine { line: 999 }")
+    bad
+}
+
+/// Pins with the kernel's gpio-sim on the other end: `sim` is its folder, whose files set what is
+/// wired to an input and show what an output drives.
+pub fn simulated(sim: str) -> u32 needs { vein.Gpio, std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { vein.Error } {
+    let bad: u32 = 0
+    vein.Gpio.set(3, true)?
+    bad += check_text("an output high arrives", read("$sim/sim_gpio3/value"), "1")
+    vein.Gpio.set(3, false)?
+    bad += check_text("an output low arrives", read("$sim/sim_gpio3/value"), "0")
+
+    write("$sim/sim_gpio5/pull", "pull-up")?
+    bad += check("an input reads high", vein.Gpio.get(5)?)
+    write("$sim/sim_gpio5/pull", "pull-down")?
+    bad += check("an input reads low", !vein.Gpio.get(5)?)
+
+    vein.Gpio.input(6, .Up)?
+    bad += check("a pull-up reads high", vein.Gpio.get(6)?)
+    vein.Gpio.input(6, .Down)?
+    bad += check("a pull-down reads low", !vein.Gpio.get(6)?)
+
+    // A button to ground: the kernel queues edges from the first wait on.
+    vein.Gpio.input(7, .Up)?
+    let start: u64 = std.sys.Clock.now()
+    let none = vein.Gpio.wait_edge(7, .Both, std.time.millis(300))?
+    let waited: u64 = (std.sys.Clock.now() - start) / 1_000_000
+    bad += check("no edge: gives up after the timeout ($waited ms)", none.is_none() && waited >= 300 && waited < 900)
+    bad += check("the pull-up is still on after waiting", vein.Gpio.get(7)?)
+    write("$sim/sim_gpio7/pull", "pull-down")?
+    write("$sim/sim_gpio7/pull", "pull-up")?
+    let fell = vein.Gpio.wait_edge(7, .Both, std.time.seconds(1))?
+    let rose = vein.Gpio.wait_edge(7, .Both, std.time.seconds(1))?
+    if fell is .Some(f) && rose is .Some(r) {
+        bad += check("a press and its release, in order", !f.rising && r.rising && f.line == 7 && r.at_ns > f.at_ns)
+        let now: u64 = std.sys.Clock.now()
+        bad += check("stamped on std.sys.Clock's clock", r.at_ns <= now && now - r.at_ns < 5_000_000_000)
+    } else {
+        bad += check("a press and its release, in order", false)
+    }
+    write("$sim/sim_gpio7/pull", "pull-down")?
+    write("$sim/sim_gpio7/pull", "pull-up")?
+    let only = vein.Gpio.wait_edge(7, .Rising, std.time.seconds(1))?
+    bad += check("waiting for rising skips the press", if only is .Some(e) { e.rising } else { false })
+
+    // The same line as an output and back.
+    vein.Gpio.set(7, false)?
+    bad += check_text("an input turned output", read("$sim/sim_gpio7/value"), "0")
+    vein.Gpio.input(7, .Up)?
+    bad += check("and an input again, with its pull-up", vein.Gpio.get(7)?)
+    bad
+}
+
+/// The bus with a TMP105 thermometer at 0x48, a 256-byte EEPROM at 0x50 and a DS1338 clock at
+/// 0x68 on it.
+pub fn bus() -> u32 needs { vein.I2c, std.sys.Stdio, std.sys.Clock } fails { vein.Error } {
+    let bad: u32 = 0
+    bad += check_text("the scan finds the three devices", "${vein.scan()?}", "[72, 80, 104]")
+    let none: [u8; 1] = [0u8]
+    bad += check_text("nobody at 0x60, read", outcome(try vein.I2c.read(0x60, mut none)), "Error.NoAck { addr: 96 }")
+    bad += check_text("nobody at 0x60, write", outcome(try vein.I2c.write(0x60, [0u8])), "Error.NoAck { addr: 96 }")
+    // Not checked: a register read from nobody. QEMU's I2C has no repeated start and loses the
+    // error of the first half.
+
+    // TMP105: the low limit register (2) resets to 75 degrees, 0x4B00.
+    let low: [u8; 2] = [0u8; 2]
+    vein.read_regs(0x48, 2, mut low)?
+    bad += check("a two-byte register", low[0] == 0x4B && low[1] == 0)
+
+    // The EEPROM: a page written, read back from its start and across a long read.
+    let page: [u8; 9] = [0x10, 1, 2, 3, 4, 5, 6, 7, 8]
+    vein.I2c.write(0x50, page)?
+    std.sys.Clock.sleep(std.time.millis(10))
+    let back: [u8; 8] = [0u8; 8]
+    vein.read_regs(0x50, 0x10, mut back)?
+    bad += check("eight bytes written to the EEPROM read back", back[0] == 1 && back[7] == 8)
+    let long: [u8; 200] = [0u8; 200]
+    vein.read_regs(0x50, 0, mut long)?
+    bad += check("a 200-byte read, longer than the controller's FIFO", long[0x10] == 1 && long[0x17] == 8)
+
+    // The clock keeps the DS3231's first seven registers.
+    let set: vein.DateTime = vein.DateTime { year: 2026, month: 12, day: 24, hour: 23, minute: 59, second: 57, weekday: 4 }
+    let bytes: [u8; 7] = vein.ds3231_encode(set)?
+    vein.I2c.write(0x68, [0u8, bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6]])?
+    std.sys.Clock.sleep(std.time.seconds(4))
+    let now: [u8; 7] = [0u8; 7]
+    vein.read_regs(0x68, 0, mut now)?
+    let t: vein.DateTime = vein.ds3231_decode(now)?
+    bad += check("the clock runs past midnight (${t.text()})", t.day == 25 && t.hour == 0 && t.minute == 0)
+    bad
+}
+
+/// A flash chip on SPI0 that holds the bytes `i * 7 + 3`. QEMU does not connect the chip select,
+/// so the chip takes everything after the first command as one long read.
+pub fn flash() -> u32 needs { vein.Spi, std.sys.Stdio } fails { vein.Error } {
+    let bad: u32 = 0
+    let ask: [u8; 40] = [0u8; 40]
+    let got: [u8; 40] = [0u8; 40]
+    ask[0] = 0x03
+    vein.Spi.transfer(ask, mut got)?
+    bad += check("a read command and 36 bytes back", pattern(got, 4, 0))
+    let zeros: [u8; 300] = [0u8; 300]
+    let long: [u8; 300] = [0u8; 300]
+    vein.Spi.transfer(zeros, mut long)?
+    bad += check("300 bytes in one transfer, more than the FIFO", pattern(long, 0, 36))
+    let big: [u8; 4097] = [0u8; 4097]
+    let much: [u8; 4097] = [0u8; 4097]
+    bad += check_text("more than spidev's 4096 bytes: EMSGSIZE", outcome(try vein.Spi.transfer(big, mut much)), "Error.Io { code: 90 }")
+    bad += check_text("buffers of different lengths", outcome(try vein.Spi.transfer(ask, mut long)), "Error.Io { code: 22 }")
+    bad
+}
+
+/// Whether `bytes` from `skip` on are what the flash holds from address `at` on.
+priv fn pattern(bytes: [u8], skip: u64, at: u64) -> bool {
+    for i in skip..bytes.len() {
+        if bytes[i] != (((at + i - skip) * 7 + 3) % 256).to_u8() { return false }
+    }
+    true
+}
+
+/// The Pi's PWM through sysfs, as `dtoverlay=pwm-2chan` sets it up.
+pub fn pulses(chip: str) -> u32 needs { vein.Pwm, std.sys.Stdio, std.sys.Fs } fails { vein.Error } {
+    let bad: u32 = 0
+    bad += check_text("a channel nobody used yet", outcome(try vein.brightness(0, 25)), "ok")
+    bad += check_text("its settings", "${read("$chip/pwm0/period")} ${read("$chip/pwm0/duty_cycle")} ${read("$chip/pwm0/enable")}", "1000000 250000 1")
+    bad += check_text("a longer period while it runs", outcome(try vein.servo_angle(vein.Servo { channel: 0 }, 90)), "ok")
+    bad += check_text("its settings", "${read("$chip/pwm0/period")} ${read("$chip/pwm0/duty_cycle")} ${read("$chip/pwm0/enable")}", "20000000 1500000 1")
+    bad += check_text("and a shorter one", outcome(try vein.brightness(0, 100)), "ok")
+    bad += check_text("its settings", "${read("$chip/pwm0/period")} ${read("$chip/pwm0/duty_cycle")} ${read("$chip/pwm0/enable")}", "1000000 1000000 1")
+    bad += check_text("the second channel", outcome(try vein.servo_angle(vein.Servo { channel: 1 }, 0)), "ok")
+    vein.Pwm.stop(0)?
+    bad += check_text("stopped", read("$chip/pwm0/enable"), "0")
+    bad += check_text("a channel the Pi does not have", outcome(try vein.brightness(7, 50)), "Error.BadLine { line: 7 }")
+    bad
+}
+
+/// A PWM channel whose files are not yet this user's when the kernel creates them.
+pub fn late_channel(chip: str) -> u32 needs { vein.Pwm, std.sys.Stdio, std.sys.Fs } {
+    let bad: u32 = 0
+    bad += check_text("a new channel, once udev has handed it over", outcome(try vein.brightness(1, 50)), "ok")
+    bad += check_text("its settings", "${read("$chip/pwm1/period")} ${read("$chip/pwm1/duty_cycle")} ${read("$chip/pwm1/enable")}", "1000000 500000 1")
+    bad += check_text("a channel of root's", outcome(try vein.brightness(0, 50)), "Error.Io { code: 13 }")
+    bad
+}
+
+/// `pitest gpio|sim FOLDER|i2c|spi|pwm CHIP|pwm-user CHIP`
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    try {
+        provide { std.sys.Host } {
+            let args = std.os.args()
+            let part: str = args.get_cloned(0) ?? ""
+            let at: str = args.get_cloned(1) ?? ""
+            let bad: u32 = 0
+            if part == "gpio" {
+                provide { vein.GpioSys, vein.Linux } {
+                    bad += pins()?
+                    let second = try { provide { vein.Linux } { vein.Gpio.set(18, true)? } }
+                    bad += check_text("a line in use", outcome(second), "Error.Busy { line: 18 }")
+                }
+                let again = try { provide { vein.GpioSys, vein.Linux } { vein.Gpio.set(18, true)? } }
+                bad += check_text("free again afterwards", outcome(again), "ok")
+            } else if part == "sim" {
+                provide { vein.GpioSys, vein.Linux } { bad += simulated(at)? }
+            } else if part == "i2c" {
+                provide { vein.I2cSys, vein.LinuxI2c("/dev/i2c-1") } { bad += bus()? }
+            } else if part == "spi" {
+                provide { vein.SpiSys, vein.LinuxSpi("/dev/spidev0.0", 1_000_000, 0) } { bad += flash()? }
+            } else if part == "pwm" {
+                provide { vein.PwmSysfs(at) } { bad += pulses(at)? }
+            } else if part == "pwm-user" {
+                provide { vein.PwmSysfs(at) } { bad += late_channel(at) }
+            } else {
+                std.sys.Stdio.eprintln("pitest: no part \"$part\"")
+                bad = 1
+            }
+            if bad > 0 { 1u8 } else { 0u8 }
+        }
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("FAIL stopped: $e")
+            1u8
+        },
+    }
+}

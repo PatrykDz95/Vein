@@ -18,9 +18,17 @@ test "a servo on the simulator sits at 50 Hz with the right pulse" {
     }
 }
 
+/// Files as the kernel makes them for an exported channel.
+priv fn sysfs_channel(dir: str, period: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.write_text("$dir/period", period)?
+    std.sys.write_text("$dir/duty_cycle", "0")?
+    std.sys.write_text("$dir/enable", "0")?
+}
+
 test "the sysfs backend writes the kernel's PWM files" {
     provide { std.sys.MemFs(), std.sys.Clock.Test } {
-        std.sys.Fs.make_dir_all("/sys/class/pwm/pwmchip0/pwm0")?
+        sysfs_channel("/sys/class/pwm/pwmchip0/pwm0", "0")?
         provide { vein.PwmSysfs("/sys/class/pwm/pwmchip0") } {
             vein.brightness(0, 25)?
         }
@@ -30,9 +38,10 @@ test "the sysfs backend writes the kernel's PWM files" {
     }
 }
 
-test "the sysfs backend exports a missing channel and gives up cleanly" {
+test "the sysfs backend waits for a channel's files and gives up cleanly" {
     provide { std.sys.MemFs(), std.sys.Clock.Test } {
         std.sys.Fs.make_dir_all("/sys/class/pwm/pwmchip0")?
+        std.sys.write_text("/sys/class/pwm/pwmchip0/export", "")?
         let got = try {
             provide { vein.PwmSysfs("/sys/class/pwm/pwmchip0") } { vein.brightness(1, 50)? }
             "set"

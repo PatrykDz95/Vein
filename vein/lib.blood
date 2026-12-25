@@ -25,6 +25,11 @@ pub fn io_code(e: std.sys.IoError) -> i32 {
     match e.kind {
         .NotFound => std.os.ENOENT,
         .Denied => std.os.EACCES,
+        .Exists => 17,
+        .NotDir => 20,
+        .IsDir => 21,
+        .Invalid => 22,
+        .TimedOut => 110,
         .Other { code } => code,
         _ => 5,
     }

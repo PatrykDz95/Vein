@@ -38,6 +38,7 @@ priv fn spi_close(fd: i32) needs { SpiSys } {
 /// The SPI device at `path` on Linux, such as "/dev/spidev0.0" (chip select CE0, pin 24 on a
 /// Raspberry Pi; MOSI pin 19, MISO pin 21, SCLK pin 23). `mode` is the clock mode 0-3 from the
 /// chip's datasheet. Enable SPI with `dtparam=spi=on`; your user needs the `spi` group.
+/// One transfer moves at most 4096 bytes (spidev's `bufsiz`; more fails `Io { code: 90 }`).
 pub layer LinuxSpi(path: str, speed_hz: u32, mode: u8): Spi needs { std.sys.Fs, SpiSys } fails { Error } {
     let fd: i32 = open_spi(path, mode, speed_hz)?;
     defer spi_close(fd);
