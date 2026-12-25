@@ -46,14 +46,16 @@ pub fn recenter(angle: u32) needs { vein.Pwm, std.sys.Clock } fails { vein.Error
 }
 
 /// Follows the knob for `d`: turns the servo as it is turned and recenters on a click. Returns the
-/// angle the servo is at.
-pub fn follow(mut knob: vein.Encoder, mut sw: vein.Button, angle: u32, d: std.time.Duration) -> u32 needs { vein.Gpio, vein.Pwm, std.sys.Clock } fails { vein.Error } {
+/// angle the servo is at. The board counts the knob in hardware where it can (an ESP32, S3 or C6,
+/// or a Pico with the encoder on neighbouring pins), so a fast turn loses nothing; elsewhere it is
+/// polled every half millisecond.
+pub fn follow(mut knob: vein.Encoder, mut sw: vein.Button, angle: u32, d: std.time.Duration) -> u32 needs { vein.Gpio, vein.Pwm, vein.QuadCounter, std.sys.Clock } fails { vein.Error } {
     let now: u32 = angle
     let start: u64 = std.sys.Clock.now()
     let length: u64 = if d.ns > 0 { d.ns.to_u64() } else { 0 }
     loop {
         if std.sys.Clock.now() - start >= length { break }
-        let counts: i32 = knob.track(std.time.millis(10))?
+        let counts: i32 = knob.wait(std.time.millis(10))?
         if counts != 0 {
             now = turned(now, counts)
             show(now)?
@@ -68,7 +70,7 @@ pub fn follow(mut knob: vein.Encoder, mut sw: vein.Button, angle: u32, d: std.ti
 }
 
 /// Starts at 90 degrees and follows the knob forever.
-pub fn run() needs { vein.Gpio, vein.Pwm, std.sys.Clock, vein.BoardHal } fails { vein.Error } {
+pub fn run() needs { vein.Gpio, vein.Pwm, vein.QuadCounter, std.sys.Clock, vein.BoardHal } fails { vein.Error } {
     vein.board_log("knob: turn the knob on GPIO $KNOB_A/$KNOB_B to move the servo on GPIO $SERVO_PIN, click to recenter")
     let knob = vein.Encoder.new(KNOB_A, KNOB_B)
     let sw = vein.Button.new(KNOB_SW)

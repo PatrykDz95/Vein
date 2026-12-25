@@ -28,10 +28,24 @@ test "the knob turns the servo five degrees a click, and the LED follows" {
         let sw = vein.Button.new(KNOB_SW)
         let angle: u32 = follow(mut knob, mut sw, 90, std.time.millis(200))?
         assert angle == 100
+        assert knob.in_hardware()
         // 100 degrees: 500 + 100/180 * 2000 us, within a microsecond of rounding.
         let us: u64 = servo_us()
         assert us >= 1610 && us <= 1612
         assert vein.BoardBench.pwm_of(LED_PIN).duty > 0
+    }
+}
+
+test "on a board without hardware counters the knob is polled, and turns the servo the same" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        vein.BoardBench.set_counters(0)
+        vein.BoardBench.schedule(KNOB_SW, true, 0)
+        let t: u64 = click_cw(10_000)
+        let _ = click_cw(t + 10_000)
+        let knob = vein.Encoder.new(KNOB_A, KNOB_B)
+        let sw = vein.Button.new(KNOB_SW)
+        assert follow(mut knob, mut sw, 90, std.time.millis(200))? == 100
+        assert !knob.in_hardware()
     }
 }
 

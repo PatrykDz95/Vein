@@ -1,0 +1,172 @@
+namespace vein
+
+// Encoders counted by the board's hardware counter (`QuadCounter`), here `BoardSim`'s: A on GPIO
+// 5, B on GPIO 6, levels written as A in bit 1 and B in bit 0. At rest both are high (11).
+// Clockwise, A leads: 11, 01, 00, 10, 11.
+
+priv const QC_CW: [u8; 4] = [1u8, 0u8, 2u8, 3u8]
+priv const QC_CCW: [u8; 4] = [2u8, 0u8, 1u8, 3u8]
+
+/// Schedules A and B through `codes`, one every `gap_us` from `from_us`; returns the time after.
+priv fn qc_levels(codes: [u8], from_us: u64, gap_us: u64) -> u64 needs { BoardBench } {
+    let t: u64 = from_us
+    for c in codes {
+        BoardBench.schedule(5, (c & 2) != 0, t)
+        BoardBench.schedule(6, (c & 1) != 0, t)
+        t += gap_us
+    }
+    t
+}
+
+/// `times` clicks one way, `gap_us` between changes, from `from_us`.
+priv fn qc_clicks(codes: [u8], times: u64, from_us: u64, gap_us: u64) -> u64 needs { BoardBench } {
+    let t: u64 = from_us
+    for i in 0..times {
+        let _ = i
+        t = qc_levels(codes, t, gap_us)
+    }
+    t
+}
+
+/// Lets the simulated clock run until `at_us`.
+priv fn qc_until(at_us: u64) needs { BoardHal, BoardBench } {
+    let now: u64 = BoardBench.now_us()
+    if at_us > now { BoardHal.sleep_us(at_us - now) }
+}
+
+test "the hardware counter counts clicks both ways, one a click" {
+    provide { BoardSim, BoardClock, Board } {
+        let e = Encoder.new(5, 6)
+        assert e.read()? == 0
+        assert e.in_hardware()
+        let t: u64 = qc_clicks(QC_CW, 3, 1_000, 2_000)
+        assert e.wait(std.time.nanos((t + 1_000) * 1000))? == 3
+        let start: u64 = BoardBench.now_us() + 1_000
+        let t2: u64 = qc_clicks(QC_CCW, 2, start, 2_000)
+        assert e.wait(std.time.nanos((t2 + 1_000 - BoardBench.now_us()) * 1000))? == -2
+        assert e.position() == 1
+        // The counter set the pull-ups on.
+        assert BoardBench.mode(5) == 2 && BoardBench.mode(6) == 2
+    }
+}
+
+test "nothing is lost however fast the knob turns or however long between reads" {
+    provide { BoardSim, BoardClock, Board } {
+        let e = Encoder.new(5, 6)
+        assert e.read()? == 0
+        // Five clicks with 50 us between changes: far faster than polling could follow.
+        let t: u64 = qc_clicks(QC_CW, 5, 1_000, 50)
+        qc_until(t + 2_000_000)
+        assert e.read()? == 5
+        assert e.read()? == 0
+    }
+}
+
+test "half and quarter steps from the hardware counter" {
+    provide { BoardSim, BoardClock, Board } {
+        let h = Encoder.new(5, 6).with_step(.Half)
+        assert h.read()? == 0
+        let t: u64 = qc_clicks(QC_CW, 2, 1_000, 2_000)
+        qc_until(t + 1_000)
+        assert h.read()? == 4
+        let q = Encoder.new(5, 6).with_step(.Quarter)
+        assert q.read()? == 0
+        let t2: u64 = qc_clicks(QC_CCW, 2, t + 2_000, 2_000)
+        qc_until(t2 + 1_000)
+        assert q.read()? == -8
+        // `h`, last read at 4, has seen the two clicks back since, then a knob resting at both
+        // levels: on to 00, on to 11, back to 00. That leaves it one half step on from the start.
+        let codes: [u8; 6] = [1u8, 0u8, 2u8, 3u8, 2u8, 0u8]
+        let t3: u64 = qc_levels(codes, t2 + 2_000, 3_000)
+        qc_until(t3 + 1_000)
+        assert h.read()? == -3
+        assert h.position() == 1
+    }
+}
+
+test "bounce and a knob nudged and let back count nothing in hardware either" {
+    provide { BoardSim, BoardClock, Board } {
+        let e = Encoder.new(5, 6)
+        assert e.read()? == 0
+        // A click whose first change bounces three times.
+        let bouncy: [u8; 9] = [1u8, 3u8, 1u8, 3u8, 1u8, 0u8, 2u8, 3u8, 3u8]
+        let t: u64 = qc_levels(bouncy, 1_000, 1_000)
+        // Turned half a click and back, read in the middle of it too.
+        let back: [u8; 4] = [1u8, 0u8, 1u8, 3u8]
+        let t2: u64 = qc_levels(back, t + 5_000, 2_000)
+        qc_until(t + 5_000 + 3_000)
+        assert e.read()? == 1
+        qc_until(t2 + 1_000)
+        assert e.read()? == 0
+        // Three quarters of a click backwards and on again: still nothing until it completes.
+        let most: [u8; 3] = [2u8, 0u8, 1u8]
+        let t3: u64 = qc_levels(most, t2 + 2_000, 2_000)
+        qc_until(t3)
+        assert e.read()? == 0
+        BoardBench.schedule(5, true, t3)
+        BoardBench.schedule(6, true, t3)
+        qc_until(t3 + 1_000)
+        assert e.read()? == -1
+        assert e.position() == 0
+    }
+}
+
+test "a board without counters: read and wait poll the pins instead" {
+    provide { BoardSim, BoardClock, Board } {
+        BoardBench.set_counters(0)
+        let e = Encoder.new(5, 6)
+        assert e.read()? == 0
+        assert !e.in_hardware()
+        let t: u64 = qc_clicks(QC_CW, 3, 1_000, 2_000)
+        assert e.wait(std.time.nanos((t + 5_000) * 1000))? == 3
+        assert e.position() == 3
+        assert BoardBench.mode(5) == 2 && BoardBench.mode(6) == 2
+    }
+}
+
+test "when every counter is taken the next encoder polls, and the same pins share one" {
+    provide { BoardSim, BoardClock, Board } {
+        BoardBench.set_counters(1)
+        let first = Encoder.new(5, 6)
+        assert first.read()? == 0
+        let again = Encoder.new(5, 6)
+        assert again.read()? == 0
+        let other = Encoder.new(8, 9)
+        assert other.read()? == 0
+        assert first.in_hardware() && again.in_hardware()
+        assert !other.in_hardware()
+        let t: u64 = qc_clicks(QC_CW, 2, 1_000, 2_000)
+        qc_until(t + 1_000)
+        assert first.read()? == 2
+        assert again.read()? == 2
+        // Attached later, it counts from where the knob was then.
+        let late = Encoder.new(5, 6)
+        assert late.read()? == 0
+        assert late.in_hardware()
+        let t2: u64 = qc_clicks(QC_CW, 1, t + 2_000, 2_000)
+        qc_until(t2 + 1_000)
+        assert late.read()? == 1
+        assert first.read()? == 1
+    }
+}
+
+test "counts far past sixteen bits come through whole" {
+    provide { BoardSim, BoardClock, Board } {
+        let e = Encoder.new(5, 6)
+        assert e.read()? == 0
+        BoardBench.turn_counter(5, 4 * 20_000)
+        assert e.read()? == 20_000
+        BoardBench.turn_counter(5, -4 * 30_000)
+        assert e.read()? == -30_000
+        assert e.position() == -10_000
+    }
+}
+
+test "the counter wants two different pins the board has" {
+    provide { BoardSim, BoardClock, Board } {
+        let same: Result<u32, Error> = try QuadCounter.attach(5, 5)
+        assert same is .Err(.BadLine { line: 5 })
+        let far: Result<u32, Error> = try QuadCounter.attach(5, 200)
+        assert far is .Err(.BadLine { line: 200 })
+    }
+}

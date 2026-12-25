@@ -239,9 +239,19 @@ result:
 | DS18B20 (1-Wire) | `vein.ds18b20_read(pin)?`: hundredths of a °C | all |
 | WS2812, NeoPixel | `vein.Strip.new(pin, count)`, `set`, `fill`, `show` | ESP32 (RMT), Pico (PIO; not the Pico W's onboard LED) |
 | Any pulse | `vein.Pulse.measure(pin, high, timeout)?`: microseconds | all |
+| Rotary encoder, counted in hardware | `e.read()?` / `e.wait(d)?` on a `vein.Encoder` | ESP32, S3, C6 (PCNT), Pico (PIO; A and B on neighbouring pins) |
 
 The HC-SR04 needs 5 V; put a divider (1 kΩ and 2 kΩ) on its echo line before an ESP32 pin. DHT and
 DS18B20 need a 4.7 kΩ pull-up on the data line.
+
+A rotary encoder can be counted by the board itself, so a knob turned fast loses nothing however
+seldom the program looks: `Encoder.read` and `Encoder.wait` (with `vein.QuadCounter` in the
+function's `needs`) take a hardware counter on first use. The ESP32, ESP32-S3 and C6 count in the
+pulse counter, every change of A and B, with a 1 µs glitch filter. A Pico runs the pico-examples
+quadrature program on a free PIO state machine, which reads two neighbouring pins, so put A and B
+on, say, GPIO 18 and 19. There are four counters; the same pins share one. Where the board has none
+for them (an ESP32-C3, a Pico with A and B apart, all four taken) `read` and `wait` poll the pins
+as `poll` and `track` do, which wants a call every millisecond or so. `e.in_hardware()` says which.
 
 ## Memory
 
@@ -316,6 +326,7 @@ starts and the lowest point while it ran.
 - One program at a time, single-threaded. A program should sleep or wait in its loops: that is
   when the runner checks for a new upload.
 - Inputs are polled about once a millisecond for `wait_edge`, so a shorter pulse can be missed.
+  Encoders are counted in hardware where the board can (above); elsewhere they are polled too.
 - wasm3 interprets, roughly 10x slower than native code: fine for sensors, displays and motors,
   not for bit-banged protocols with microsecond timing. The ones above are firmware functions;
   others (IR remotes, for one) would need one too.

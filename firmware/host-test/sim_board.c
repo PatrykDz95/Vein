@@ -55,14 +55,47 @@ static unsigned long pwm_freq[PINS], pwm_duty[PINS];
 
 static void stamp(void) { printf("[%9.3fs] ", now_us / 1e6); }
 
+// Hardware encoder counters, as the firmware's PCNT or PIO ones: every change of A or B counted
+// (x4), up when A changes first.
+#define ENC_MAX 4
+static struct {
+    int used;
+    uint32_t a, b;
+    int code;  // A as bit 1, B as bit 0
+    int64_t count;
+} encoders[ENC_MAX];
+
+static int enc_code(uint32_t a, uint32_t b) { return (level_of[a] ? 2 : 0) | (level_of[b] ? 1 : 0); }
+
+// Where a code sits in a cycle with A leading: 11, 01, 00, 10.
+static int enc_phase(int code) { return code == 3 ? 0 : code == 1 ? 1 : code == 0 ? 2 : 3; }
+
+static void enc_moved(uint32_t pin) {
+    for (int i = 0; i < ENC_MAX; i++) {
+        if (!encoders[i].used || (encoders[i].a != pin && encoders[i].b != pin)) continue;
+        int code = enc_code(encoders[i].a, encoders[i].b);
+        int p = enc_phase(encoders[i].code), q = enc_phase(code);
+        if ((p + 1) % 4 == q) encoders[i].count++;
+        else if ((q + 1) % 4 == p) encoders[i].count--;
+        encoders[i].code = code;
+    }
+}
+
+// Applies the scripted changes due by now, earliest first, so the encoder counters see each.
 static void apply_due(void) {
-    for (int i = 0; i < n_events; i++) {
-        if (events[i].at_us <= now_us && events[i].pin < PINS) {
-            level_of[events[i].pin] = events[i].level;
-            driven[events[i].pin] = 1;
-            events[i] = events[--n_events];
-            i--;
+    for (;;) {
+        int first = -1;
+        for (int i = 0; i < n_events; i++) {
+            if (events[i].at_us <= now_us && (first < 0 || events[i].at_us < events[first].at_us)) first = i;
         }
+        if (first < 0) return;
+        event_t e = events[first];
+        for (int i = first; i + 1 < n_events; i++) events[i] = events[i + 1];  // keeps the order of ties
+        n_events--;
+        if (e.pin >= PINS) continue;
+        level_of[e.pin] = e.level;
+        driven[e.pin] = 1;
+        enc_moved(e.pin);
     }
 }
 
@@ -366,3 +399,31 @@ int32_t vb_deep_sleep(uint64_t us) {
     return 0;  // the host ends the run and reports it
 }
 int32_t vb_wake_reason(void) { return woke; }
+
+int32_t vb_encoder_open(uint32_t a, uint32_t b) {
+    if (a >= PINS || b >= PINS || a == b) return -22;
+    apply_due();
+    int slot = -1;
+    for (int i = 0; i < ENC_MAX; i++) {
+        if (encoders[i].used && encoders[i].a == a && encoders[i].b == b) return i;
+        if (!encoders[i].used && slot < 0) slot = i;
+    }
+    if (slot < 0) return -16;
+    // Pull-ups on: an input nothing drives reads high.
+    if (!driven[a]) level_of[a] = 1;
+    if (!driven[b]) level_of[b] = 1;
+    encoders[slot].used = 1;
+    encoders[slot].a = a;
+    encoders[slot].b = b;
+    encoders[slot].code = enc_code(a, b);
+    encoders[slot].count = 0;
+    stamp();
+    printf("encoder counter %d on GPIO %u and %u\n", slot, a, b);
+    return slot;
+}
+
+int64_t vb_encoder_count(uint32_t handle) {
+    apply_due();
+    if (handle >= ENC_MAX || !encoders[handle].used) return 0;
+    return encoders[handle].count;
+}
