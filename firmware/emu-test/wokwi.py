@@ -196,6 +196,10 @@ def parts(checks, board):
 
     def parking():
         checks.run("mcuparking")
+        board.drain(3)
+        raw = client.read_vcd()["vcd"]
+        trig, echo = pulses(changes(raw, 2)), pulses(changes(raw, 3))
+        print("SONAR trig", [(round(a * 1e6), round(b * 1e6)) for a, b, _ in trig[-8:]], "echo", [(round(a * 1e6), round(b * 1e6)) for a, b, _ in echo[-8:]])
         for cm, lit in ((50, 4), (12, 8), (90, 1)):
             client.set_control("sonar", "distance", cm)
             got = boards.number(r"parking: (\d+) cm", expect(rb"parking: %d\d* cm" % (cm // 10), 10))
