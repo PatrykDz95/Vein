@@ -29,12 +29,29 @@ Changes, each marked "vein-runner":
   it, and the stack base must not be cached between programs.
 - m3_config_platforms.h: on a plain ESP32 the operations go without IRAM_ATTR (M3_OPS_IN_FLASH),
   and m3_code.c puts the code pages in the 50 KB of instruction RAM that frees: a program and
-  Wi-Fi do not fit otherwise. That RAM takes only whole, aligned words, so EmitWord32 and
+  Wi-Fi do not fit otherwise. On an ESP32-C3 too, whose heap gets the 51 KB they took. The
+  instruction RAM of a plain ESP32 takes only whole, aligned words, so EmitWord32 and
   EmitWord64 write words instead of calling memcpy; firmware/host-test/word_access.c checks every
   access. Code pages are 4 KB there and on the other boards (were 1 KB).
+- m3_config.h, m3_core.h, m3_code.h, m3_code.c, m3_compile.c, m3_exec.h, m3_exec_defs.h: compact
+  code (d_m3CompactCode), on for microcontrollers without PSRAM and with VEIN_SIM. A code page holds
+  16-bit units, not words: an operation is its number in m3_opTable, a slot or a small immediate one
+  unit, 0xFFFF and two more units where the number does not fit, a pointer two (four on a 64-bit
+  computer). Everything that writes or reads code goes through EmitOpWord, m3_PutOp, m3_OpAt,
+  m3_GetPtr, m3_PutPtr and their like, which are the plain words of before with it off. A program that
+  uses more kinds of operations than the table has room for (d_m3MaxOpTable; functions are compiled when
+  they are first called) stops with "the program uses too many kinds of operations". Compile_Select and
+  PreserveArgsAndLocals therefore look at what EmitOp returns, as the rest of the compiler does. Exception handling, typed references, stack
+  switching, memory64, gas metering, backtraces and dump_code_page do not know about it: the first is off with it, the
+  others do not build. The official test suite gives the same results with it and without.
 - m3_config_platforms.h: d_m3MaxFunctionStackHeight is 512 everywhere (was 128, or 256 on an
   ESP32): at 128 vein_main of the larger programs did not compile on a Pico. The embedded
   defaults also apply with VEIN_SIM, which the simulators are built with, so that they run
   programs under the boards' limits.
+- Known, and left as it is: with a block that takes a parameter or gives several results, wasm3 now and then
+  computes something else than V8 does (firmware/host-test does not reach it). Blood makes no such blocks.
+  Without them 16,000 random modules gave the same results on both.
+- m3_env.h, m3_env.c: runtime->memoryBlock, a block the runner sets aside before anything else is
+  allocated; the first memory is put in it.
 - m3_env.c, ResizeMemory: with runtime->memoryLimit set, which may leave the first page short,
   growing the memory past the limit fails instead of reporting pages that are not there.

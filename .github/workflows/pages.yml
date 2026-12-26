@@ -44,8 +44,8 @@ jobs:
           tag="${{ github.event.release.tag_name }}"
           [ -n "$tag" ] || tag=$(gh release view --repo "${{ github.repository }}" --json tagName -q .tagName)
           want="vein-runner-esp32.bin vein-runner-esp32s3-psram.bin vein-runner-esp32c3.bin vein-runner-esp32c6.bin"
-          # The firmware job attaches the files to a release it is still building: wait up to 40 minutes.
-          for _ in $(seq 1 80); do
+          # The firmware job attaches the files to a release it is still building: wait up to 90 minutes.
+          for _ in $(seq 1 180); do
             have=$(gh release view "$tag" --repo "${{ github.repository }}" --json assets -q '.assets[].name')
             missing=""
             for f in $want; do echo "$have" | grep -qx "$f" || missing="$missing $f"; done
@@ -55,7 +55,11 @@ jobs:
           [ -z "$missing" ] || { echo "the release lacks:$missing" >&2; exit 1; }
           mkdir -p _site
           for f in $want; do gh release download "$tag" --repo "${{ github.repository }}" -p "$f" -D _site; done
-          version="${tag#v}"
+          # The runner's own version, not the library's: what a board says it has is compared with it.
+          version=$(for f in src/vein_board_arduino.h vein-runner.ino; do
+            gh api -H "Accept: application/vnd.github.raw" "repos/${{ github.repository }}/contents/firmware/vein-runner/$f?ref=$tag"
+          done | sed -n 's/^#define VEIN_RUNNER_VERSION "\(.*\)"$/\1/p')
+          [ -n "$version" ]
           sed "s/VERSION/$version/" site/index.html > _site/index.html
           cat > _site/manifest.json <<JSON
           {

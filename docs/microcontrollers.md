@@ -15,8 +15,10 @@ The program talks to the board through Vein's usual services (`vein.Gpio`, `vein
 on the board and in tests.
 
 > **Status:** the real firmware runs in CI on an emulated ESP32, ESP32-C3 and Raspberry Pi Pico: it
-> boots, takes programs over its serial port, runs them and keeps them across a reset. The emulators
-> have no Wi-Fi, and nothing has run on a physical board yet.
+> boots, takes programs over its serial port, runs them and keeps them across a reset. On
+> [Wokwi](https://wokwi.com)'s simulated ESP32, S3, C3 and C6 it also joins a Wi-Fi network and talks
+> MQTT over TLS to a broker on the internet. Nothing has run on a physical board yet:
+> [tools/board-test](../tools/board-test/README.txt) tries yours in four minutes.
 
 ## Boards
 
@@ -51,10 +53,10 @@ each CI run (Actions, the run, Artifacts):
 
 - ESP32 boards: `vein-runner-esp32.bin` (or `-esp32-psram` for one with PSRAM, such as a WROVER,
   `-esp32c3`, `-esp32c6`, `-esp32s3-psram` for an S3 with octal PSRAM, such as N8R8 or N16R8) is the whole flash image. Write it at 0x0 with
-  `pip install esptool` and `esptool.py write_flash 0x0 vein-runner-esp32.bin`, or from the browser
+  `pip install esptool` and `esptool write-flash 0x0 vein-runner-esp32.bin`, or from the browser
   with Espressif's [esptool-js](https://espressif.github.io/esptool-js/).
 - Picos: hold BOOTSEL while plugging the board in, then copy `vein-runner-pico.uf2` (or
-  `-picow`, `-pico2w`) onto the drive that appears.
+  `-picow`, `-pico2`, `-pico2w`) onto the drive that appears.
 
 ESP32-C3, C6 and S3 boards have a USB-serial chip, the chip's own USB port, or both. The runner
 listens and prints on both, so either connector works. Leave the USB pins alone in your programs:
@@ -153,6 +155,11 @@ upload: Wi-Fi settings saved on the board; it is connecting
 board: vein: wifi: connected, 192.168.1.57 (vein-a1b2c3.local), uploads on port 4242
 ```
 
+Or from a browser that can talk to serial ports (Chrome, Edge, Firefox 151): the runner speaks
+[Improv Wi-Fi](https://www.improv-wifi.com/serial), so "Connect device to Wi-Fi" on that page, or
+[ESP Web Tools](https://esphome.github.io/esp-web-tools/) after installing, lists the networks the board
+hears and joins the one you pick. A network the board could not join is not saved.
+
 From then on, upload and watch without a cable. `tools/mcu scan` lists the boards on your
 network (it needs `avahi-browse` from avahi-utils on Linux, or `dns-sd` on macOS), and
 `tools/mcu monitor PORT` only shows what a board prints. The `.local` name works on macOS and on Linux with
@@ -204,14 +211,15 @@ let m = vein.Mqtt.connect_tls_login("xyz.s1.eu.hivemq.cloud", 8883, "garden", 60
   it uses, or run `openssl s_client -showcerts -connect HOST:PORT`: the root is the issuer of
   the last certificate it shows, and its authority publishes it. There is no mode that skips
   the check; a missing or malformed certificate fails `Io { code: 22 }`.
-- **RAM:** a TLS session takes about 40 KB, so a board keeps two at most (`Io { code: 24 }` for
-  a third). The handshake peaks at 52 KB with a chain like Let's Encrypt's, so an ESP32 refuses one
-  with less than 56 KB free (`Io { code: 12 }`). On a plain ESP32 `mcucloud` fits with only 4 KB to
-  spare, and that on the emulated one, without a Wi-Fi radio: count on PSRAM for TLS, or an
-  ESP32-C3 or C6, or a Pico 2 W.
+- **RAM:** a TLS session takes about 24 KB on an ESP32 and 40 on a Pico W, so a board keeps two at
+  most (`Io { code: 24 }` for a third). The handshake peaks at 44 KB with Let's Encrypt's chain, so an
+  ESP32 refuses one with less than 48 KB free (`Io { code: 12 }`). On an ESP32 without PSRAM the
+  runner sets that much aside before it starts a program that can open one, so such a program may get
+  less than its 64 KB of memory: 30-42 KB for the ones tried on a plain ESP32, and it says how much.
+  For more than that take one with PSRAM or a Pico 2 W.
 - **Time:** certificates have dates, so the board asks NTP servers (pool.ntp.org) for the time once
   Wi-Fi is up. A Pico W needs it to check a certificate and fails `Io { code: 62 }` if no answer
-  comes. An ESP32 waits up to 2 s for it, then goes on without looking at the dates and says so in
+  comes. An ESP32 waits up to 7 s for it, then goes on without looking at the dates and says so in
   the log. (Its mbedTLS is built without date checks; vein-runner makes them itself.)
 - A failed handshake or certificate check fails `Io { code: 71 }`, and the board's log says why.
 - CI runs all of this on an emulated ESP32 against Mosquitto and HTTPS servers
@@ -281,14 +289,23 @@ And on an ESP32 with the network on (see Wi-Fi below), without and with PSRAM:
 
 | Program | Size | C stack used | Least free RAM |
 | --- | --- | --- | --- |
-| Weather station with display | 32 KB | 14 KB | 33, 92 KB |
-| BME280 to MQTT, with Home Assistant discovery | 46 KB | 12 KB | 17, 89 KB |
-| BME280 to MQTT over TLS | 37 KB | 14 KB | 8, 52 KB |
+| Weather station with display | 32 KB | 13 KB | 25, 88 KB |
+| BME280 to MQTT, with Home Assistant discovery | 46 KB | 11 KB | 30, 86 KB |
+| BME280 to MQTT over TLS | 37 KB | 14 KB | 41, 54 KB |
 
-A program starts with about 223 KB free on a plain ESP32, 202 KB on an ESP32-C3 and 244 KB on a
-Pico. Out of that come its C stack, its WebAssembly memory, and wasm3's compiled code: 1.2 to 2.7
+(The runner keeps some free for the radio and for TLS, and gives the program the rest, so the least there
+is says little about how much more would fit.)
+
+A program starts with about 221 KB free on a plain ESP32, 250 KB on an ESP32-C3 and 242 KB on a
+Pico. Out of that come its C stack, its WebAssembly memory, and wasm3's compiled code: up to 1.7
 times the program's size, plus about 28 KB. A plain ESP32 has 50 KB more for that code: instruction
 RAM, which the runner frees by leaving wasm3's own operations in flash.
+
+**Compact code.** wasm3 as it comes writes the address of each operation and the number of each slot
+as a word, which made the code up to 2.7 times the program's size. Without PSRAM vein-runner's wasm3
+writes 16-bit units instead, an operation as its place in a table of the ones in use. The MQTT example
+takes 45 KB less that way. On an emulated ESP32 and ESP32-C3 the benchmark runs as fast as before, on a
+Pico 5% slower. With PSRAM there is room for the wide code, and it stays.
 
 **WebAssembly memory** comes in pages of 64 KB, and one is a lot for these boards: an ESP32's
 largest free block is about 107 KB. The examples touch 13 KB of theirs, so where RAM is short the
@@ -332,7 +349,7 @@ start it again by itself after the restart (an ESP32 would otherwise crash and r
 reset, or upload a program, to run one.
 
 **Code size is memory.** wasm3 compiles each function a program calls, so a program's WebAssembly
-size shows up several times over in RAM. Two things in std are large: converting bytes to `str`
+size shows up in RAM as well. Two things in std are large: converting bytes to `str`
 (`std.bytes.to_str`, 48 KB of code for its fast UTF-8 validator) and formatting integers (`"$n"`,
 4 KB). Vein has small ones of its own, which its drivers, `Mqtt.poll` and `HttpResponse.text` use:
 `vein.text_of(bytes)`, `vein.push_digits` and `vein.fixed(2508, 100, 2)`. On a plain ESP32 with
@@ -347,8 +364,8 @@ settings go to NVS; on a Pico both go to the flash set aside for a file system.
 ([measured on arduino-esp32 3.0.7](https://forum.arduino.cc/t/esp32-using-more-than-50-000-bytes-of-memory-for-wifi/1378106):
 about 311 KB free before, 264 KB after), and name lookup, mDNS and the time some more. CI runs the
 MQTT examples on an emulated plain ESP32 with the network on: Wi-Fi's own buffers are allocated and
-QEMU's Ethernet card stands in for the radio, which leaves 156 KB, 71 less than without. They fit;
-on a real board that is still to be seen. With PSRAM, or on a Pico 2 W, there is plenty. The runner logs the free heap when a program starts and the
+QEMU's Ethernet card stands in for the radio, which leaves 150 KB, 71 less than without. They fit, and
+they do on Wokwi's simulated radio; on a real board that is still to be seen. With PSRAM, or on a Pico 2 W, there is plenty. The runner logs the free heap when a program starts and the
 lowest point while it ran.
 
 ## Limits

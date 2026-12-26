@@ -11,6 +11,7 @@ extern "C" {
 #include "vein_abi.h"
 #include "vein_board.h"
 #include "vein_host.h"
+#include "vein_improv.h"
 #include "vein_proto.h"
 }
 #include "vein_board_arduino.h"
@@ -30,6 +31,7 @@ static portMUX_TYPE vein_mux = portMUX_INITIALIZER_UNLOCKED;
 #include <WiFi.h>
 #if defined(ESP32)
 #include <ESPmDNS.h>
+#include <esp_mac.h>
 #else
 #include <LEAmDNS.h>
 #endif
@@ -61,7 +63,7 @@ static vp_magic usb_magic;
 static bool wire_started = false;
 static bool spi_started = false;
 static vp_magic serial_magic;
-static int pending_kind = 0;           // VP_UPLOAD or VP_WIFI once its magic arrived
+static int pending_kind = 0;           // VP_UPLOAD, VP_WIFI or VP_IMPROV once it arrived
 static Stream* pending_stream = nullptr;
 
 #if VEIN_HAS_WIFI
@@ -427,10 +429,96 @@ uint32_t vein_memory_lowest() {
     return mem_lowest == 0xFFFFFFFFu ? 0 : mem_lowest;
 }
 
+// ---- Wi-Fi setup from a browser (vein_improv.h) ----
+
+#if VEIN_HAS_WIFI
+static vi_reader serial_improv;
+#if VEIN_USB_PORT
+static vi_reader usb_improv;
+#endif
+static const vi_reader* pending_improv = nullptr;
+static int pending_asked = 0;
+
+int vein_improv_asked(const vi_reader** r) {
+    *r = pending_improv;
+    return pending_asked;
+}
+
+void vein_improv_write(void* stream, const uint8_t* bytes, size_t len) { ((Stream*)stream)->write(bytes, len); }
+
+// vein-xxxxxx after the end of the board's MAC address, as `tools/mcu scan` shows it.
+static void board_name(char* name, size_t cap) {
+    uint8_t mac[6] = {0, 0, 0, 0, 0, 0};
+    WiFi.macAddress(mac);
+#if defined(ESP32)
+    // The core knows it only once Wi-Fi is on.
+    if ((mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5]) == 0) esp_read_mac(mac, ESP_MAC_WIFI_STA);
+#endif
+    snprintf(name, cap, "vein-%02x%02x%02x", mac[3], mac[4], mac[5]);
+}
+
+static const char* chip_family() {
+#if defined(CONFIG_IDF_TARGET_ESP32)
+    return "ESP32";
+#elif defined(CONFIG_IDF_TARGET_ESP32S3)
+    return "ESP32-S3";
+#elif defined(CONFIG_IDF_TARGET_ESP32C3)
+    return "ESP32-C3";
+#elif defined(CONFIG_IDF_TARGET_ESP32C6)
+    return "ESP32-C6";
+#elif defined(CONFIG_IDF_TARGET)
+    return CONFIG_IDF_TARGET;
+#elif defined(PICO_RP2350)
+    return "RP2350";
+#else
+    return "RP2040";
+#endif
+}
+
+static void improv_answer(Stream* to, int asked, const vi_reader* r) {
+    if (asked == VI_STATE) {
+        bool up = server_started && WiFi.status() == WL_CONNECTED;
+        vi_state(vein_improv_write, to, up ? VI_CONNECTED : VI_READY);
+        if (up) vi_result(vein_improv_write, to, VI_STATE, nullptr, 0);
+    } else if (asked == VI_INFO) {
+        char name[24];
+        board_name(name, sizeof name);
+        const char* const about[] = {"vein-runner", VEIN_RUNNER_VERSION, chip_family(), name};
+        vi_result(vein_improv_write, to, VI_INFO, about, 4);
+    } else {
+        vi_error(vein_improv_write, to, r->error);
+    }
+}
+#endif
+
+// A byte that came over a cable: what it completes, or 0.
+#if VEIN_HAS_WIFI
+static int cable_feed(Stream* from, vp_magic* magic, vi_reader* improv) {
+    uint8_t byte = (uint8_t)from->read();
+    uint32_t now = millis();
+    if (now - improv->heard > 1000) vi_forget(improv);
+    improv->heard = now;
+    int asked = vi_feed(improv, byte);
+    if (asked == VI_CONNECT || asked == VI_NETWORKS) {
+        pending_improv = improv;
+        pending_asked = asked;
+        return VP_IMPROV;
+    }
+    if (asked) improv_answer(from, asked, improv);
+    if (asked || vi_inside(improv)) {
+        magic->matched = 0;  // a network may be called VEIN
+        return 0;
+    }
+    return vp_magic_feed(magic, byte);
+}
+#else
+#define cable_feed(from, magic, improv) vp_magic_feed(magic, (uint8_t)(from)->read())
+#endif
+
 extern "C" int vb_poll(void) {
     mem_sample(false);
     while (!pending_kind && Serial.available() > 0) {
-        int kind = vp_magic_feed(&serial_magic, (uint8_t)Serial.read());
+        int kind = cable_feed(&Serial, &serial_magic, &serial_improv);
         if (kind) {
             pending_kind = kind;
             pending_stream = &Serial;
@@ -442,7 +530,7 @@ extern "C" int vb_poll(void) {
     if (usb_port) {
     }
     while (!pending_kind && usb_port.available() > 0) {
-        int kind = vp_magic_feed(&usb_magic, (uint8_t)usb_port.read());
+        int kind = cable_feed(&usb_port, &usb_magic, &usb_improv);
         if (kind) {
             pending_kind = kind;
             pending_stream = &usb_port;
@@ -503,11 +591,8 @@ bool vein_net_check() {
     net_checked_at = millis();
     if (WiFi.status() != WL_CONNECTED) return false;
     net_wanted = false;
-    // vein-xxxxxx after the end of the board's MAC address, as `tools/mcu scan` shows it.
-    uint8_t mac[6] = {0, 0, 0, 0, 0, 0};
-    WiFi.macAddress(mac);
     char name[24];
-    snprintf(name, sizeof name, "vein-%02x%02x%02x", mac[3], mac[4], mac[5]);
+    board_name(name, sizeof name);
     clock_start();  // for the dates in TLS certificates; lwIP's SNTP waits up to 5 s before it first asks
     if (!server_started) {
         upload_server.begin();
@@ -856,9 +941,9 @@ static bool conn_used[VEIN_TCP_MAX];
 
 static bool conn_ok(uint32_t c) { return c < VEIN_TCP_MAX && conn_used[c]; }
 
-// TLS connections take the handles after the TCP ones. Each session needs about 40 KB of RAM
-// (mbedTLS on the ESP32, which takes 52 during the handshake, BearSSL's buffers on the Pico W), so
-// there are only two, made when asked for and freed on close.
+// TLS connections take the handles after the TCP ones. Each session needs about 24 KB of RAM on an
+// ESP32 (mbedTLS, which takes 45 during the handshake) and 40 on a Pico W (BearSSL's buffers), so there
+// are only two, made when asked for and freed on close.
 #define VEIN_TLS_MAX 2
 static bool clock_set() { return time(nullptr) > 1700000000; }
 #if defined(ESP32)
@@ -883,8 +968,97 @@ static int check_dates(void*, mbedtls_x509_crt* cert, int, uint32_t* flags) {
     return 0;
 }
 
+// mbedTLS allocates 16.7 KB for outgoing records, as much as for incoming ones, though what a client
+// sends in a handshake is well under 1 KB. On a board without PSRAM that is most of what a program has
+// left, so give back what tls_write_most and the handshake do not need. Only with the mbedTLS this was
+// tried with (firmware/emu-test/net); its buffers have fixed sizes, which mbedtls_ssl_free relies on,
+// so stop() has to free this one first.
+#include <mbedtls/version.h>
+// Not with TLS 1.3, which the core leaves off: there a server can make the client send more.
+#if MBEDTLS_VERSION_MAJOR == 4 && !defined(MBEDTLS_SSL_VARIABLE_BUFFER_LENGTH) && \
+    !defined(CONFIG_MBEDTLS_DYNAMIC_BUFFER) && !defined(MBEDTLS_SSL_PROTO_TLS1_3)
+#define VEIN_SMALL_TLS_OUT 1
+#define VEIN_TLS_OUT_SIZE 3072u
+static const uint32_t tls_write_most = 2048;
+#else
+#define VEIN_SMALL_TLS_OUT 0
+static const uint32_t tls_write_most = 16384;
+#endif
+
+// The size of the last allocation that failed, for telling a handshake that ran out of RAM from one
+// that found a bad certificate: mbedTLS reports the second in both cases.
+static volatile uint32_t alloc_failed;
+static TaskHandle_t alloc_watched;
+static void on_alloc_failed(size_t size, uint32_t, const char*) {
+    if (xTaskGetCurrentTaskHandle() == alloc_watched) alloc_failed = size;
+}
+
+// Has the system make what a TLS connection leaves behind, once: the locks for big numbers and for the two
+// hashes, and the table of keys. Each is made when it is first wanted and kept, and in the middle of a
+// program that would be in the middle of the free memory.
+#if MBEDTLS_VERSION_MAJOR >= 4
+#include <esp_crypto_lock.h>
+#include <psa/crypto.h>
+static void tls_warm_up() {
+    static bool done;
+    if (done) return;
+    done = true;
+    esp_crypto_mpi_lock_acquire();
+    esp_crypto_mpi_lock_release();
+    psa_crypto_init();
+    uint8_t some[64] = {0};
+    psa_key_attributes_t about = PSA_KEY_ATTRIBUTES_INIT;
+    psa_set_key_type(&about, PSA_KEY_TYPE_AES);
+    psa_set_key_algorithm(&about, PSA_ALG_ECB_NO_PADDING);
+    psa_set_key_usage_flags(&about, PSA_KEY_USAGE_ENCRYPT);
+    psa_key_id_t id = 0;
+    if (psa_import_key(&about, some, 16, &id) == PSA_SUCCESS) psa_destroy_key(id);
+    size_t n = 0;
+    psa_hash_compute(PSA_ALG_SHA_256, (const uint8_t*)"vein", 4, some, sizeof some, &n);
+    psa_hash_compute(PSA_ALG_SHA_384, (const uint8_t*)"vein", 4, some, sizeof some, &n);
+}
+#else
+static void tls_warm_up() {}
+#endif
+
 class VeinTlsClient : public WiFiClientSecure {
+#if VEIN_SMALL_TLS_OUT
+    bool small_out = false;
+
+    void shrink_out() {
+        mbedtls_ssl_context& ssl = sslclient->ssl_ctx;
+        uint8_t* old = ssl.MBEDTLS_PRIVATE(out_buf);
+        if (!old) return;
+        uint8_t* now = (uint8_t*)heap_caps_realloc(old, VEIN_TLS_OUT_SIZE, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        if (!now) return;
+        small_out = true;
+        ssl.MBEDTLS_PRIVATE(out_buf) = now;
+        if (now == old) return;
+        ssl.MBEDTLS_PRIVATE(out_ctr) = now + (ssl.MBEDTLS_PRIVATE(out_ctr) - old);
+        ssl.MBEDTLS_PRIVATE(out_hdr) = now + (ssl.MBEDTLS_PRIVATE(out_hdr) - old);
+        ssl.MBEDTLS_PRIVATE(out_len) = now + (ssl.MBEDTLS_PRIVATE(out_len) - old);
+        ssl.MBEDTLS_PRIVATE(out_iv) = now + (ssl.MBEDTLS_PRIVATE(out_iv) - old);
+        ssl.MBEDTLS_PRIVATE(out_msg) = now + (ssl.MBEDTLS_PRIVATE(out_msg) - old);
+    }
+#endif
+
 public:
+    uint32_t wrong = 0;  // after a failed handshake, what was wrong with the certificate: mbedTLS's flags
+
+#if VEIN_SMALL_TLS_OUT
+    // WiFiClientSecure calls it too, when a connection breaks.
+    void stop() override {
+        if (small_out) {
+            uint8_t*& out = sslclient->ssl_ctx.MBEDTLS_PRIVATE(out_buf);
+            memset(out, 0, VEIN_TLS_OUT_SIZE);
+            heap_caps_free(out);
+            out = nullptr;
+            small_out = false;
+        }
+        WiFiClientSecure::stop();
+    }
+#endif
+
     // Connects and does the handshake as WiFiClientSecure::connect would, in two steps, to put
     // check_dates in between. 0, or what failed: 1 for the connection, else mbedTLS's error. Frees
     // `ca`, the authority's certificate, as soon as mbedTLS has read it: the handshake wants the room.
@@ -895,9 +1069,15 @@ public:
         setCACert(nullptr);
         free(ca);
         if (!connected) return sslclient->last_error < -1 ? sslclient->last_error : 1;
+#if VEIN_SMALL_TLS_OUT
+        shrink_out();
+#endif
         if (clock_set()) mbedtls_ssl_conf_verify(&sslclient->ssl_conf, check_dates, nullptr);
         int code = ssl_starttls_handshake(sslclient.get());
+        // The handshake fails by itself where the certificate is wrong; this is in case it ever did not.
+        if (code >= 0 && mbedtls_ssl_get_verify_result(&sslclient->ssl_ctx) != 0) code = MBEDTLS_ERR_X509_CERT_VERIFY_FAILED;
         if (code < 0) {
+            wrong = mbedtls_ssl_get_verify_result(&sslclient->ssl_ctx);
             stop();
             return code;
         }
@@ -907,6 +1087,7 @@ public:
 };
 #else
 typedef BearSSL::WiFiClientSecure VeinTlsClient;
+static void tls_warm_up() {}
 #endif
 struct VeinTls {
     VeinTlsClient* client;
@@ -921,6 +1102,44 @@ static VeinTlsClient* tls_of(uint32_t c) {
     return tls_conns[c - VEIN_TCP_MAX].client;
 }
 
+#if defined(ESP32)
+// Room for the two buffers of 16.7 KB each that mbedTLS starts a connection with. A program that makes TLS
+// connections has it set aside from the start, in one piece, and gets it back for the connection: by
+// then the rest of the free memory is in smaller ones. A board with PSRAM has room enough.
+#define VEIN_TLS_ROOM (34u * 1024u)
+// What a handshake takes in all with Let's Encrypt's chain, and a little: 44 KB (firmware/emu-test/net), or
+// 52 where the outgoing buffer stays large.
+#define VEIN_TLS_LEAST ((VEIN_SMALL_TLS_OUT ? 48u : 56u) * 1024u)
+static void* tls_room;
+static bool tls_wanted;
+
+static void tls_hold_room() {
+    for (const VeinTls& t : tls_conns) {
+        if (t.client) return;  // it is in use
+    }
+    if (tls_wanted && !tls_room) tls_room = heap_caps_malloc(VEIN_TLS_ROOM, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+}
+
+static void tls_give_room() {
+    heap_caps_free(tls_room);
+    tls_room = nullptr;
+}
+
+static bool tls_room_left() {
+    if (psramFound()) return true;
+    if (vein_free_memory() < VEIN_TLS_LEAST) return false;
+    void* in = heap_caps_malloc(VEIN_TLS_ROOM / 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    void* out = heap_caps_malloc(VEIN_TLS_ROOM / 2 - 64, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    bool both = in && out;
+    heap_caps_free(in);
+    heap_caps_free(out);
+    return both;
+}
+#else
+static void tls_hold_room() {}
+static void tls_give_room() {}
+#endif
+
 static void tls_free(VeinTls& t) {
     if (t.client) {
         t.client->stop();
@@ -933,9 +1152,26 @@ static void tls_free(VeinTls& t) {
 #endif
 }
 
+#if defined(ESP32)
+#include <esp_netif.h>
+#include <lwip/priv/tcp_priv.h>
+// lwIP remembers a connection for two minutes after closing it, in a block of 256 bytes wherever there
+// was room at the time: in the middle of what is free now, which leaves no piece large enough for the
+// next program or a TLS buffer. A board that opens a few connections from random ports can forget them.
+static void forget_closed() {
+    if (WiFi.status() != WL_CONNECTED) return;
+    esp_netif_tcpip_exec([](void*) -> esp_err_t {
+        for (int i = 0; i < 64 && tcp_tw_pcbs; i++) tcp_abort(tcp_tw_pcbs);  // in this state it only frees it
+        return ESP_OK;
+    }, nullptr);
+}
+#else
+static void forget_closed() {}
+#endif
+
 static void net_say(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 static void net_say(const char* fmt, ...) {
-    char line[160];
+    char line[240];
     va_list args;
     va_start(args, fmt);
     int n = vsnprintf(line, sizeof line, fmt, args);
@@ -968,12 +1204,12 @@ static void clock_start() {
 }
 #endif
 
-// Writes all of it: before arduino-esp32 3.3.2 a TLS write sends at most one 16 KB record.
+// Writes all of it, at most `most` bytes at a time: a TLS write sends at most one record.
 template <class C>
-static int32_t client_send(C& c, const uint8_t* bytes, uint32_t len) {
+static int32_t client_send(C& c, const uint8_t* bytes, uint32_t len, uint32_t most = 0xFFFFFFFFu) {
     if (!c.connected()) return VEIN_CLOSED;
     while (len > 0) {
-        size_t n = c.write(bytes, len);
+        size_t n = c.write(bytes, len < most ? len : most);
         if (n == 0) return VEIN_CLOSED;
         bytes += n;
         len -= (uint32_t)n;
@@ -1073,27 +1309,34 @@ extern "C" int32_t vb_tls_connect(const char* host, uint32_t host_len, uint32_t 
     }
 #endif
 
+    forget_closed();
     VeinTls t = {};
-    char* pem = (char*)malloc(ca_len + 1);
-    if (!pem) return -12;  // ENOMEM
-    memcpy(pem, ca, ca_len);
-    pem[ca_len] = 0;
 #if defined(ESP32)
-    // Two 16.7 KB buffers, the certificates and the arithmetic on them, all of it in internal RAM. A board
-    // with PSRAM has enough of that, as the program is elsewhere.
-    if (!psramFound() && (vein_free_memory() < 56u * 1024u || vein_largest_block() < 20u * 1024u)) {
-        free(pem);
-        net_say("tls: %s:%u needs about 52 KB of RAM, %u KB free (largest block %u KB)", name, (unsigned)port,
-                (unsigned)(vein_free_memory() / 1024), (unsigned)(vein_largest_block() / 1024));
+    // A 16.7 KB buffer, a smaller one, the certificates and the arithmetic on them, all of it in internal
+    // RAM. A board with PSRAM has enough of that, as the program is elsewhere.
+    tls_give_room();
+    if (!tls_room_left()) {
+        net_say("tls: %s:%u needs %u KB of RAM, %u KB free (largest block %u KB)", name, (unsigned)port,
+                (unsigned)(VEIN_TLS_LEAST / 1024), (unsigned)(vein_free_memory() / 1024), (unsigned)(vein_largest_block() / 1024));
+        tls_hold_room();
         return -12;
     }
-    t.client = new (std::nothrow) VeinTlsClient();
+#endif
+    char* pem = (char*)malloc(ca_len + 1);
+    if (pem) {
+        memcpy(pem, ca, ca_len);
+        pem[ca_len] = 0;
+    }
+#if defined(ESP32)
+    t.client = pem ? new (std::nothrow) VeinTlsClient() : nullptr;
     if (!t.client) {
         free(pem);
-        return -12;
+        tls_hold_room();
+        return -12;  // ENOMEM
     }
     t.client->setHandshakeTimeout((timeout_ms + 999) / 1000);
 #else
+    if (!pem) return -12;
     t.ca = new (std::nothrow) BearSSL::X509List(pem);
     free(pem);
     if (!t.ca) return -12;
@@ -1110,20 +1353,28 @@ extern "C" int32_t vb_tls_connect(const char* host, uint32_t host_len, uint32_t 
     BearSSL::WiFiClientSecure::setTLSConnectTimeout((int)timeout_ms);  // the handshake
 #endif
 #if defined(ESP32)
+    heap_caps_register_failed_alloc_callback(on_alloc_failed);
+    alloc_watched = xTaskGetCurrentTaskHandle();
+    alloc_failed = 0;
     int code = t.client->open(name, (uint16_t)port, (int32_t)timeout_ms, pem);
     bool connected = code == 0;
 #else
     bool connected = t.client->connect(name, (uint16_t)port, (int32_t)((timeout_ms + 999) / 1000));  // TCP, in s
 #endif
     if (!connected) {
-        char why[100] = "";
+        char why[120] = "";
 #if defined(ESP32)
         if (code == 1) {
             snprintf(why, sizeof why, "nothing answers there");
         } else if (code == -1) {
             snprintf(why, sizeof why, "no answer to the handshake in time");
-        } else if (code == -141) {  // PSA_ERROR_INSUFFICIENT_MEMORY, which mbedtls_strerror does not know
-            snprintf(why, sizeof why, "not enough RAM for the handshake");
+        } else if (code == -141 || alloc_failed) {  // -141: PSA_ERROR_INSUFFICIENT_MEMORY
+            snprintf(why, sizeof why, "not enough RAM for the handshake (%u bytes more)", (unsigned)alloc_failed);
+        } else if (code == MBEDTLS_ERR_X509_CERT_VERIFY_FAILED && t.client->wrong != 0xFFFFFFFFu) {
+            mbedtls_x509_crt_verify_info(why, sizeof why, "", t.client->wrong);
+            for (char* line; (line = strchr(why, '\n'));) *line = line[1] ? ';' : 0;  // one line for each flag
+        } else if (code == -0x50) {  // MBEDTLS_ERR_NET_CONN_RESET, another one it does not know
+            snprintf(why, sizeof why, "the server hung up during the handshake");
         } else {
             mbedtls_strerror(code, why, sizeof why);
         }
@@ -1132,6 +1383,7 @@ extern "C" int32_t vb_tls_connect(const char* host, uint32_t host_len, uint32_t 
 #endif
         net_say("tls: %s:%u failed (%d): %s", name, (unsigned)port, code, why);
         tls_free(t);
+        tls_hold_room();
         return -71;  // EPROTO: refused, or the handshake or the certificate check failed
     }
     tls_conns[slot] = t;
@@ -1144,7 +1396,13 @@ extern "C" int32_t vb_tls_connect(const char* host, uint32_t host_len, uint32_t 
 
 extern "C" int32_t vb_tcp_send(uint32_t conn, const uint8_t* bytes, uint32_t len) {
 #if VEIN_HAS_WIFI
-    if (VeinTlsClient* t = tls_of(conn)) return client_send(*t, bytes, len);
+    if (VeinTlsClient* t = tls_of(conn)) {
+#if defined(ESP32)
+        return client_send(*t, bytes, len, tls_write_most);
+#else
+        return client_send(*t, bytes, len);
+#endif
+    }
     if (!conn_ok(conn)) return VEIN_CLOSED;
     return client_send(conns[conn], bytes, len);
 #else
@@ -1168,6 +1426,7 @@ extern "C" void vb_tcp_close(uint32_t conn) {
 #if VEIN_HAS_WIFI
     if (conn >= VEIN_TCP_MAX && conn < VEIN_TCP_MAX + VEIN_TLS_MAX) {
         tls_free(tls_conns[conn - VEIN_TCP_MAX]);
+        tls_hold_room();
         return;
     }
     if (!conn_ok(conn)) return;
@@ -1178,8 +1437,34 @@ extern "C" void vb_tcp_close(uint32_t conn) {
 #endif
 }
 
+uint32_t vein_net_tidy(bool tls) {
+#if VEIN_HAS_WIFI
+    if (tls) tls_warm_up();
+    forget_closed();
+#if defined(ESP32)
+    tls_wanted = tls && !psramFound();
+    tls_hold_room();
+    if (!tls_wanted) return 0;
+    // Besides the 16 that every program leaves; and 6 for the authority's certificate and what the program
+    // allocates in the meantime.
+    const uint32_t needs = VEIN_TLS_LEAST + 6u * 1024u - 16u * 1024u;
+    if (!tls_room) return needs;
+    return needs > VEIN_TLS_ROOM ? needs - VEIN_TLS_ROOM : 0;
+#else
+    return tls ? 24u * 1024u : 0;  // BearSSL's 40, less 16
+#endif
+#else
+    (void)tls;
+    return 0;
+#endif
+}
+
 void vein_net_reset() {
 #if VEIN_HAS_WIFI
+#if defined(ESP32)
+    tls_wanted = false;
+#endif
+    tls_give_room();
     for (uint32_t i = 0; i < VEIN_TCP_MAX + VEIN_TLS_MAX; i++) vb_tcp_close(i);
 #endif
 }

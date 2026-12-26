@@ -45,9 +45,9 @@ def run(*command):
 def certificates(d):
     """ca.pem and other.pem, and four servers' certificates: good, stranger, misnamed, expired.
 
-    The keys are as long as Let's Encrypt's: 4096 bits for the authority, 2048 for the intermediate that
-    signs and for the servers, which send their own certificate and the intermediate's. Checking them
-    takes the most memory a program ever needs."""
+    They form the chain Let's Encrypt's do since 2026: an authority and one below it with keys of 4096
+    bits, an intermediate that signs and the server with 2048. The server sends all but the first.
+    Checking them takes the most memory a program ever needs."""
     for name in ("ca", "other"):
         run("openssl", "req", "-x509", "-newkey", "rsa:4096", "-nodes", "-days", "3650", "-subj", "/CN=Vein test " + name,
             "-keyout", "%s/%s.key" % (d, name), "-out", "%s/%s.pem" % (d, name))
@@ -56,13 +56,13 @@ def certificates(d):
                 "default_md=sha256\nunique_subject=no\npolicy=p\n[p]\ncommonName=supplied\n" % (d, d))
     open(d + "/index.txt", "w").close()
     now = time.time()
-    for name, signer, host, start, end in (("middle", "ca", "Vein test middle", -1, 365), ("good", "middle", HOST, -1, 365),
+    for name, signer, host, start, end in (("root", "ca", "Vein test root", -1, 365), ("middle", "root", "Vein test middle", -1, 365), ("good", "middle", HOST, -1, 365),
                                            ("stranger", "other", HOST, -1, 365), ("misnamed", "middle", "example.com", -1, 365),
                                            ("expired", "middle", HOST, -30, -1)):
         at = "%s/%s" % (d, name)
-        run("openssl", "req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=" + host, "-keyout", at + ".key", "-out", at + ".csr")
+        run("openssl", "req", "-newkey", "rsa:4096" if name == "root" else "rsa:2048", "-nodes", "-subj", "/CN=" + host, "-keyout", at + ".key", "-out", at + ".csr")
         with open(at + ".ext", "w") as f:
-            if name == "middle":
+            if name in ("root", "middle"):
                 f.write("basicConstraints=critical,CA:TRUE\nkeyUsage=keyCertSign\n")
             else:
                 f.write("subjectAltName=%s:%s\n" % ("IP" if host == HOST else "DNS", host))
@@ -70,9 +70,9 @@ def certificates(d):
         run("openssl", "ca", "-batch", "-notext", "-config", d + "/ca.cnf", "-cert", "%s/%s.pem" % (d, signer),
             "-keyfile", "%s/%s.key" % (d, signer), "-in", at + ".csr", "-out", at + ".pem",
             "-startdate", day(start), "-enddate", day(end), "-extfile", at + ".ext")
-        if signer == "middle":
-            with open(at + ".pem", "a") as chain, open(d + "/middle.pem") as middle:
-                chain.write(middle.read())
+        if signer in ("root", "middle"):
+            with open(at + ".pem", "a") as chain, open("%s/%s.pem" % (d, signer)) as above:
+                chain.write(above.read())
 
 
 # --- servers; the ports are those in main.blood here and in ../tls ---
@@ -162,8 +162,9 @@ def examples(d):
     os.mkdir(w)
     for name in ("vein", "examples", "tools"):
         shutil.copytree(os.path.join(ROOT, name), os.path.join(w, name))
+    shutil.copytree(os.path.join(HERE, "..", "tls"), w + "/tls")
     with open(w + "/workspace.blood", "w") as f:
-        f.write('Workspace {\n    members: ["vein", "examples/*"]\n    toolchain: "0.0.22"\n}\n')
+        f.write('Workspace {\n    members: ["vein", "examples/*", "tls"]\n    toolchain: "0.0.22"\n}\n')
     with open(d + "/ca.pem") as f:
         ca = f.read().replace("\n", "\\n")
 
@@ -182,8 +183,10 @@ def examples(d):
     change(w + "/examples/mcucloud/main.blood", address, (r"PORT: u16 = \d+", "PORT: u16 = 18831"),
            (r'USER: str = "[^"]*"', 'USER: str = "vein"'), (r'PASSWORD: str = "[^"]*"', 'PASSWORD: str = "secret"'),
            (r"login, vein\.ISRG_ROOT_X1", 'login, "%s"' % ca))
-    for name in ("mcunet", "mcucloud"):
-        subprocess.run([w + "/tools/build-mcu.sh", name + ".vein_main", "%s/%s.wasm" % (d, name)], cwd=w, check=True,
+    # emutls without its large messages, for a board short of RAM.
+    change(w + "/tls/main.blood", (r"(?s)    let login: vein\.MqttLogin.*?(?=    for c in \[)", ""))
+    for name, out in (("mcunet", "mcunet"), ("mcucloud", "mcucloud"), ("emutls", "emurefuse")):
+        subprocess.run([w + "/tools/build-mcu.sh", name + ".vein_main", "%s/%s.wasm" % (d, out)], cwd=w, check=True,
                        stdout=subprocess.DEVNULL)
 
 
@@ -239,7 +242,9 @@ def main():
         expect(rb"Hello from Blood!", 15)
         return line
 
+    checks.only = None  # everything else needs it
     check("takes Wi-Fi settings and connects", joins)
+    checks.only = args.only
 
     def weather():
         board.upload(wasm("mcuweather"))
@@ -341,36 +346,108 @@ def main():
             return "lowest free memory %s KB" % boards.number(r"lowest free memory while it ran: (\d+) KB", out)
         return body
 
-    if args.psram:  # too much in one program for the RAM of a plain ESP32
-        check("TCP, HTTP and MQTT, right and wrong", says(
-            "emunet", r"unknown host: Error\.UnknownHost", r"closed port: Error\.Io \{ code: 111 \}", r"mute server: 0 bytes after 7\d\d ms",
-            r"http: 200, 2000 bytes", r"http kept open: 200, 2000 bytes in \d{1,3} ms", r"http cut short: Error\.Disconnected",
-            r"emunet/plain: 3000 bytes back", r"mqtt: ok"))
-        refused = r"Error\.Io \{ code: 71 \}"
+    check("TCP, HTTP and MQTT, right and wrong", says(
+        "emunet", r"unknown host: Error\.UnknownHost", r"closed port: Error\.Io \{ code: 111 \}", r"mute server: 0 bytes after 7\d\d ms",
+        r"http: 200, 2000 bytes", r"http kept open: 200, 2000 bytes in \d{1,3} ms", r"http cut short: Error\.Disconnected",
+        r"emunet/plain: 3000 bytes back", r"mqtt: ok"))
+    refused = r"Error\.Io \{ code: 71 \}"
+    wrong_ones = (
+        "tls stranger: " + refused, "tls misnamed: " + refused, "tls expired: " + refused, "tls not TLS: " + refused,
+        "tls closed: " + refused, r"tls no certificate: Error\.Io \{ code: 22 \}", r"tls bad certificate: Error\.Io \{ code: 22 \}",
+        r"tls five times: 5")
+    if args.psram:
         check("TLS, right and wrong", says(
-            "emutls", r"emunet/tls: 3000 bytes back", r"mqtts: ok", r"https: 200, 9000 bytes", "tls stranger: " + refused,
-            "tls misnamed: " + refused, "tls expired: " + refused, "tls not TLS: " + refused, "tls closed: " + refused,
-            r"tls no certificate: Error\.Io \{ code: 22 \}", r"tls bad certificate: Error\.Io \{ code: 22 \}", r"tls five times: 5"))
+            "emutls", r"emunet/tls: 3000 bytes back", r"mqtts: ok", r"https: 200, 9000 bytes", *wrong_ones))
+    else:
+        check("TLS, right and wrong certificates", says("emurefuse", *wrong_ones))
 
     def leaks():
-        """What connections leave behind must not add up."""
+        """What connections leave behind must not add up, nor lie about in the middle of the free memory."""
         free = []
         for i in range(4):
             board.upload(wasm("mcucloud" if i % 2 else "mcunet"))
             expect(rb"mqtt: \{", 60)
             board.upload(wasm("mcublink"))
-            free.append(boards.number(r"program: (\d+) KB free", expect(rb"starting the program: [^\n]*\n", 15)))
+            line = expect(rb"starting the program: [^\n]*\n", 15)
+            free.append(boards.number(r"program: (\d+) KB free", line))
+            largest = boards.number(r"largest block (\d+) KB", line)
+            if largest < 100:
+                raise Failed("the free memory is in pieces, the largest %d KB" % largest)
             board.drain(1.0)
         if free[0] - free[-1] > 6:
             raise Failed("free memory shrinks: %s KB" % free)
-        return "free memory after each: %s KB" % free
+        return "free memory after each: %s KB, the largest block %d" % (free, largest)
 
     check("four connections in a row, no leak", leaks)
+
+    def browser():
+        """Wi-Fi set up from a browser: Improv, as the installer page's ESP Web Tools speak it."""
+        def packet(kind, data):
+            head = b"IMPROV\x01" + bytes([kind, len(data)]) + data
+            return head + bytes([sum(head) & 0xFF])
+
+        def ask(command, *strings, spoil=0):
+            data = b"".join(bytes([len(s)]) + s for s in strings)
+            whole = packet(3, bytes([command, len(data)]) + data)
+            board.send(whole[:-1] + bytes([(whole[-1] + spoil) & 0xFF]))
+            return len(board.log)
+
+        def answers(since, done, seconds=10):
+            """The packets that came: (type, bytes), or for a result its strings. Up to the one `done` likes."""
+            end, at, got = time.time() + seconds, since, []
+            while time.time() < end:
+                board.pump(0.05)
+                while True:
+                    at = board.log.find(b"\nIMPROV\x01", since)
+                    if at < 0 or len(board.log) < at + 11 or len(board.log) < at + 12 + board.log[at + 9]:
+                        break
+                    kind, data = board.log[at + 8], board.log[at + 10:at + 10 + board.log[at + 9]]
+                    if packet(kind, data) != board.log[at + 1:at + 11 + len(data)]:
+                        raise Failed("a damaged packet: %r" % board.log[at:at + 12 + len(data)])
+                    since = at + 11 + len(data)
+                    if kind == 4:
+                        strings, i = [], 2
+                        while i < len(data):
+                            strings.append(data[i + 1:i + 1 + data[i]].decode())
+                            i += 1 + data[i]
+                        data = (data[0], strings)
+                    got.append((kind, data))
+                    if done(got[-1]):
+                        return got
+            raise Failed("the board answered only %r" % got)
+
+        def same(got, want):
+            if got != want:
+                raise Failed("the board answered %r, not %r" % (got, want))
+
+        start = len(board.log)
+        same(answers(ask(2), lambda p: p[0] == 4), [(1, b"\x04"), (4, (2, []))])
+        about = answers(ask(3), lambda p: p[0] == 4)[0][1][1]
+        if about[0] != "vein-runner" or about[2:] != ["ESP32", "vein-123456"]:
+            raise Failed("it says it is %s" % about)
+        same(answers(ask(9), lambda p: p[0] == 2), [(2, b"\x02")])
+        same(answers(ask(2, spoil=1), lambda p: p[0] == 2), [(2, b"\x01")])
+        if b"stopped for an upload" in board.log[start:]:
+            raise Failed("a question stopped the program")
+        same(answers(ask(4), lambda p: p == (4, (4, []))),
+             [(4, (4, ["VEIN home", "-40", "YES"])), (4, (4, ["caf\u00e9", "-60", "NO"])), (4, (4, []))])
+        expect(rb"Hello from Blood!", 15)
+        same(answers(ask(1, b"slow", b"pass"), lambda p: p == (1, b"\x02"), 30), [(1, b"\x03"), (2, b"\x03"), (1, b"\x02")])
+        expect(rb"wifi: connected, [^\n]*uploads on port 4242", 30)  # back on the network it was on
+        same(answers(ask(1, b"VEIN home", b"pass word"), lambda p: p[0] == 4, 30), [(1, b"\x03"), (1, b"\x04"), (4, (1, []))])
+        expect(rb"Hello from Blood!", 15)
+        return "%s %s" % (about[0], about[1])
+
+    check("Wi-Fi set up from a browser", browser)
 
     def slow():
         """Wi-Fi that is up only after the program has started: the runner sees to the rest by itself."""
         board.send(b"VEIW\x04slow\x04pass")
-        expect(rb"could not connect yet", 30)
+        expect(rb"emu: the heap is whole", 10)
+        start = time.time()
+        board.upload(wasm("mcublink"))  # which does not have to wait for it
+        if time.time() - start > 8:
+            raise Failed("an upload had to wait for the network")
         expect(rb"Hello from Blood!", 15)
         expect(rb"wifi: connected, [^\n]*uploads on port 4242", 30)
         over_the_network()

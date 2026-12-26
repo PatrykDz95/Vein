@@ -108,14 +108,20 @@ pub fn ds3231_decode(b: [u8]) -> DateTime fails { Error } {
         from_bcd(h & 0x3F)
     }
     let century: u16 = if (b[5] & 0x80) != 0 { 100 } else { 0 }
+    let year: u16 = 2000 + century + from_bcd(b[6]).to_u16()
+    let month: u8 = from_bcd(b[5] & 0x1F)
+    let day: u8 = from_bcd(b[4] & 0x3F)
+    // The chip only counts weekdays, from whatever number it was given: other software often makes
+    // Sunday 1. The date tells for sure.
+    let known: bool = month >= 1 && month <= 12 && day >= 1
     DateTime {
-        year: 2000 + century + from_bcd(b[6]).to_u16(),
-        month: from_bcd(b[5] & 0x1F),
-        day: from_bcd(b[4] & 0x3F),
+        year,
+        month,
+        day,
         hour,
         minute: from_bcd(b[1] & 0x7F),
         second: from_bcd(b[0] & 0x7F),
-        weekday: b[3] & 0x07,
+        weekday: if known { weekday_of(year, month, day) } else { b[3] & 0x07 },
     }
 }
 

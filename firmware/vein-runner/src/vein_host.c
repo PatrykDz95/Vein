@@ -2,6 +2,7 @@
 // calls the board (vein_board.h). Sleeping and waiting happen in 10 ms slices with vb_poll in
 // between, so a new upload can stop a running program.
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "wasm3/wasm3.h"
@@ -335,10 +336,29 @@ uint32_t vein_host_stack_left(void) {
     return low == 0 || here < low ? 0xFFFFFFFFu : (uint32_t)(here - low);
 }
 
-static uint32_t memory_limit;
+static uint32_t memory_limit;       // for the program that runs, or ran last
+static uint32_t memory_limit_asked;
 
 void vein_host_set_memory_limit(uint32_t bytes) {
-    memory_limit = bytes;
+    memory_limit_asked = bytes;
+}
+uint32_t vein_host_memory_limit(void) {
+    return memory_limit;
+}
+
+// Takes the block the program's memory will go to before wasm3's own allocations nibble at it: after a
+// program that used the network the free RAM can be in pieces, only one of them large enough. Settles
+// for less, down to `least`, where even that one is too small by now.
+static void* hold_memory(uint32_t least, size_t* size) {
+    const uint32_t want = memory_limit ? memory_limit : 65536;
+    for (uint32_t bytes = want; bytes >= least; bytes -= 1024) {
+        *size = bytes + sizeof(M3MemoryHeader);
+        void* block = m3_Malloc("Wasm Linear Memory", *size);
+        if (!block) continue;
+        if (bytes < want) memory_limit = bytes;
+        return block;
+    }
+    return NULL;
 }
 void (*vein_host_before_free)(void);
 
@@ -387,10 +407,22 @@ uint32_t vein_host_static_memory(const uint8_t* wasm, size_t len) {
 
 void vein_host_run(const uint8_t* wasm, size_t len, vein_run_result* out) {
     memset(out, 0, sizeof *out);
+    memory_limit = memory_limit_asked;
+    uint32_t least = vein_host_static_memory(wasm, len);
+    if (least < 8192) least = 8192;
+    size_t held_size = 0;
+    void* held = hold_memory(least, &held_size);
     IM3Environment env = m3_NewEnvironment();
-    if (!env) { fail(out, VEIN_RUN_BAD_MODULE, "wasm3", "out of memory"); return; }
+    if (!env) { fail(out, VEIN_RUN_BAD_MODULE, "wasm3", "out of memory"); m3_Free(held); return; }
     IM3Runtime runtime = m3_NewRuntime(env, VEIN_WASM3_STACK, NULL);
-    if (!runtime) { fail(out, VEIN_RUN_BAD_MODULE, "wasm3", "out of memory"); m3_FreeEnvironment(env); return; }
+    if (!runtime) {
+        fail(out, VEIN_RUN_BAD_MODULE, "wasm3", "out of memory");
+        m3_FreeEnvironment(env);
+        m3_Free(held);
+        return;
+    }
+    runtime->memoryBlock = held;  // the runtime's from here on
+    runtime->memoryBlockSize = held_size;
     runtime->memoryLimit = memory_limit;
     IM3Module module = NULL;
     M3Result r = m3_ParseModule(env, &module, wasm, (uint32_t)len);

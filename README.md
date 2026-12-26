@@ -63,14 +63,14 @@ On the simulated board in CI, with the BMP280 datasheet's example sensor values:
 ```
 
 Best fit: an ESP32-C3 or C6, a Pico 2 W, or an ESP32 or ESP32-S3 with PSRAM; a plain ESP32 runs
-every example too, the MQTT ones with little RAM to spare (in an emulator so far); for TLS, count on
-one of the others. Boards, memory figures, the program template and the design choices behind it:
+the examples too, MQTT over TLS included. (All of that on emulated and simulated boards so far, not
+yet on one on a desk.) Boards, memory figures, the program template and the design choices behind it:
 [docs/microcontrollers.md](docs/microcontrollers.md).
 
 New to it? [docs/tutorial.md](docs/tutorial.md) goes from a bare board to your own tested program
-(a button that switches an LED) in about ten minutes. Have an ESP32 and four
+(a button that switches an LED) in about ten minutes. Have an ESP32 or a Pico and four
 minutes? [tools/board-test](tools/board-test/README.txt) flashes it, checks it and writes a report to
-send. With an hour, [docs/hardware-checklist.md](docs/hardware-checklist.md) tries everything in turn.
+send; [tools/pi-check](tools/pi-check/pi_test.sh) does the same for a Raspberry Pi. With an hour, [docs/hardware-checklist.md](docs/hardware-checklist.md) tries everything in turn.
 
 ## What's in it
 

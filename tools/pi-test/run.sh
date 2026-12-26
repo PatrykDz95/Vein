@@ -42,6 +42,8 @@ image=$work/Image
 
 # A Pi 4 or older has no Armv8.2, so not Blood's default CPU.
 (cd "$repo" && BLOOD_CPU=generic blood build pitest.main --target aarch64-linux-gnu -o "$work/pitest")
+# The test for people with a Pi, as they get it.
+"$repo/tools/pi-check/make-kit.sh" "$work/vein-pi-test.tar.gz"
 
 ram=$work/initramfs
 mkdir -p "$ram/bin" "$ram/lib/aarch64-linux-gnu" "$ram/dev" "$ram/proc" "$ram/sys" "$ram/mod" "$ram/etc"
@@ -49,6 +51,7 @@ echo "pi:x:1000:1000::/:/bin/sh" > "$ram/etc/passwd"
 cp "$here/init" "$ram/init"
 chmod +x "$ram/init"
 cp "$work/pitest" "$ram/bin/pitest"
+tar xzf "$work/vein-pi-test.tar.gz" -C "$ram"
 cp -L "$root/usr/bin/busybox" "$ram/bin/busybox"
 cp -L "$root/usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1" "$ram/lib/"
 cp -L "$root/usr/lib/aarch64-linux-gnu/libc.so.6" "$ram/lib/aarch64-linux-gnu/"
@@ -96,13 +99,21 @@ boot() {
             failed=1
         fi
     done
+    # What the kit skips it says, and passes: it has to find what there is.
+    for p in $4; do
+        case $p in i2c) off="I2C is off" ;; spi) off="SPI is off" ;; pwm) off="hardware PWM is off" ;; *) continue ;; esac
+        if grep -q "skip  $off" "$log"; then
+            echo "$1: the kit did not find $p; the whole log is $log" >&2
+            failed=1
+        fi
+    done
 }
 
 failed=0
 for pi in "$@"; do
     case $pi in
-        pi3) boot pi3 raspi3b bcm2710-rpi-3-b.dtb "gpio sim i2c spi pwm pwm-user" ;;
-        pi4) boot pi4 raspi4b bcm2711-rpi-4-b.dtb "gpio sim" ;;
+        pi3) boot pi3 raspi3b bcm2710-rpi-3-b.dtb "gpio sim i2c spi pwm pwm-user kit" ;;
+        pi4) boot pi4 raspi4b bcm2711-rpi-4-b.dtb "gpio sim kit" ;;
         *) echo "run.sh: pi3 or pi4, not $pi" >&2; exit 2 ;;
     esac
 done

@@ -15,6 +15,10 @@ class Link:
     """What a board prints and is sent. A subclass has read(seconds), which returns what arrived within
     that time, if anything, and send(data)."""
 
+    pace = 1  # how many times longer than on a real board things may take
+    lowest_pwm = 5  # Hz
+    starts_heard = True  # what it prints as it starts arrives here
+
     def __init__(self, verbose=False):
         self.verbose = verbose
         self.log = b""     # everything it ever printed
@@ -29,7 +33,7 @@ class Link:
 
     def until(self, pattern, seconds):
         """What the board prints up to and with `pattern`, or None if that takes too long."""
-        end = time.time() + seconds
+        end = time.time() + seconds * self.pace
         while True:
             m = re.search(pattern, self.buf)
             if m:
@@ -59,12 +63,16 @@ class Link:
         answer = self.until(rb"OK \d+\r?\n|ERR[^\n]*\n", 10)
         return None if answer and "OK" in answer else "end: %r" % answer
 
+    def slow_down(self):
+        """Called after an upload that failed: a link that sends too fast for the other end can do better."""
+
     def upload(self, program):
         why = None
         for _ in range(4):
             why = self.upload_once(program)
             if why is None:
                 return
+            self.slow_down()
         raise Failed("upload failed four times, last: " + why)
 
 
@@ -102,7 +110,7 @@ class Checks:
             if panic:
                 raise Failed("the board crashed: " + panic.group(0).decode(errors="replace").strip())
             self.say("ok    %-38s %s" % (name, note or ""))
-        except Failed as e:
+        except (Failed, OSError) as e:  # OSError: a network that keeps this computer from the board, say
             self.failures += 1
             self.say("FAIL  %-38s %s" % (name, e))
             self.say("      the board printed: ..." + board.log[before:][-1500:].decode(errors="replace"))
@@ -129,6 +137,12 @@ class Checks:
         line = self.expect(self.READY, 30).strip().splitlines()[-1]
         self.expect(rb"Hello from Blood!", 15)
         return line
+
+    def answers(self):
+        """For a board that nobody can reset from here: it may have started long before anyone listened."""
+        line = self.board.until(self.READY, 4)
+        self.blink()
+        return line.strip().splitlines()[-1] if line else ""
 
     def example(self, name, says=None, ends=False):
         """Uploads an example over whatever runs, and reads what it says and what it used."""
@@ -164,10 +178,13 @@ class Checks:
                 ("mcuknob: PWM and pulse counter", "mcuknob", rb"knob: turn the knob[^\n]*\n", False),
                 ("mcuclock: no clock chip", "mcuclock", rb"clock: [^\n]*\n", True),
                 ("mcunet: no network, says so", "mcunet", rb"mqtt: no Wi-Fi", True)):
+            if name == "mcunet" and b"wifi: connected" in self.board.log:
+                self.say("skip  %-38s the board has Wi-Fi settings and is on that network" % title)
+                continue
             self.check(title, self.example(name, says, ends))
 
     def frequencies(self):
-        self.board.upload(self.stress("pwm", "4"))
+        self.board.upload(self.stress("pwm", "4", str(self.board.lowest_pwm)))
         got = self.expect(rb"vein_main returned \d+", 15)
         if number(r"returned (\d+)", got) != 0:
             raise Failed("the board refused PWM at " + got.split()[-1] + " Hz")
@@ -178,12 +195,20 @@ class Checks:
         for i in range(10):
             self.run(("mcuknob", "mcuweather", "mcublink", "mculamp", "mcutoggle")[i % 5])
             line = self.expect(rb"starting the program: [^\n]*\n", 15)
-            free.append((number(r"program: (\d+) KB free", line), number(r"largest block (\d+) KB", line)))
+            all_of_it = number(r"program: (\d+) KB free", line)
+            free.append((all_of_it, number(r"largest block (\d+) KB", line) or all_of_it))  # a Pico says no more
             self.board.drain(1.0)
         same = [f for i, f in enumerate(free) if i % 5 == 2]  # the same program before each of these
         if same[0][0] - same[-1][0] > 1 or same[0][1] - same[-1][1] > 2:
             raise Failed("memory shrinks: (free, largest block) %s" % free)
         return "free %d KB, largest block %d KB, before and after" % same[-1]
+
+    def kept(self):
+        """The same where the start may go unheard: a program that says something all the time."""
+        self.board.upload(self.stress("chatter"))
+        self.expect(rb"vein: still here", 15)
+        self.board.reset()
+        self.expect(rb"vein: still here", 30)
 
     def saved(self):
         self.run("mcubench")
@@ -222,10 +247,10 @@ class Checks:
     def alone(self, resets=True):
         """All of them."""
         self.examples()
-        self.check("PWM from 5 Hz to 100 kHz, fully on", self.frequencies)
+        self.check("PWM from %d Hz to 100 kHz, fully on" % self.board.lowest_pwm, self.frequencies)
         self.check("ten uploads in a row, no leak", self.repeated)
         if resets:
-            self.check("a saved program survives a reset", self.saved)
+            self.check("a saved program survives a reset", self.saved if self.board.starts_heard else self.kept)
         self.check("a program that cannot load", self.refused)
         self.check("5000 operations in a row", self.straight)
         self.check("120 blocks inside one another", self.nested)

@@ -28,6 +28,7 @@ u32                 NumFreeLines (IM3CodePage i_page);
 pc_t                GetPageStartPC (IM3CodePage i_page);
 pc_t                GetPagePC (IM3CodePage i_page);
 void                EmitWord_impl (IM3CodePage i_page, void* i_word);
+void                EmitOpWord (IM3CodePage i_page, const void* i_operation);
 void                EmitWord32 (IM3CodePage i_page, u32 i_word);
 void                EmitWord64 (IM3CodePage i_page, u64 i_word);
 #if d_m3RecordBacktraces

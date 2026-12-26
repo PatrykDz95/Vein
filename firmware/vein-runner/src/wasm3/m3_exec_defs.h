@@ -45,6 +45,9 @@ d_m3BeginExternC
 
 
 #define d_m3RetSig                  static inline m3ret_t vectorcall
+#if d_m3CompactCode && (d_m3EnableOpProfiling || d_m3EnableOpTracing)
+#  error "compact code goes without profiling and tracing"
+#endif
 #if (d_m3EnableOpProfiling || d_m3EnableOpTracing)
 typedef m3ret_t(vectorcall* IM3Operation)(d_m3OpSig, cstr_t i_operationName);
 #  define d_m3Op(NAME)              M3_NO_UBSAN d_m3RetSig op_##NAME (d_m3OpSig, cstr_t i_operationName)
@@ -55,8 +58,8 @@ typedef m3ret_t(vectorcall* IM3Operation)(d_m3OpSig, cstr_t i_operationName);
 typedef m3ret_t(vectorcall* IM3Operation)(d_m3OpSig);
 #  define d_m3Op(NAME)              M3_NO_UBSAN d_m3RetSig op_##NAME (d_m3OpSig)
 
-#  define nextOpImpl()              ((IM3Operation)(* _pc))(_pc + 1, d_m3OpArgs)
-#  define jumpOpImpl(PC)            ((IM3Operation)(*  PC))( PC + 1, d_m3OpArgs)
+#  define nextOpImpl()              m3_OpAt(_pc)(_pc + 1, d_m3OpArgs)
+#  define jumpOpImpl(PC)            m3_OpAt(PC)((PC) + 1, d_m3OpArgs)
 #endif
 
 // vein-runner: without guaranteed tail calls (Xtensa, Cortex-M0+) an operation that calls the
@@ -105,16 +108,16 @@ static inline m3ret_t m3_RunOp (IM3Operation i_op, d_m3OpSig)
     while (r == m3BounceNext) {
         pc_t pc = m3_bounce.pc;
 #  if d_m3HasFloat
-        r = ((IM3Operation)(* pc))(pc + 1, m3_bounce.sp, m3_bounce.mem, m3_bounce.r0, m3_bounce.fp0);
+        r = m3_OpAt(pc)(pc + 1, m3_bounce.sp, m3_bounce.mem, m3_bounce.r0, m3_bounce.fp0);
 #  else
-        r = ((IM3Operation)(* pc))(pc + 1, m3_bounce.sp, m3_bounce.mem, m3_bounce.r0);
+        r = m3_OpAt(pc)(pc + 1, m3_bounce.sp, m3_bounce.mem, m3_bounce.r0);
 #  endif
     }
     return r;
 }
 
 // The same for the operation in the slot at PC.
-#  define m3_Run(PC, ...)           m3_RunOp ((IM3Operation)(* (PC)), (PC) + 1, __VA_ARGS__)
+#  define m3_Run(PC, ...)           m3_RunOp (m3_OpAt (PC), (PC) + 1, __VA_ARGS__)
 
 #  undef nextOpImpl
 #  undef jumpOpImpl

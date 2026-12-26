@@ -131,7 +131,7 @@ done
 heap=$(sed -n 's/^heap peak: \([0-9]*\) bytes.*$/\1/p' "$out/notail-mcunet.txt")
 wasm3=$((heap - 65536 - $(wc -c < "$out/mcunet.wasm")))
 echo "wasm3's memory for mcunet: $wasm3 bytes"
-[ "$wasm3" -lt 150000 ] || fail "wasm3 takes $wasm3 bytes for mcunet; a plain ESP32 with Wi-Fi has no room for that"
+[ "$wasm3" -lt 105000 ] || fail "wasm3 takes $wasm3 bytes for mcunet; a plain ESP32 with Wi-Fi has no room for that"
 
 # There the compiled code is in RAM that takes only whole, aligned words. gcc's address sanitizer
 # reports every access wasm3 makes, and word_access.c checks those to its code pages.
@@ -155,6 +155,24 @@ done
 python3 "$here/stress_wasm.py" badload "$out/badload.wasm"
 "$out/vein-sim" --stop-after 1000 "$out/badload.wasm" > "$out/badload.txt" 2>&1 || true
 expect "$out/badload.txt" "result: load: "
+
+# Compact code numbers the operations a program uses, in a table with room for more than any example
+# has. A program that needs more is refused with the reason.
+"$here/build.sh" "$out/vein-sim-fewops" -Dd_m3MaxOpTable=120 > /dev/null
+"$out/vein-sim-fewops" --stop-after 1000 "$out/mcublink.wasm" > "$out/fewops.txt" 2>&1 || true
+expect "$out/fewops.txt" "the program uses too many kinds of operations"
+# Wherever the table runs full, the program ends right or with that reason, never wrong.
+refused=0
+for what in "select 5" "copy 15"; do
+    for n in $(seq 1 150); do
+        python3 "$here/stress_wasm.py" kinds "$n" "${what% *}" "$out/kinds.wasm"
+        "$out/vein-sim-fewops" "$out/kinds.wasm" > "$out/kinds.txt" 2>&1 || true
+        if grep -q "the program uses too many kinds of operations" "$out/kinds.txt"; then refused=$((refused + 1))
+        else grep -q "result: vein_main returned ${what#* }$" "$out/kinds.txt" || { tail -5 "$out/kinds.txt" >&2; fail "a ${what% *} after $n kinds of operations goes wrong"; }
+        fi
+    done
+done
+{ [ $refused -gt 50 ] && [ $refused -lt 250 ]; } || fail "the table of operations ran full $refused times in 300"
 
 # Compiling recurses once per nested block, and vein_main is compiled before the checks that running
 # code makes: too deep for the stack is refused with the reason, not a crash.
@@ -334,8 +352,13 @@ for board in -DESP32 "-DESP32 -DVEIN_STUB_USB_PORT" -DARDUINO_ARCH_RP2040 "-DARD
     (cd "$root/firmware/vein-runner" && c++ -std=gnu++17 -Wall -Wextra -Werror -Wno-unused-parameter -fsyntax-only \
         -DARDUINO=10819 $board -I"$stubs" -x c++ vein-runner.ino)
 done
+# Wi-Fi setup from a browser: the packets, damaged ones and noise.
+gcc -Wall -Wextra -Werror -g -fsanitize=address,undefined -I"$here/../vein-runner/src" "$here/improv_test.c" \
+    "$here/../vein-runner/src/vein_improv.c" -o "$out/improv_test"
+"$out/improv_test"
+
 if command -v arm-none-eabi-gcc > /dev/null; then
-    for f in "$src"/vein_host.c "$src"/vein_proto.c "$src"/wasm3/*.c; do
+    for f in "$src"/vein_host.c "$src"/vein_proto.c "$src"/vein_improv.c "$src"/wasm3/*.c; do
         arm-none-eabi-gcc -mcpu=cortex-m0plus -mthumb -Os -std=gnu11 -DARDUINO=10819 -Dd_m3HasPosixHost=0 \
             -I"$src" -c "$f" -o "$out/arm.o"
     done

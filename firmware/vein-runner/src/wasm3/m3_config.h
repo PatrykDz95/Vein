@@ -65,6 +65,11 @@
 #  define d_m3ProfilerSlotMask                 0xFFFF
 #endif
 
+// vein-runner: compiled code in 16-bit units, for boards short of RAM (m3_core.h)
+#ifndef d_m3CompactCode
+#  define d_m3CompactCode                      0
+#endif
+
 #ifndef d_m3RecordBacktraces
 #  define d_m3RecordBacktraces                 0
 #endif
@@ -451,5 +456,17 @@
 // that has seen enough of the configuration to say
 
 #define d_m3EnableCodePageRefCounting          0       // not supported currently
+
+#if d_m3CompactCode
+#  if d_m3HasExceptionHandling || d_m3HasTypedRefs || d_m3HasStackSwitching || d_m3HasMemory64 || d_m3HasGasMetering || d_m3RecordBacktraces
+#    error "compact code does not cover these: their operations walk the code by words"
+#  endif
+#  ifndef d_m3MaxOpTable
+#    define d_m3MaxOpTable                     1024    // every operation there is
+#  endif
+#  ifndef d_m3OneEnvironment
+#    define d_m3OneEnvironment                 0       // whether a new environment finds no other in use
+#  endif
+#endif
 
 #endif // m3_config_h

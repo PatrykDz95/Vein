@@ -8,7 +8,8 @@ priv fn christmas() -> DateTime {
 }
 
 test "the time registers decode as BCD, 24-hour, with the century bit" {
-    let b: [u8; 7] = [0x19u8, 0x50u8, 0x03u8, 0x05u8, 0x25u8, 0x12u8, 0x26u8]
+    // A Friday, on a clock whose software counts from Sunday: the date decides.
+    let b: [u8; 7] = [0x19u8, 0x50u8, 0x03u8, 0x06u8, 0x25u8, 0x12u8, 0x26u8]
     let t = ds3231_decode(b)?
     assert t == DateTime { year: 2026, month: 12, day: 25, hour: 3, minute: 50, second: 19, weekday: 5 }
     assert t.text() == "2026-12-25 03:50:19"

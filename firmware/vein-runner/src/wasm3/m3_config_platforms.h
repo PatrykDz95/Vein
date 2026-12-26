@@ -210,13 +210,15 @@ typedef int8_t         i8;
 // vein-runner: a plain ESP32 has 128 KB of RAM for instructions apart from the rest, and the
 // operations took 46 KB of it, all that was free and on some cores more. They run from flash there,
 // through its 32 KB cache, and that RAM goes to the program's compiled code instead (m3_code.c),
-// which would not fit beside Wi-Fi otherwise.
+// which would not fit beside Wi-Fi otherwise. An ESP32-C3 has one RAM for everything, 400 KB, of which
+// they took 51: there they are the difference between 140 KB free with Wi-Fi on, too little for MQTT,
+// and 190. An ESP32-S3 or C6 has 512 KB and keeps them in RAM, where they do not wait for the cache.
 #  if defined(__has_include)
 #    if __has_include("sdkconfig.h")
 #      include "sdkconfig.h"
 #    endif
 #  endif
-#  if defined(CONFIG_IDF_TARGET_ESP32)
+#  if defined(CONFIG_IDF_TARGET_ESP32) || defined(CONFIG_IDF_TARGET_ESP32C3)
 #    define M3_OPS_IN_FLASH 1
 #  endif
 #  if defined(M3_IN_IRAM) || defined(M3_OPS_IN_FLASH)  // in IRAM already, or kept in flash
@@ -348,6 +350,26 @@ typedef int8_t         i8;
 #  endif
 #  ifndef d_m3HasTypedRefs
 #    define d_m3HasTypedRefs                     0
+#  endif
+// vein-runner: half the RAM for compiled code, where a program has no PSRAM for it (m3_core.h). Without
+// exceptions, which Blood does not use.
+#  ifndef d_m3CompactCode
+#    if defined(BOARD_HAS_PSRAM)
+#      define d_m3CompactCode                    0
+#    else
+#      define d_m3CompactCode                    1
+#    endif
+#  endif
+// The examples use up to 211 kinds of operations; a program with more than these is refused. They are
+// numbered anew for each program, as there is one at a time.
+#  ifndef d_m3MaxOpTable
+#    define d_m3MaxOpTable                       384
+#  endif
+#  ifndef d_m3OneEnvironment
+#    define d_m3OneEnvironment                   1
+#  endif
+#  if d_m3CompactCode && !defined(d_m3HasExceptionHandling)
+#    define d_m3HasExceptionHandling             0
 #  endif
 #  ifndef d_m3HasAtomics
 #    define d_m3HasAtomics                       0

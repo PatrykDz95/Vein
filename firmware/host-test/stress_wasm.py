@@ -18,10 +18,13 @@
     stress_wasm.py locals N OUT.wasm       vein_main has N locals: too many for wasm3 to compile when
                                            N is past its stack height limit
 
-    stress_wasm.py pwm PIN OUT.wasm        sets PIN to PWM, fully on, at 5 Hz to 100 kHz and then off;
+    stress_wasm.py pwm PIN LOWEST OUT.wasm sets PIN to PWM, fully on, at LOWEST Hz to 100 kHz and then off;
                                            returns 0, or the first frequency the board refused
+    stress_wasm.py kinds N WHAT OUT.wasm   uses N or so kinds of operations, then one more that nothing before
+                                           it did: a `select` (returns 5) or the `copy` of a local (15)
+    stress_wasm.py chatter OUT.wasm        says "vein: still here" twice a second, without end
 
-Each must end with a result, "out of C stack" or a return, never a crash. (From the review of
+Each must end with a result, "out of C stack" or a return, never a crash. (chatter apart.) (From the review of
 vein-runner 0.3.0, which found both overran the C stack before the checks were added.)
 """
 import sys
@@ -90,17 +93,67 @@ def many_locals(n):
     return module(types, vec([leb(0)]), [vec([leb(n) + b"\x7f"]) + b"\x20\x00\x0b"])
 
 
-def pwm(pin):
+def pwm(pin, lowest):
     none_i32, pwm_sig = b"\x60" + vec([]) + vec([b"\x7f"]), b"\x60" + vec([b"\x7f"] * 3) + vec([b"\x7f"])
     imports = vec([name("env") + name("vein_board_pwm") + b"\x00" + leb(1)])
     body = bytearray(vec([]))
-    for hz in (5, 50, 1000, 2500, 5000, 20000, 25000, 40000, 100000, 0):
+    for hz in (lowest, 50, 1000, 2500, 5000, 20000, 25000, 40000, 100000, 0):
         body += b"\x41" + sleb(pin) + b"\x41" + sleb(hz) + b"\x41" + sleb(65535) + b"\x10\x00"
         body += b"\x04\x40\x41" + sleb(hz) + b"\x0f\x0b"  # if it did not return 0: return hz
     body += b"\x41\x00\x0b"
     exports = vec([name("vein_main") + b"\x00" + leb(1), name("memory") + b"\x02" + leb(0)])
     return (b"\x00asm\x01\x00\x00\x00" + sec(1, vec([none_i32, pwm_sig])) + sec(2, imports) + sec(3, vec([leb(0)]))
             + sec(5, vec([b"\x00" + leb(1)])) + sec(7, exports) + sec(10, vec([leb(len(body)) + bytes(body)])))
+
+
+def kinds(n, what):
+    """Two locals of each type (0-7) and one of each to write to (8-11); a statement for each way to do each thing."""
+    i32, i64, f32, f64 = range(4)
+    negate = b"\x67\x79\x8c\x9a"
+    get, put, drop = lambda i: b"\x20" + leb(i), lambda i: b"\x21" + leb(i), b"\x1a"
+    binary = ((i32, range(0x6A, 0x79), i32), (i64, range(0x7C, 0x8B), i64), (f32, range(0x92, 0x99), f32), (f64, range(0xA0, 0xA7), f64),
+              (i32, range(0x46, 0x50), i32), (i64, range(0x51, 0x5B), i32), (f32, range(0x5B, 0x61), i32), (f64, range(0x61, 0x67), i32))
+    unary = ((i32, (0x45, 0x67, 0x68, 0x69)), (i64, (0x50, 0x79, 0x7A, 0x7B)), (f32, range(0x8B, 0x92)), (f64, range(0x99, 0xA0)))
+    statements = []
+    for t, codes, result in binary:
+        a, b = get(2 * t), get(2 * t + 1)
+        no = negate[t:t + 1]
+        for code in codes:
+            for operands in (a + b, a + b + no, a + no + b):
+                for sink in (drop, put(8 + result)):
+                    statements.append(operands + bytes([code]) + sink)
+    for t, codes in unary:
+        for code in codes:
+            for operand in (get(2 * t), get(2 * t) + negate[t:t + 1]):
+                statements.append(operand + bytes([code]) + drop)
+    statements = [s for i in range(7) for s in statements[i::7]]
+    # The locals hold no zero, or a division would end it.
+    start = b"\x41\x07\x21\x00\x41\x03\x21\x01\x20\x00\xad\x21\x02\x20\x01\xad\x21\x03"
+    types = [b"\x7f", b"\x7e", b"\x7d", b"\x7c"]
+    fill = vec([b"\x02" + t for t in types] + [b"\x01" + t for t in types]) + start + b"".join(statements[:n]) + b"\x0b"
+    if what == "select":
+        last = vec([]) + b"\x20\x00\x20\x01\x20\x02\x1b\x0b"
+        main = vec([]) + b"\x10\x01\x41\x05\x41\x06\x41\x01\x10\x02\x0b"
+        bodies, takes = [main, fill, last], b"\x7f" * 3
+    else:
+        twice = b"\x02\x40\x20\x00\x20\x00\x7c\x21\x00\x0b"  # in a block, with the old value still wanted outside it
+        first = vec([]) + twice + b"\x20\x00\x20\x00\x7c\xa7\x0b"
+        last = vec([]) + b"\x20\x00" + twice + b"\x20\x00\x7c\xa7\x0b"
+        arg = b"\x20\x00\xad"
+        main = vec([b"\x01\x7f"]) + b"\x41\x05\x21\x00" + arg + b"\x10\x02\x1a\x10\x01" + arg + b"\x10\x03\x0b"
+        bodies, takes = [main, fill, first, last], b"\x7e"
+    signatures = vec([b"\x60" + vec([]) + vec([b"\x7f"]), b"\x60" + vec([]) + vec([]), b"\x60" + leb(len(takes)) + takes + vec([b"\x7f"])])
+    return module(signatures, vec([leb(min(i, 2)) for i in range(len(bodies))]), bodies)
+
+
+def chatter():
+    text = b"vein: still here"
+    types = vec([b"\x60" + vec([]) + vec([b"\x7f"]), b"\x60" + vec([b"\x7f"] * 2) + vec([]), b"\x60" + vec([b"\x7e"]) + vec([])])
+    imports = vec([name("env") + name("vein_board_log") + b"\x00" + leb(1), name("env") + name("vein_board_sleep_us") + b"\x00" + leb(2)])
+    body = vec([]) + b"\x03\x40" + b"\x41\x00\x41" + sleb(len(text)) + b"\x10\x00" + b"\x42" + sleb(500000) + b"\x10\x01" + b"\x0c\x00\x0b\x41\x00\x0b"
+    exports = vec([name("vein_main") + b"\x00" + leb(2), name("memory") + b"\x02" + leb(0)])
+    return (b"\x00asm\x01\x00\x00\x00" + sec(1, types) + sec(2, imports) + sec(3, vec([leb(0)])) + sec(5, vec([b"\x00" + leb(1)]))
+            + sec(7, exports) + sec(10, vec([leb(len(body)) + body])) + sec(11, vec([b"\x00\x41\x00\x0b" + name(text.decode())])))
 
 
 def straight(n):
@@ -132,7 +185,11 @@ if __name__ == "__main__":
     if sys.argv[1] == "badload":
         data, out = badload(), sys.argv[2]
     elif sys.argv[1] == "pwm":
-        data, out = pwm(int(sys.argv[2])), sys.argv[3]
+        data, out = pwm(int(sys.argv[2]), int(sys.argv[3])), sys.argv[4]
+    elif sys.argv[1] == "kinds":
+        data, out = kinds(int(sys.argv[2]), sys.argv[3]), sys.argv[4]
+    elif sys.argv[1] == "chatter":
+        data, out = chatter(), sys.argv[2]
     elif sys.argv[1] == "touch":
         data, out = touch(int(sys.argv[2])), sys.argv[3]
     elif sys.argv[1] == "locals":

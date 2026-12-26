@@ -2,9 +2,58 @@
 
 ## Unreleased
 
-- A real ESP32 is tested with one command (`tools/board-test`, `vein-board-test.zip` in releases):
-  it flashes the runner, repeats the emulator's checks on the board, tries your Wi-Fi if you like and
-  writes a report to send. CI tries the script on an emulated ESP32
+- The firmware runs on [Wokwi](https://wokwi.com)'s simulated ESP32, S3, C3 and C6 too
+  (`firmware/emu-test/wokwi.py`, the `wokwi` workflow, by hand and for releases), with a Wi-Fi radio,
+  the internet and an LED strip, the ESP32 also with a button, an encoder, a servo, a clock chip and an
+  LCD. That was the first run ever of the S3 and C6 builds. MQTT over TLS to a public broker works on
+  all four. What it found:
+  - ESP32s without PSRAM: a program could be refused for want of memory with 187 KB free. The runner set
+    64 KB aside for it, freed them and asked for as many again, which an ESP32's allocator can turn down;
+    now the program gets the very block that was set aside
+  - ESP32-C3: MQTT did not fit with Wi-Fi on. wasm3's own code took 51 KB of the chip's only RAM; it
+    runs from flash now, which leaves a program 190 KB instead of 140
+  - ESP32: today's Let's Encrypt chain, three certificates with a key of 4096 bits among them, took all
+    the RAM a plain ESP32 has left, and what the log then said was that the certificate was bad. TLS
+    takes 14 KB less now: the buffer for what it sends is 3 KB instead of 16.7. A handshake that runs
+    out of RAM says so
+  - ESP32: after a program that used the network the free RAM was in pieces, and the next one could be
+    refused, or run without the RAM for TLS, until a reset. The network now forgets closed connections
+    before a program starts, and a program's memory is set aside before anything else
+  - A refused certificate is logged with the reason: expired, for another host, of another authority
+  - ESP32 without PSRAM: the RAM a TLS handshake takes is set aside before the program starts, so it is
+    still there, and in one piece, when the program connects
+  - `Mqtt.connect` gives a slow broker 15 s to answer instead of 5
+  - `ds3231_read` works the weekday out from the date: a clock set by other software often counts from
+    Sunday, and showed a day too late
+- Compiled programs take half the RAM they did on boards without PSRAM: wasm3 writes 16-bit units
+  instead of words. The MQTT example takes 45 KB less, an ESP32-C3 has room for MQTT over TLS with
+  Wi-Fi on, and a plain ESP32 keeps 41 KB free with it, where it had 8. As fast as before on an emulated
+  ESP32 and C3, 5% slower on a Pico
+- Where Wi-Fi leaves less than about 160 KB, a program gets the smaller C stack (28 KB), and the radio
+  12 KB more to take packets with
+- Wi-Fi can be set up from a browser, over the serial port: the runner speaks
+  [Improv Wi-Fi](https://www.improv-wifi.com), so the installer page asks for the network right after
+  installing. A network is saved only once the board is on it
+- `tools/mcu wifi` after a wrong password: an ESP32 could go on looking for the old network and not take
+  the new one until a reset
+- An upload no longer waits for a board that is looking for its Wi-Fi, which took longer than the uploader
+  keeps trying when the network was out of reach
+- Pico W: joins networks without a password
+- A real Raspberry Pi is tested with one command too (`tools/pi-check`, `vein-pi-test.tar.gz` in
+  releases): pins, I2C, SPI and PWM, with two jumper wires if you have them, and a report to send. CI
+  tries the script on an emulated Pi 3 and Pi 4
+- `PwmSysfs`: a channel's first use could fail with `Io { code: 13 }` for a user who is not root, while
+  the system was still handing the channel's files over
+- A real ESP32 or Pico is tested with one command (`tools/board-test`, `vein-board-test.zip` in releases):
+  it flashes the runner (a Pico's goes onto the drive its boot loader shows), repeats the emulator's
+  checks on the board, tries your Wi-Fi if you like and writes a report to send, without the network's
+  name. CI tries the script on an emulated ESP32 and an emulated Pico
+- The browser installer (`site`) was tried in a real browser with an emulated ESP32 behind its serial
+  port, from the first click to the board on its network
+- There is firmware for a Pico 2 without Wi-Fi too (`vein-runner-pico2.uf2`)
+- ESP32: a TLS connection counts as checked only if mbedTLS says so of its certificate too, whatever the
+  handshake returned
+- CI refuses certificates of the wrong kind on an emulated ESP32 without PSRAM too, where RAM is short
 - From a second review, of the network changes:
   - ESP32: a program with some 100 blocks inside one another could crash the board while it was
     compiled; it gets more C stack now, or is refused with the reason
@@ -12,8 +61,8 @@
     network or its `.local` name
   - ESP32: a certificate's dates often went unchecked right after a start; the first connection now
     waits up to 7 s for the time. (It still goes on without, and says so, when no server answers)
-  - ESP32: TLS started with less memory than its handshake takes; it asks for 56 KB now, takes less
-    itself, and errors in its setup are told apart from a refused connection
+  - ESP32: TLS started with less memory than its handshake takes; it asks for enough now, and errors in
+    its setup are told apart from a refused connection
 - The emulated Pico now talks to an MCP3008, chained MAX7219s and a mode 3 chip over SPI, to a
   DHT22, a DHT11, a DS18B20 and an HC-SR04 at both ends of their datasheets' timing, and to an
   EEPROM over I2C (`firmware/emu-test/devices`). What it found:

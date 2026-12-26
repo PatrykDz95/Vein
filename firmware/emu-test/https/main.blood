@@ -1,0 +1,32 @@
+namespace emuhttps
+
+// Certificates to refuse, from the internet over Wi-Fi: one of Let's Encrypt's that has expired, on a
+// server it keeps for such tests, and a good one that another authority vouches for. (It has a server
+// with a good certificate too, but that hangs up on a handshake of over 5 s, which a simulated chip
+// needs. ../net has one of those, and ../internet talks to a broker with one.)
+
+const EXPIRED: str = "expired.x1.test-certs.letsencrypt.org"
+const STRANGER: str = "www.google.com"
+
+/// The firmware calls this after loading the program.
+@export("vein_main")
+pub fn vein_main() -> i32 {
+    provide { std.Unsafe, vein.BoardSys, vein.BoardImports, vein.BoardClock, vein.Board } {
+        if !vein.board_online() {
+            vein.board_log("https: offline")
+            return 1
+        }
+        for c in [("expired", EXPIRED), ("stranger", STRANGER)] {
+            let opened = try vein.Tls.open(c.1, 443, vein.ISRG_ROOT_X1, std.time.seconds(20))
+            match opened {
+                .Ok(conn) => {
+                    vein.board_log("tls ${c.0}: let in")
+                    vein.Net.close(conn)
+                },
+                .Err(e) => vein.board_log("tls ${c.0}: $e"),
+            }
+        }
+        vein.board_log("https: done")
+        0i32
+    }
+}

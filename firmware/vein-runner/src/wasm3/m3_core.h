@@ -131,8 +131,111 @@ typedef const void* const cvptr_t;
 #  define d_m3Assert(ASS)
 #endif
 
+// vein-runner: compact code (d_m3CompactCode). wasm3 compiles a function into a stream of 32-bit words:
+// the address of each operation, the slots it works on, constants, addresses. A program of 40 KB came to
+// 110 KB, most of the RAM a board has left beside Wi-Fi. Compact code is a stream of 16-bit units
+// instead: an operation is its number in m3_opTable, a slot one unit, as is any other number below
+// 0xFFFF (larger ones take three, 0xFFFF first), and an address as many as it needs. That halves it, for
+// a load more per operation. The code pages of a plain ESP32 are in RAM that takes only whole, aligned
+// words (m3_code.c), so there units are cut out of those and put into them.
+#if d_m3CompactCode
+typedef u16                            code_t;
+typedef code_t const*                  pc_t;
+
+#  define d_m3PtrUnits                 (M3_SIZEOF_PTR / 2)
+#  define d_m3LineUnits                (M3_SIZEOF_PTR == 8 ? 4 : 3)   // what one word of the other kind takes at most
+
+extern void* m3_opTable [];
+u16  m3_OpNumber (const void* i_operation);
+// Whether an operation has a number or can still get one. To be asked before m3_OpNumber, except for the
+// few operations that calls and page ends need, for which there is always room.
+bool m3_CanNumber (const void* i_operation);
+void m3_ForgetOps (void);
+
+// In every operation, several times: never a call.
+#  define d_m3Fetch                    static inline __attribute__((always_inline))
+
+#  if defined(CONFIG_IDF_TARGET_ESP32) || defined(VEIN_CHECK_WORD_ACCESS)
+typedef u32 __attribute__((may_alias)) m3_codeword_t;
+// The word at an aligned address, whole: GCC would load the half that is wanted.
+d_m3Fetch u32 m3_GetWord (uintptr_t i_at)
+{
+#    if defined(__XTENSA__)
+    u32 word;   // not volatile, for which GCC adds a memory barrier each time
+    __asm__("l32i %0, %1, 0" : "=a"(word) : "a"(i_at), "m"(*(const m3_codeword_t*)i_at));
+    return word;
+#    else
+    return *(const volatile m3_codeword_t*)i_at;
+#    endif
+}
+d_m3Fetch u16 m3_Get16 (pc_t i_pc)
+{
+    uintptr_t at = (uintptr_t)i_pc;
+    u32       word = m3_GetWord(at & ~(uintptr_t)3);
+#    if defined(__XTENSA__)
+    __asm__("ssa8l %1\n\tsrl %0, %0" : "+a"(word) : "a"(at));   // GCC keeps nothing in SAR
+    return (u16)word;
+#    else
+    return (u16)(word >> ((at & 2) * 8));
+#    endif
+}
+d_m3Fetch u32 m3_Get32 (pc_t i_pc)
+{
+    uintptr_t at = (uintptr_t)i_pc;
+    uintptr_t aligned = at & ~(uintptr_t)3;
+    u32       first = m3_GetWord(aligned);
+    return (at & 2) ? (first >> 16) | (m3_GetWord(aligned + 4) << 16) : first;
+}
+static inline void m3_Put16 (pc_t i_pc, u16 i_unit)
+{
+    uintptr_t               at = (uintptr_t)i_pc;
+    volatile m3_codeword_t* word = (volatile m3_codeword_t*)(at & ~(uintptr_t)3);
+    u32                     shift = (u32)(at & 2) * 8;
+    *word = (*word & ~(0xFFFFu << shift)) | ((u32)i_unit << shift);
+}
+#  else
+d_m3Fetch u16 m3_Get16 (pc_t i_pc) { return *i_pc; }
+d_m3Fetch u32 m3_Get32 (pc_t i_pc) { return i_pc[0] | ((u32)i_pc[1] << 16); }
+static inline void m3_Put16 (pc_t i_pc, u16 i_unit) { *(code_t*)i_pc = i_unit; }
+#  endif
+
+d_m3Fetch u64 m3_Get64 (pc_t i_pc) { return m3_Get32(i_pc) | ((u64)m3_Get32(i_pc + 2) << 32); }
+d_m3Fetch void* m3_GetPtr (pc_t i_pc)
+{
+    return (void*)(uintptr_t)(M3_SIZEOF_PTR == 8 ? m3_Get64(i_pc) : m3_Get32(i_pc));
+}
+static inline void m3_PutPtr (pc_t i_pc, const void* i_pointer)
+{
+    u64 bits = (u64)(uintptr_t)i_pointer;
+    for (u32 i = 0; i < d_m3PtrUnits; i++, bits >>= 16) {
+        m3_Put16(i_pc + i, (u16)bits);
+    }
+}
+// A number: one unit, or three.
+d_m3Fetch u32 m3_TakeInt (pc_t* io_pc)
+{
+    u32 value = m3_Get16((*io_pc)++);
+    if (M3_UNLIKELY(value == 0xFFFF)) {
+        value = m3_Get32(*io_pc);
+        *io_pc += 2;
+    }
+    return value;
+}
+
+#  define m3_OpAt(PC)                  ((IM3Operation)m3_opTable[m3_Get16(PC)])
+#  define m3_PutOp(PC, OP)             m3_Put16((PC), m3_OpNumber((const void*)(OP)))
+#else
 typedef void /*const*/*                code_t;
 typedef code_t const* /*__restrict__*/ pc_t;
+
+#  define d_m3PtrUnits                 1
+#  define d_m3LineUnits                1
+#  define m3_GetPtr(PC)                ((void*)*(PC))
+#  define m3_PutPtr(PC, PTR)           (*(void**)(PC) = (void*)(PTR))
+#  define m3_OpAt(PC)                  ((IM3Operation)(*(PC)))
+#  define m3_PutOp(PC, OP)             (*(void**)(PC) = (void*)(OP))
+#  define m3_CanNumber(OP)             true
+#endif
 
 
 // Sits immediately before the linear memory it describes, so m3MemData() is

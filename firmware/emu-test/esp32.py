@@ -36,6 +36,7 @@ class Board(board.Link):
 
     def __init__(self, args, work):
         super().__init__(args.verbose)
+        self.gap = 0.006  # after every 64 bytes
         self.flash = os.path.join(work, "flash.bin")
         shutil.copy(args.flash, self.flash)
         self.qmp_path = os.path.join(work, "qmp")
@@ -87,7 +88,10 @@ class Board(board.Link):
     def send(self, data):
         for i in range(0, len(data), 64):
             os.write(self.fd, data[i:i + 64])
-            time.sleep(0.006)
+            time.sleep(self.gap)
+
+    def slow_down(self):  # on a busy computer, that is
+        self.gap = min(self.gap * 2, 0.03)
 
 
 def main():

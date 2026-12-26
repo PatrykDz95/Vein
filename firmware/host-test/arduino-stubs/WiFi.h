@@ -1,6 +1,10 @@
 #pragma once
 #include "Arduino.h"
 #define WL_CONNECTED 3
+#define WL_CONNECT_FAILED 4
+#define WIFI_AUTH_OPEN 0
+#define ENC_TYPE_NONE 7
+#define WIFI_OFF 0
 #define WIFI_STA 1
 class IPAddress {
   public:
@@ -17,7 +21,7 @@ class WiFiClient : public Stream {
     size_t write(const uint8_t* buf, size_t len) override;
     void flush() override;
     uint8_t connected();
-    void stop();
+    virtual void stop();
     void setTimeout(unsigned long ms);
     operator bool();
 };
@@ -28,12 +32,24 @@ class WiFiServer {
     WiFiClient available();
     WiFiClient accept();
 };
+class STAClass {
+  public:
+    bool begin(bool tryConnect = false);
+    bool connect(const char* ssid, const char* pass);
+};
 class WiFiClass {
   public:
+    STAClass STA;
     uint8_t* macAddress(uint8_t* mac);
     int status();
     bool mode(int m);
     int begin(const char* ssid, const char* pass);
+    bool disconnect();
+    int scanNetworks();
+    void scanDelete();
+    String SSID(uint8_t i);
+    int RSSI(uint8_t i);
+    int encryptionType(uint8_t i);
     IPAddress localIP();
     int hostByName(const char* host, IPAddress& ip);
 };

@@ -328,7 +328,7 @@ M3Result EnsureCodePageNumLines (IM3Compilation o, u32 i_numLines)
             m3log(emit, "bridging new code page from: %d %p (free slots: %d) to: %d", o->page->info.sequence, GetPC(o), NumFreeLines(o->page), page->info.sequence);
             d_m3Assert(NumFreeLines(o->page) >= 2);
 
-            EmitWord(o->page, op_Branch);
+            EmitOpWord(o->page, op_Branch);
             EmitWord(o->page, GetPagePC(page));
 
             ReleaseCodePage(o->runtime, o->page);
@@ -379,7 +379,10 @@ M3Result EmitOp (IM3Compilation o, IM3Operation i_operation)
 #if d_m3RecordBacktraces
             EmitMappingEntry(o->page, (u32)(o->lastOpcodeStart - o->module->wasmStart));
 #endif // d_m3RecordBacktraces
-            EmitWord(o->page, i_operation);
+            if (not m3_CanNumber(i_operation)) {
+                return m3Err_tooManyOperations;
+            }
+            EmitOpWord(o->page, i_operation);
         }
     }
 
@@ -1411,8 +1414,8 @@ void PatchBranches (IM3Compilation o)
     o->block.patches = NULL;
 
     while (patches) {                                           m3log (compile, "patching location: %p to pc: %p", patches, pc);
-        pc_t next       = *(pc_t*)patches;
-        *(pc_t*)patches = pc;
+        pc_t next       = (pc_t)m3_GetPtr(patches);
+        m3_PutPtr(patches, pc);
         patches         = next;
     }
 }
@@ -1932,8 +1935,8 @@ _       (FindReferencedLocalWithinCurrentBlock(o, &preserveSlot, localSlot));  /
         if (o->foldPatchPC and preserveSlot == localSlot and IsStackTopInRegister(o) and GetStackTopIndex(o) == (i16)o->foldStackIndex) {
             IM3Operation foldOp = GetFoldOp(o->foldOpcode, o->foldForm);
 
-            if (foldOp) {
-                *(IM3Operation*)o->foldPatchPC = foldOp;     // retro-patch the producer
+            if (foldOp and m3_CanNumber(foldOp)) {
+                m3_PutOp(o->foldPatchPC, foldOp);     // retro-patch the producer
                 EmitSlotOffset(o, localSlot);                  // append its destination
                 InvalidateFold(o);
                 folded = true;
@@ -2204,7 +2207,8 @@ IM3Operation GetBranchFusionOp (IM3Compilation o, bool i_isIf)
         const M3FusedCmpOps* ops = GetFusedCmpOps(o->foldOpcode);
 
         if (ops) {
-            return i_isIf ? ops->ifOp[o->foldForm] : ops->branchIf[o->foldForm];
+            IM3Operation op = i_isIf ? ops->ifOp[o->foldForm] : ops->branchIf[o->foldForm];
+            return m3_CanNumber(op) ? op : NULL;
         }
     }
 
@@ -2268,7 +2272,7 @@ _   (GetBlockScope(o, &scope, depth));
 _               (EmitOp(o, op));
 _               (EmitSlotNumOfStackTopAndPop(o));
 
-                pc_t* jumpTo = (pc_t*)ReservePointer(o);
+                pc_t jumpTo = (pc_t)ReservePointer(o);
 
 _               (EmitPopTryFrames(o, numTryFrames));
 
@@ -2280,7 +2284,7 @@ _               (EmitOp(o, Op_ContinueLoop(o)));
                 EmitPointer(o, scope->pc);
 _               (RecordBackEdge(o, scope, false));
 
-                *jumpTo = GetPC(o);
+                m3_PutPtr(jumpTo, GetPC(o));
             } else {
                 // move the condition to a register
 _               (CopyStackTopToRegister(o, false));
@@ -2308,7 +2312,7 @@ _           (RecordBackEdge(o, scope, false));
         }
     } else // forward branch
     {
-        pc_t* jumpTo = NULL;
+        pc_t jumpTo = NULL;
 
         bool isReturn         = (scope->depth == 0);
         bool targetHasResults = GetFuncTypeNumResults(scope->type);
@@ -2321,14 +2325,14 @@ _               (EmitOp(o, op));
 _               (EmitSlotNumOfStackTopAndPop(o)); // condition
 
                 // this is continuation point, if the branch isn't taken
-                jumpTo = (pc_t*)ReservePointer(o);
+                jumpTo = (pc_t)ReservePointer(o);
             } else {
 #if d_m3FuseBranch
                 IM3Operation fuseOp = GetBranchFusionOp(o, false);
 
                 if (fuseOp) {
                     // absorb the branch into the compare that produced the condition
-                    *(IM3Operation*)o->foldPatchPC = fuseOp;
+                    m3_PutOp(o->foldPatchPC, fuseOp);
                     InvalidateFold(o);
 
 _                   (Pop(o));                      // the condition is consumed inside the fused op
@@ -2360,7 +2364,7 @@ _               (EmitPatchingBranch(o, scope));
         }
 
         if (jumpTo) {
-            *jumpTo = GetPC(o);
+            m3_PutPtr(jumpTo, GetPC(o));
         }
 
         if (i_opcode == c_waOp_branch) {
@@ -3508,7 +3512,7 @@ _           (FindReferencedLocalWithinCurrentBlock(o, &preservedSlotNumber, slot
                 m3type_t     type = GetStackTypeFromBottom(o, i);                 d_m3Assert (type != c_m3Type_none)
                 IM3Operation op   = Is64BitType(type) ? op_CopySlot_64 : op_CopySlot_32;
 
-                EmitOp(o, op);
+_               (EmitOp(o, op));
                 EmitSlotOffset(o, preservedSlotNumber);
                 EmitSlotOffset(o, slot);
             }
@@ -3672,7 +3676,7 @@ _           (EmitPatchingBranch(o, scope));
         ReleaseCompilationCodePage(o);
         o->page = returnTo;
 
-        *(pc_t*)clause->stubSlot = startPC;
+        m3_PutPtr((pc_t)clause->stubSlot, startPC);
 
         while (o->stackIndex > firstIndex) {
 _           (Pop(o));
@@ -4359,7 +4363,7 @@ _   (RecordSafePoint(o, safepoint_suspend, 0, numResults, 0, NULL));
 
 
 static
-M3Result CompileElseBlock (IM3Compilation o, pc_t* o_startPC, IM3FuncType i_blockType)
+M3Result CompileElseBlock (IM3Compilation o, pc_t i_toStart, IM3FuncType i_blockType)
 {
     IM3CodePage savedPage = o->page;
 _try {
@@ -4367,7 +4371,7 @@ _try {
     IM3CodePage elsePage;
 _   (AcquireCompilationCodePage(o, &elsePage));
 
-    *o_startPC = GetPagePC(elsePage);
+    m3_PutPtr(i_toStart, GetPagePC(elsePage));
 
     o->page = elsePage;
 
@@ -4411,7 +4415,7 @@ _   (PreserveArgsAndLocals(o));
 
     if (fuseOp) {
         // absorb the if into the compare that produced the condition
-        *(IM3Operation*)o->foldPatchPC = fuseOp;
+        m3_PutOp(o->foldPatchPC, fuseOp);
         InvalidateFold(o);
 
 _       (Pop(o));                          // the condition is consumed inside the fused op
@@ -4424,7 +4428,7 @@ _       (EmitOp(o, op));
 _       (EmitSlotNumOfStackTopAndPop(o));
     }
 
-    pc_t* pc = (pc_t*)ReservePointer(o);
+    pc_t pc = (pc_t)ReservePointer(o);
 
     IM3FuncType blockType = NULL;
 _   (ReadBlockType(o, &blockType));     //  dump_type_stack (o);
@@ -4447,7 +4451,7 @@ _       (CompileElseBlock(o, pc, blockType));
 
 _           (CompileElseBlock(o, pc, blockType));
         } else {
-            *pc = GetPC(o);
+            m3_PutPtr(pc, GetPC(o));
         }
     }
 
@@ -4533,7 +4537,7 @@ _           (Pop(o));
         _throw(m3Err_functionStackUnderrun);
     }
 
-    EmitOp(o, op);
+_   (EmitOp(o, op));
     for (u32 i = 0; i < 3; i++) {
         if (IsValidSlot(slots[i])) {
             EmitSlotOffset(o, slots[i]);
@@ -5087,7 +5091,7 @@ M3Result CompileRawFunction (IM3Module io_module, IM3Function io_function, const
         // host function addresses memory 0 - what a bare i32 guest pointer means
         io_function->hostMemory = io_module->memory0;
 
-        EmitWord(page, op_CallRawFunction);
+        EmitOpWord(page, op_CallRawFunction);
         EmitWord(page, i_function);
         EmitWord(page, io_function);
         EmitWord(page, i_userdata);

@@ -603,6 +603,8 @@ typedef struct M3Runtime {
     void*          userdata;
 
     u32            memoryLimit;
+    void*          memoryBlock;    // vein-runner: from m3_Malloc, set aside for the first memory, which takes it if it is large enough
+    size_t         memoryBlockSize;
     u64            memoryBytesLimit;
     u64            memoryBytesUsed;
     u64            tableElementsLimit;

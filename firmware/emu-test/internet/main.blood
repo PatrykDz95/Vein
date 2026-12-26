@@ -1,0 +1,70 @@
+namespace emuinternet
+
+// Reaches servers on the internet over Wi-Fi and logs what came of it: for wokwi.py, whose simulated
+// chips have a radio. HiveMQ runs this broker for tests like this one.
+
+const BROKER: str = "broker.hivemq.com"
+const PLAIN: str = "example.com"            // speaks HTTP without TLS
+
+/// Amazon Root CA 1, which the broker's certificate goes back to.
+const AMAZON_ROOT_CA_1: str = "-----BEGIN CERTIFICATE-----\nMIIDQTCCAimgAwIBAgITBmyfz5m/jAo54vB4ikPmljZbyjANBgkqhkiG9w0BAQsF\nADA5MQswCQYDVQQGEwJVUzEPMA0GA1UEChMGQW1hem9uMRkwFwYDVQQDExBBbWF6\nb24gUm9vdCBDQSAxMB4XDTE1MDUyNjAwMDAwMFoXDTM4MDExNzAwMDAwMFowOTEL\nMAkGA1UEBhMCVVMxDzANBgNVBAoTBkFtYXpvbjEZMBcGA1UEAxMQQW1hem9uIFJv\nb3QgQ0EgMTCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBALJ4gHHKeNXj\nca9HgFB0fW7Y14h29Jlo91ghYPl0hAEvrAIthtOgQ3pOsqTQNroBvo3bSMgHFzZM\n9O6II8c+6zf1tRn4SWiw3te5djgdYZ6k/oI2peVKVuRF4fn9tBb6dNqcmzU5L/qw\nIFAGbHrQgLKm+a/sRxmPUDgH3KKHOVj4utWp+UhnMJbulHheb4mjUcAwhmahRWa6\nVOujw5H5SNz/0egwLX0tdHA114gk957EWW67c4cX8jJGKLhD+rcdqsq08p8kDi1L\n93FcXmn/6pUCyziKrlA4b9v7LWIbxcceVOF34GfID5yHI9Y/QCB/IIDEgEw+OyQm\njgSubJrIqg0CAwEAAaNCMEAwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMC\nAYYwHQYDVR0OBBYEFIQYzIU07LwMlJQuCFmcx7IQTgoIMA0GCSqGSIb3DQEBCwUA\nA4IBAQCY8jdaQZChGsV2USggNiMOruYou6r4lK5IpDB/G/wkjUu0yKGX9rbxenDI\nU5PMCCjjmCXPI6T53iHTfIUJrU6adTrCC2qJeHZERxhlbI1Bjjt/msv0tadQ1wUs\nN+gDS63pYaACbvXy8MWy7Vu33PqUXHeeE6V/Uq2V8viTO96LXFvKWlJbYK8U90vv\no/ufQJVtMVT8QtPHRh8jrdkPSHCa2XV4cdFyQzR1bldZwgJcJmApzyMZFo6IQ6XU\n5MsI+yMRQ+hDKXJioaldXgjUkK642M4UwtBV8ob2xJNDd2ZhwLnoQdeXeGADbkpy\nrqXRfboQnoZsG4q5WTP468SQvvG5\n-----END CERTIFICATE-----\n"
+
+/// What an operation ended with, as text: "ok" or the error.
+fn outcome(r: Result<(), vein.Error>) -> str {
+    match r {
+        .Ok(_) => "ok",
+        .Err(e) => "$e",
+    }
+}
+
+fn since(start: u64) -> u64 needs { std.sys.Clock } {
+    (std.sys.Clock.now() - start) / 1_000_000
+}
+
+/// Publishes to itself, on a topic nobody else has, and says how that went.
+fn talk(mut m: vein.Mqtt, topic: str) needs { vein.Net, std.sys.Clock, vein.BoardHal } fails { vein.Error } {
+    m.subscribe(topic)?
+    m.publish(topic, "hello from a Vein test", false)?
+    let .Some(back) = m.poll(std.time.seconds(20))? else { vein.board_log("nothing came back"); return }
+    vein.board_log("${back.payload.len()} bytes back")
+    m.ping()?
+    m.disconnect()?
+}
+
+fn plain(id: str) needs { vein.Net, std.sys.Clock, vein.BoardHal } {
+    let start: u64 = std.sys.Clock.now()
+    let got = try vein.http_get(PLAIN, 80, "/")
+    match got {
+        .Ok(r) => vein.board_log("http: ${r.status}, ${r.body.len()} bytes in ${since(start)} ms"),
+        .Err(e) => vein.board_log("http: $e"),
+    }
+    let from: u64 = std.sys.Clock.now()
+    vein.board_log("mqtt: ${outcome(try {
+        let m: vein.Mqtt = vein.Mqtt.connect(BROKER, 1883, id, 60)?
+        talk(mut m, "vein-test/$id")?
+    })} in ${since(from)} ms")
+}
+
+fn encrypted(id: str) needs { vein.Net, vein.Tls, std.sys.Clock, vein.BoardHal } {
+    let from: u64 = std.sys.Clock.now()
+    vein.board_log("mqtts: ${outcome(try {
+        let m: vein.Mqtt = vein.Mqtt.connect_tls(BROKER, 8883, id, 60, AMAZON_ROOT_CA_1)?
+        talk(mut m, "vein-test/$id")?
+    })} in ${since(from)} ms")
+}
+
+/// The firmware calls this after loading the program.
+@export("vein_main")
+pub fn vein_main() -> i32 {
+    provide { std.Unsafe, vein.BoardSys, vein.BoardImports, vein.BoardClock, vein.Board } {
+        if !vein.board_online() {
+            vein.board_log("internet: offline")
+            return 1
+        }
+        let id: str = "vein-${std.sys.Clock.now()}"
+        encrypted(id)
+        plain(id)
+        vein.board_log("internet: done")
+        0i32
+    }
+}

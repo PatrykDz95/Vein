@@ -65,8 +65,9 @@ priv fn writable(path: str) -> bool needs { std.sys.Fs } {
     true
 }
 
-/// Exports `channel` on `chip` if needed, and waits up to 0.5 s until its files may be written:
-/// the kernel creates them for root, and udev hands them to the `gpio` group a moment later.
+/// Exports `channel` on `chip` if needed, and waits up to 1 s until its files may be written:
+/// the kernel creates them for root, and udev hands them to the `gpio` group a moment later, one by
+/// one.
 priv fn ensure_channel(chip: str, channel: u32) -> str needs { std.sys.Fs, std.sys.Clock } fails { Error } {
     let dir: str = "$chip/pwm$channel"
     if !(std.sys.Fs.exists(dir) ?? false) {
@@ -77,8 +78,8 @@ priv fn ensure_channel(chip: str, channel: u32) -> str needs { std.sys.Fs, std.s
             fail .Io { code }
         } }
     }
-    for _ in 0..50u64 {
-        if writable("$dir/period") { return dir }
+    for _ in 0..100u64 {
+        if writable("$dir/period") && writable("$dir/duty_cycle") && writable("$dir/enable") { return dir }
         std.sys.Clock.sleep(std.time.millis(10))
     }
     if std.sys.Fs.exists(dir) ?? false { fail .Io { code: std.os.EACCES } }

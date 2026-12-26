@@ -4,7 +4,7 @@
 #
 #   tools/board-test/make-kit.sh FIRMWARE_DIR OUT.zip
 #
-# FIRMWARE_DIR holds the release's vein-runner-*.bin files. Needs blood and wasm-ld for the programs.
+# FIRMWARE_DIR holds the release's vein-runner-*.bin and .uf2 files. Needs blood and wasm-ld for the programs.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
@@ -13,7 +13,9 @@ work=$(mktemp -d)
 kit=$work/vein-board-test
 mkdir -p "$kit/firmware" "$kit/programs"
 cp "$here/board_test.py" "$here/README.txt" "$root/firmware/emu-test/board.py" "$root/firmware/host-test/stress_wasm.py" "$root/LICENSE" "$kit/"
-cp "$1"/vein-runner-*.bin "$kit/firmware/"
+for f in "$1"/vein-runner-*.bin "$1"/vein-runner-*.uf2; do
+    [ ! -f "$f" ] || cp "$f" "$kit/firmware/"
+done
 rm -f "$kit"/firmware/*-core3.bin
 (cd "$root" && git describe --tags --always --dirty 2> /dev/null || echo unknown) > "$kit/VERSION"
 cd "$root"
