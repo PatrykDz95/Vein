@@ -353,17 +353,21 @@ def main():
             r"tls no certificate: Error\.Io \{ code: 22 \}", r"tls bad certificate: Error\.Io \{ code: 22 \}", r"tls five times: 5"))
 
     def leaks():
-        """What connections leave behind must not add up."""
+        """What connections leave behind must not add up, nor lie about in the middle of the free memory."""
         free = []
         for i in range(4):
             board.upload(wasm("mcucloud" if i % 2 else "mcunet"))
             expect(rb"mqtt: \{", 60)
             board.upload(wasm("mcublink"))
-            free.append(boards.number(r"program: (\d+) KB free", expect(rb"starting the program: [^\n]*\n", 15)))
+            line = expect(rb"starting the program: [^\n]*\n", 15)
+            free.append(boards.number(r"program: (\d+) KB free", line))
+            largest = boards.number(r"largest block (\d+) KB", line)
+            if largest < 100:
+                raise Failed("the free memory is in pieces, the largest %d KB" % largest)
             board.drain(1.0)
         if free[0] - free[-1] > 6:
             raise Failed("free memory shrinks: %s KB" % free)
-        return "free memory after each: %s KB" % free
+        return "free memory after each: %s KB, the largest block %d" % (free, largest)
 
     check("four connections in a row, no leak", leaks)
 

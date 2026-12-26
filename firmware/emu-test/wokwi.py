@@ -72,7 +72,7 @@ PARTS = {
     "knob_b": ("wokwi-pushbutton", {"bounce": "0"}, {"1.l": "19", "2.l": "GND.1"}),
     "lcd": ("wokwi-lcd1602", {"pins": "i2c"}, {"VCC": "5V", "GND": "GND.1", "SDA": "21", "SCL": "22"}),
     "clock": ("wokwi-ds1307", {}, {"5V": "5V", "GND": "GND.1", "SDA": "21", "SCL": "22"}),
-    "analyzer": ("wokwi-logic-analyzer", {}, {"D0": "13", "D1": "2", "GND": "GND.1"}),
+    "analyzer": ("wokwi-logic-analyzer", {}, {"D0": "13", "D1": "2", "D2": "4", "D3": "5", "GND": "GND.1"}),
 }
 
 
@@ -203,8 +203,8 @@ def parts(checks, board):
                 raise Failed("%d cm away reads as %s cm" % (cm, got))
             board.drain(0.4)
             raw = client.read_vcd()["vcd"]
-            import base64, zlib
-            print("VCD", cm, len(raw), base64.b64encode(zlib.compress(raw[:200].encode() + b"\n....\n" + raw[-60000:].encode(), 9)).decode())
+            trig, echo = pulses(changes(raw, 2)), pulses(changes(raw, 3))
+            print("SONAR trig", [(round(a * 1e6), round(b * 1e6)) for a, b, _ in trig[-8:]], "echo", [(round(a * 1e6), round(b * 1e6)) for a, b, _ in echo[-8:]])
             shown = strip_colours(changes(raw, 0))
             if len(shown) != 8 or sum(1 for c in shown if any(c)) != lit:
                 widths = sorted(round(high * 1e9) for _, high, _ in pulses(seen(0))[-600:])

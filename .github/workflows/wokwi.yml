@@ -58,7 +58,7 @@ jobs:
         env:
           WOKWI_CLI_TOKEN: ${{ secrets.WOKWI_CLI_TOKEN }}
         run: |
-          python3 firmware/emu-test/wokwi.py --board "${{ matrix.board }}" ${{ matrix.options }} --wasm wasm --minutes 3 --verbose --only i \
+          python3 firmware/emu-test/wokwi.py --board "${{ matrix.board }}" ${{ matrix.options }} --wasm wasm --minutes 2 --verbose --only mcup \
             --flash build/vein-runner.ino.merged.bin
       - name: What the LCD showed
         if: always() && matrix.options
