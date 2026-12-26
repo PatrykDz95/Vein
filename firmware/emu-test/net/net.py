@@ -162,8 +162,9 @@ def examples(d):
     os.mkdir(w)
     for name in ("vein", "examples", "tools"):
         shutil.copytree(os.path.join(ROOT, name), os.path.join(w, name))
+    shutil.copytree(os.path.join(HERE, "..", "tls"), w + "/tls")
     with open(w + "/workspace.blood", "w") as f:
-        f.write('Workspace {\n    members: ["vein", "examples/*"]\n    toolchain: "0.0.22"\n}\n')
+        f.write('Workspace {\n    members: ["vein", "examples/*", "tls"]\n    toolchain: "0.0.22"\n}\n')
     with open(d + "/ca.pem") as f:
         ca = f.read().replace("\n", "\\n")
 
@@ -182,8 +183,10 @@ def examples(d):
     change(w + "/examples/mcucloud/main.blood", address, (r"PORT: u16 = \d+", "PORT: u16 = 18831"),
            (r'USER: str = "[^"]*"', 'USER: str = "vein"'), (r'PASSWORD: str = "[^"]*"', 'PASSWORD: str = "secret"'),
            (r"login, vein\.ISRG_ROOT_X1", 'login, "%s"' % ca))
-    for name in ("mcunet", "mcucloud"):
-        subprocess.run([w + "/tools/build-mcu.sh", name + ".vein_main", "%s/%s.wasm" % (d, name)], cwd=w, check=True,
+    # emutls without its large messages, for a board short of RAM.
+    change(w + "/tls/main.blood", (r"(?s)    let login: vein\.MqttLogin.*?(?=    for c in \[)", ""))
+    for name, out in (("mcunet", "mcunet"), ("mcucloud", "mcucloud"), ("emutls", "emurefuse")):
+        subprocess.run([w + "/tools/build-mcu.sh", name + ".vein_main", "%s/%s.wasm" % (d, out)], cwd=w, check=True,
                        stdout=subprocess.DEVNULL)
 
 
@@ -239,7 +242,9 @@ def main():
         expect(rb"Hello from Blood!", 15)
         return line
 
+    checks.only = None  # everything else needs it
     check("takes Wi-Fi settings and connects", joins)
+    checks.only = args.only
 
     def weather():
         board.upload(wasm("mcuweather"))
@@ -341,16 +346,20 @@ def main():
             return "lowest free memory %s KB" % boards.number(r"lowest free memory while it ran: (\d+) KB", out)
         return body
 
-    if args.psram:  # their messages of 3000 bytes are too much for the memory a plain ESP32 gives them
-        check("TCP, HTTP and MQTT, right and wrong", says(
-            "emunet", r"unknown host: Error\.UnknownHost", r"closed port: Error\.Io \{ code: 111 \}", r"mute server: 0 bytes after 7\d\d ms",
-            r"http: 200, 2000 bytes", r"http kept open: 200, 2000 bytes in \d{1,3} ms", r"http cut short: Error\.Disconnected",
-            r"emunet/plain: 3000 bytes back", r"mqtt: ok"))
-        refused = r"Error\.Io \{ code: 71 \}"
+    check("TCP, HTTP and MQTT, right and wrong", says(
+        "emunet", r"unknown host: Error\.UnknownHost", r"closed port: Error\.Io \{ code: 111 \}", r"mute server: 0 bytes after 7\d\d ms",
+        r"http: 200, 2000 bytes", r"http kept open: 200, 2000 bytes in \d{1,3} ms", r"http cut short: Error\.Disconnected",
+        r"emunet/plain: 3000 bytes back", r"mqtt: ok"))
+    refused = r"Error\.Io \{ code: 71 \}"
+    wrong_ones = (
+        "tls stranger: " + refused, "tls misnamed: " + refused, "tls expired: " + refused, "tls not TLS: " + refused,
+        "tls closed: " + refused, r"tls no certificate: Error\.Io \{ code: 22 \}", r"tls bad certificate: Error\.Io \{ code: 22 \}",
+        r"tls five times: 5")
+    if args.psram:
         check("TLS, right and wrong", says(
-            "emutls", r"emunet/tls: 3000 bytes back", r"mqtts: ok", r"https: 200, 9000 bytes", "tls stranger: " + refused,
-            "tls misnamed: " + refused, "tls expired: " + refused, "tls not TLS: " + refused, "tls closed: " + refused,
-            r"tls no certificate: Error\.Io \{ code: 22 \}", r"tls bad certificate: Error\.Io \{ code: 22 \}", r"tls five times: 5"))
+            "emutls", r"emunet/tls: 3000 bytes back", r"mqtts: ok", r"https: 200, 9000 bytes", *wrong_ones))
+    else:
+        check("TLS, right and wrong certificates", says("emurefuse", *wrong_ones))
 
     def leaks():
         """What connections leave behind must not add up, nor lie about in the middle of the free memory."""

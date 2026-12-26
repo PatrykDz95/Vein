@@ -11,6 +11,7 @@ extern "C" {
 #include "vein_abi.h"
 #include "vein_board.h"
 #include "vein_host.h"
+#include "vein_improv.h"
 #include "vein_proto.h"
 }
 #include "vein_board_arduino.h"
@@ -1302,29 +1303,32 @@ extern "C" int32_t vb_tls_connect(const char* host, uint32_t host_len, uint32_t 
 
     forget_closed();
     VeinTls t = {};
-    char* pem = (char*)malloc(ca_len + 1);
-    if (!pem) return -12;  // ENOMEM
-    memcpy(pem, ca, ca_len);
-    pem[ca_len] = 0;
 #if defined(ESP32)
     // A 16.7 KB buffer, a smaller one, the certificates and the arithmetic on them, all of it in internal
     // RAM. A board with PSRAM has enough of that, as the program is elsewhere.
     tls_give_room();
     if (!tls_room_left()) {
-        free(pem);
         net_say("tls: %s:%u needs %u KB of RAM, %u KB free (largest block %u KB)", name, (unsigned)port,
                 (unsigned)(VEIN_TLS_LEAST / 1024), (unsigned)(vein_free_memory() / 1024), (unsigned)(vein_largest_block() / 1024));
         tls_hold_room();
         return -12;
     }
-    t.client = new (std::nothrow) VeinTlsClient();
+#endif
+    char* pem = (char*)malloc(ca_len + 1);
+    if (pem) {
+        memcpy(pem, ca, ca_len);
+        pem[ca_len] = 0;
+    }
+#if defined(ESP32)
+    t.client = pem ? new (std::nothrow) VeinTlsClient() : nullptr;
     if (!t.client) {
         free(pem);
         tls_hold_room();
-        return -12;
+        return -12;  // ENOMEM
     }
     t.client->setHandshakeTimeout((timeout_ms + 999) / 1000);
 #else
+    if (!pem) return -12;
     t.ca = new (std::nothrow) BearSSL::X509List(pem);
     free(pem);
     if (!t.ca) return -12;
@@ -1433,7 +1437,9 @@ uint32_t vein_net_tidy(bool tls) {
     tls_wanted = tls && !psramFound();
     tls_hold_room();
     if (!tls_wanted) return 0;
-    const uint32_t needs = VEIN_TLS_LEAST - 16u * 1024u;  // every program leaves those 16
+    // Besides the 16 that every program leaves; and 6 for the authority's certificate and what the program
+    // allocates in the meantime.
+    const uint32_t needs = VEIN_TLS_LEAST + 6u * 1024u - 16u * 1024u;
     if (!tls_room) return needs;
     return needs > VEIN_TLS_ROOM ? needs - VEIN_TLS_ROOM : 0;
 #else

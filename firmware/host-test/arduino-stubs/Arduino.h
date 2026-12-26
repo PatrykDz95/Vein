@@ -31,6 +31,7 @@ class String {
     String(const char* s = "");
     const char* c_str() const;
     unsigned int length() const;
+    bool operator==(const String& other) const;
 };
 class Stream {
   public:

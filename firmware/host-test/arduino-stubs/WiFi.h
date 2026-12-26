@@ -1,6 +1,9 @@
 #pragma once
 #include "Arduino.h"
 #define WL_CONNECTED 3
+#define WL_CONNECT_FAILED 4
+#define WIFI_AUTH_OPEN 0
+#define ENC_TYPE_NONE 7
 #define WIFI_STA 1
 class IPAddress {
   public:
@@ -34,6 +37,12 @@ class WiFiClass {
     int status();
     bool mode(int m);
     int begin(const char* ssid, const char* pass);
+    bool disconnect();
+    int scanNetworks();
+    void scanDelete();
+    String SSID(uint8_t i);
+    int RSSI(uint8_t i);
+    int encryptionType(uint8_t i);
     IPAddress localIP();
     int hostByName(const char* host, IPAddress& ip);
 };

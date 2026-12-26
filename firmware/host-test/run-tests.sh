@@ -161,6 +161,18 @@ expect "$out/badload.txt" "result: load: "
 "$here/build.sh" "$out/vein-sim-fewops" -Dd_m3MaxOpTable=120 > /dev/null
 "$out/vein-sim-fewops" --stop-after 1000 "$out/mcublink.wasm" > "$out/fewops.txt" 2>&1 || true
 expect "$out/fewops.txt" "the program uses too many kinds of operations"
+# Wherever the table runs full, the program ends right or with that reason, never wrong.
+refused=0
+for what in "select 5" "copy 15"; do
+    for n in $(seq 1 150); do
+        python3 "$here/stress_wasm.py" kinds "$n" "${what% *}" "$out/kinds.wasm"
+        "$out/vein-sim-fewops" "$out/kinds.wasm" > "$out/kinds.txt" 2>&1 || true
+        if grep -q "the program uses too many kinds of operations" "$out/kinds.txt"; then refused=$((refused + 1))
+        else grep -q "result: vein_main returned ${what#* }$" "$out/kinds.txt" || { tail -5 "$out/kinds.txt" >&2; fail "a ${what% *} after $n kinds of operations goes wrong"; }
+        fi
+    done
+done
+{ [ $refused -gt 50 ] && [ $refused -lt 250 ]; } || fail "the table of operations ran full $refused times in 300"
 
 # Compiling recurses once per nested block, and vein_main is compiled before the checks that running
 # code makes: too deep for the stack is refused with the reason, not a crash.

@@ -3512,7 +3512,7 @@ _           (FindReferencedLocalWithinCurrentBlock(o, &preservedSlotNumber, slot
                 m3type_t     type = GetStackTypeFromBottom(o, i);                 d_m3Assert (type != c_m3Type_none)
                 IM3Operation op   = Is64BitType(type) ? op_CopySlot_64 : op_CopySlot_32;
 
-                EmitOp(o, op);
+_               (EmitOp(o, op));
                 EmitSlotOffset(o, preservedSlotNumber);
                 EmitSlotOffset(o, slot);
             }
@@ -4537,7 +4537,7 @@ _           (Pop(o));
         _throw(m3Err_functionStackUnderrun);
     }
 
-    EmitOp(o, op);
+_   (EmitOp(o, op));
     for (u32 i = 0; i < 3; i++) {
         if (IsValidSlot(slots[i])) {
             EmitSlotOffset(o, slots[i]);

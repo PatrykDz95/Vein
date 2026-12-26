@@ -157,15 +157,20 @@ static void receive_upload(Stream* from) {
 #if VEIN_HAS_WIFI
 // Leaves the network the board is on or keeps looking for. An ESP32 takes no other while it looks (after
 // a wrong password, say), and one it was on would still count as connected for a moment.
+static bool wifi_begun = false;
+
 static void wifi_leave() {
+    if (!wifi_begun) return;
+    wifi_begun = false;
     WiFi.disconnect();
     unsigned long start = millis();
     while (WiFi.status() == WL_CONNECTED && millis() - start < 1000) delay(10);
 }
 
 static void wifi_begin(const char* ssid, const char* pass) {
-    WiFi.mode(WIFI_STA);
     wifi_leave();
+    WiFi.mode(WIFI_STA);
+    wifi_begun = true;
 #if defined(ESP32)
     for (int i = 0; i < 3 && WiFi.begin(ssid, pass) == WL_CONNECT_FAILED; i++) delay(200);
 #else
@@ -220,9 +225,9 @@ static void receive_improv(Stream* from) {
     const vi_reader* request = nullptr;
     char ssid[64], pass[96];
     if (vein_improv_asked(&request) == VI_NETWORKS) {
-        WiFi.mode(WIFI_STA);
         bool looking = WiFi.status() != WL_CONNECTED;
         if (looking) wifi_leave();  // no scan while it looks for one
+        WiFi.mode(WIFI_STA);
         int n = WiFi.scanNetworks();
         for (int i = 0; i < n; i++) {
             String name = WiFi.SSID(i);

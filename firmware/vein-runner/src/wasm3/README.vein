@@ -39,13 +39,16 @@ Changes, each marked "vein-runner":
   unit, 0xFFFF and two more units where the number does not fit, a pointer two (four on a 64-bit
   computer). Everything that writes or reads code goes through EmitOpWord, m3_PutOp, m3_OpAt,
   m3_GetPtr, m3_PutPtr and their like, which are the plain words of before with it off. A program that
-  uses more kinds of operations than the table has room for (d_m3MaxOpTable) is refused with
-  "the program uses too many kinds of operations". Exception handling, typed references, stack
-  switching, memory64, gas metering and backtraces do not know about it: the first is off with it, the
+  uses more kinds of operations than the table has room for (d_m3MaxOpTable; functions are compiled when
+  they are first called) stops with "the program uses too many kinds of operations". Compile_Select and
+  PreserveArgsAndLocals therefore look at what EmitOp returns, as the rest of the compiler does. Exception handling, typed references, stack
+  switching, memory64, gas metering, backtraces and dump_code_page do not know about it: the first is off with it, the
   others do not build. The official test suite gives the same results with it and without.
 - m3_config_platforms.h: d_m3MaxFunctionStackHeight is 512 everywhere (was 128, or 256 on an
   ESP32): at 128 vein_main of the larger programs did not compile on a Pico. The embedded
   defaults also apply with VEIN_SIM, which the simulators are built with, so that they run
   programs under the boards' limits.
+- m3_env.h, m3_env.c: runtime->memoryBlock, a block the runner sets aside before anything else is
+  allocated; the first memory is put in it.
 - m3_env.c, ResizeMemory: with runtime->memoryLimit set, which may leave the first page short,
   growing the memory past the limit fails instead of reporting pages that are not there.

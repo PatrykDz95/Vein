@@ -20,6 +20,8 @@
 
     stress_wasm.py pwm PIN LOWEST OUT.wasm sets PIN to PWM, fully on, at LOWEST Hz to 100 kHz and then off;
                                            returns 0, or the first frequency the board refused
+    stress_wasm.py kinds N WHAT OUT.wasm   uses N or so kinds of operations, then one more that nothing before
+                                           it did: a `select` (returns 5) or the `copy` of a local (15)
     stress_wasm.py chatter OUT.wasm        says "vein: still here" twice a second, without end
 
 Each must end with a result, "out of C stack" or a return, never a crash. (chatter apart.) (From the review of
@@ -104,6 +106,46 @@ def pwm(pin, lowest):
             + sec(5, vec([b"\x00" + leb(1)])) + sec(7, exports) + sec(10, vec([leb(len(body)) + bytes(body)])))
 
 
+def kinds(n, what):
+    """Two locals of each type (0-7) and one of each to write to (8-11); a statement for each way to do each thing."""
+    i32, i64, f32, f64 = range(4)
+    negate = b"\x67\x79\x8c\x9a"
+    get, put, drop = lambda i: b"\x20" + leb(i), lambda i: b"\x21" + leb(i), b"\x1a"
+    binary = ((i32, range(0x6A, 0x79), i32), (i64, range(0x7C, 0x8B), i64), (f32, range(0x92, 0x99), f32), (f64, range(0xA0, 0xA7), f64),
+              (i32, range(0x46, 0x50), i32), (i64, range(0x51, 0x5B), i32), (f32, range(0x5B, 0x61), i32), (f64, range(0x61, 0x67), i32))
+    unary = ((i32, (0x45, 0x67, 0x68, 0x69)), (i64, (0x50, 0x79, 0x7A, 0x7B)), (f32, range(0x8B, 0x92)), (f64, range(0x99, 0xA0)))
+    statements = []
+    for t, codes, result in binary:
+        a, b = get(2 * t), get(2 * t + 1)
+        no = negate[t:t + 1]
+        for code in codes:
+            for operands in (a + b, a + b + no, a + no + b):
+                for sink in (drop, put(8 + result)):
+                    statements.append(operands + bytes([code]) + sink)
+    for t, codes in unary:
+        for code in codes:
+            for operand in (get(2 * t), get(2 * t) + negate[t:t + 1]):
+                statements.append(operand + bytes([code]) + drop)
+    statements = [s for i in range(7) for s in statements[i::7]]
+    # The locals hold no zero, or a division would end it.
+    start = b"\x41\x07\x21\x00\x41\x03\x21\x01\x20\x00\xad\x21\x02\x20\x01\xad\x21\x03"
+    types = [b"\x7f", b"\x7e", b"\x7d", b"\x7c"]
+    fill = vec([b"\x02" + t for t in types] + [b"\x01" + t for t in types]) + start + b"".join(statements[:n]) + b"\x0b"
+    if what == "select":
+        last = vec([]) + b"\x20\x00\x20\x01\x20\x02\x1b\x0b"
+        main = vec([]) + b"\x10\x01\x41\x05\x41\x06\x41\x01\x10\x02\x0b"
+        bodies, takes = [main, fill, last], b"\x7f" * 3
+    else:
+        twice = b"\x02\x40\x20\x00\x20\x00\x7c\x21\x00\x0b"  # in a block, with the old value still wanted outside it
+        first = vec([]) + twice + b"\x20\x00\x20\x00\x7c\xa7\x0b"
+        last = vec([]) + b"\x20\x00" + twice + b"\x20\x00\x7c\xa7\x0b"
+        arg = b"\x20\x00\xad"
+        main = vec([b"\x01\x7f"]) + b"\x41\x05\x21\x00" + arg + b"\x10\x02\x1a\x10\x01" + arg + b"\x10\x03\x0b"
+        bodies, takes = [main, fill, first, last], b"\x7e"
+    signatures = vec([b"\x60" + vec([]) + vec([b"\x7f"]), b"\x60" + vec([]) + vec([]), b"\x60" + leb(len(takes)) + takes + vec([b"\x7f"])])
+    return module(signatures, vec([leb(min(i, 2)) for i in range(len(bodies))]), bodies)
+
+
 def chatter():
     text = b"vein: still here"
     types = vec([b"\x60" + vec([]) + vec([b"\x7f"]), b"\x60" + vec([b"\x7f"] * 2) + vec([]), b"\x60" + vec([b"\x7e"]) + vec([])])
@@ -144,6 +186,8 @@ if __name__ == "__main__":
         data, out = badload(), sys.argv[2]
     elif sys.argv[1] == "pwm":
         data, out = pwm(int(sys.argv[2]), int(sys.argv[3])), sys.argv[4]
+    elif sys.argv[1] == "kinds":
+        data, out = kinds(int(sys.argv[2]), sys.argv[3]), sys.argv[4]
     elif sys.argv[1] == "chatter":
         data, out = chatter(), sys.argv[2]
     elif sys.argv[1] == "touch":

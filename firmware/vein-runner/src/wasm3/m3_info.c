@@ -352,6 +352,10 @@ void DecodeOperation (char* o_string, size_t i_stringBufferSize, m3opcode_t i_op
     }
 }
 
+#if d_m3CompactCode && defined(DEBUG) && d_m3LogCodePages
+#  error "this reads code by words; build with d_m3CompactCode=0"
+#endif
+
 // TODO: this isn't fully implemented. it blindly assumes each word is a Operation pointer
 // and, if an operation happens to missing from the c_operations table it won't be recognized here
 void dump_code_page (IM3CodePage i_codePage, pc_t i_startPC)

@@ -317,5 +317,6 @@ retry:
         return;
     }
     vein_host_run(wasm, len, out);
+    report->memory_limit = vein_host_memory_limit();
     if (out->status == VEIN_RUN_TOO_DEEP) out->status = VEIN_RUN_TRAP;
 }
