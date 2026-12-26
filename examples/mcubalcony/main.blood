@@ -1,0 +1,31 @@
+namespace mcubalcony
+
+/// Your MQTT broker, the one Home Assistant uses.
+const BROKER: str = "192.168.1.10"
+const DEVICE: vein.HaDevice = vein.HaDevice { id: "balcony", name: "Balcony", model: "BME280", sw_version: "1" }
+const TEMPERATURE: vein.HaSensor = vein.HaSensor {
+    object_id: "temperature", name: "Temperature", device_class: "temperature", unit: "°C",
+    state_topic: "balcony/temperature", value_template: "", state_class: "measurement",
+}
+
+/// A BME280's temperature in Home Assistant, every 10 s. The README's example; examples/mcunet sends
+/// pressure and humidity too and waits for Wi-Fi.
+pub fn station(readings: u32) needs { vein.I2c, vein.Net, std.sys.Clock } fails { vein.Error } {
+    let sensor = vein.Bme280.open(0x76)?
+    let mqtt = vein.Mqtt.connect_available(BROKER, 1883, "balcony", 60, "balcony/status")?
+    mqtt.announce("homeassistant", DEVICE, TEMPERATURE, "balcony/status")?
+    for _ in 0..readings {
+        let t: str = vein.fixed(sensor.read()?.centi_celsius, 100, 2)   // "21.50"
+        mqtt.publish("balcony/temperature", t, false)?
+        std.sys.Clock.sleep(std.time.seconds(10))
+        mqtt.ping()?
+    }
+}
+
+/// The firmware calls this after loading the program.
+@export("vein_main")
+pub fn vein_main() -> i32 {
+    provide { std.Unsafe, vein.BoardSys, vein.BoardImports, vein.BoardClock, vein.Board } {
+        try { station(4_000_000_000)?; 0i32 } catch { e => { vein.board_log("balcony: $e"); 1i32 } }
+    }
+}

@@ -36,6 +36,11 @@
   installing. A network is saved only once the board is on it
 - `tools/mcu wifi` after a wrong password: an ESP32 could go on looking for the old network and not take
   the new one until a reset
+- `examples/mcubalcony`: a thermometer in Home Assistant, the README's new first example. It was run on
+  an emulated ESP32 against a real Home Assistant 2026.12.3: the sensor turned up by itself, and showed
+  as unavailable when the board went
+- README: no longer says that Blood does not compile for microcontrollers. It does by now, for some, and
+  the README says when that is the better choice
 - An upload no longer waits for a board that is looking for its Wi-Fi, which took longer than the uploader
   keeps trying when the network was out of reach
 - Pico W: joins networks without a password

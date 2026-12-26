@@ -1,16 +1,55 @@
 # Vein
 
-Hardware for [Blood](https://github.com/anomalyco/blood): GPIO, PWM, I2C, SPI and ADC on a
-Raspberry Pi, **standalone on an ESP32 or a Raspberry Pi Pico**, on a board driven over USB, and on
-an in-memory simulator in tests. **The same code runs on all of them.** In Blood, hardware is a
-service, so `provide` picks the backend and your logic never knows which one it got.
+**Connect a sensor, write a few lines of [Blood](https://github.com/anomalyco/blood), see it in
+Home Assistant.**
 
-> **Status: pre-alpha.** Everything below passes its tests against simulators, a fake Firmata
-> board and the kernel's ABI, and CI runs the real microcontroller firmware on an emulated ESP32,
-> ESP32-C3 and Raspberry Pi Pico. It has not yet run on real hardware. That is next. Blood itself is pre-alpha and changes every few days; this repo pins
-> Blood 0.0.22.
+Vein is a hardware library for Blood: GPIO, PWM, I2C, SPI and ADC, drivers for 20 sensors, displays and
+other parts, MQTT and Home Assistant. The same code runs **on an ESP32 or a Raspberry Pi Pico by
+itself**, on a Raspberry Pi, and in tests **with no hardware at all**.
 
-## The idea in one test
+> **Status: pre-alpha, and not yet run on real hardware.** CI runs the real firmware on an emulated
+> ESP32, ESP32-C3 and Raspberry Pi Pico, and the Raspberry Pi side on an emulated Pi 3 and Pi 4. Have a
+> board and four minutes? [tools/board-test](tools/board-test/README.txt) tries yours. Blood itself is
+> pre-alpha and changes every few days; this repo pins Blood 0.0.22.
+
+## A thermometer in Home Assistant
+
+```blood
+const BROKER: str = "192.168.1.10"
+const DEVICE: vein.HaDevice = vein.HaDevice { id: "balcony", name: "Balcony", model: "BME280", sw_version: "1" }
+const TEMPERATURE: vein.HaSensor = vein.HaSensor {
+    object_id: "temperature", name: "Temperature", device_class: "temperature", unit: "°C",
+    state_topic: "balcony/temperature", value_template: "", state_class: "measurement",
+}
+
+pub fn station(readings: u32) needs { vein.I2c, vein.Net, std.sys.Clock } fails { vein.Error } {
+    let sensor = vein.Bme280.open(0x76)?
+    let mqtt = vein.Mqtt.connect_available(BROKER, 1883, "balcony", 60, "balcony/status")?
+    mqtt.announce("homeassistant", DEVICE, TEMPERATURE, "balcony/status")?
+    for _ in 0..readings {
+        let t: str = vein.fixed(sensor.read()?.centi_celsius, 100, 2)   // "21.50"
+        mqtt.publish("balcony/temperature", t, false)?
+        std.sys.Clock.sleep(std.time.seconds(10))
+        mqtt.ping()?
+    }
+}
+```
+
+That is [examples/mcubalcony](examples/mcubalcony/main.blood), less the few lines that start it. Put your
+broker's address in and send it to a board that has [vein-runner](#blood-on-a-microcontroller) on it:
+
+```sh
+tools/mcu wifi /dev/ttyUSB0 MyWifi password      # once
+tools/mcu run examples/mcubalcony /dev/ttyUSB0
+```
+
+With Home Assistant's MQTT integration on, "Balcony" turns up under its devices by itself, and shows
+as unavailable when the board loses power. (Tried with Home Assistant 2026.12 and an emulated ESP32.)
+
+## Tested before it touches a board
+
+In Blood, hardware is a service: `provide` picks the backend, and your logic never knows which one it
+got.
 
 ```blood
 // Your logic: it doesn't know whether it runs on a Pi, an ESP32 or a simulator.
@@ -42,9 +81,14 @@ only moves when the code sleeps.
 
 ## Blood on a microcontroller
 
-Blood does not compile for microcontrollers, but it compiles to WebAssembly. **vein-runner** is a
-small Arduino firmware that runs it with [wasm3](https://github.com/wasm3/wasm3): flash it once,
-then send new Blood programs over USB or Wi-Fi in a couple of seconds, without reflashing.
+**vein-runner** is a small Arduino firmware that runs Blood programs compiled to WebAssembly, with
+[wasm3](https://github.com/wasm3/wasm3): flash it once, then send new programs over USB or Wi-Fi in a
+couple of seconds, without reflashing.
+
+That is slower than native code and takes more RAM. In return one program runs on every board below,
+uploading needs no ESP32 or Pico toolchain, and a program that fails stops by itself while the board
+goes on listening for the next. If you need native speed on an ESP32-C6, look at
+[blood-esp](https://github.com/nskier/blood-esp), which compiles Blood for that chip directly.
 
 ```sh
 tools/mcu run examples/mcuweather /dev/ttyUSB0      # build, upload, show what the board prints
@@ -68,9 +112,10 @@ yet on one on a desk.) Boards, memory figures, the program template and the desi
 [docs/microcontrollers.md](docs/microcontrollers.md).
 
 New to it? [docs/tutorial.md](docs/tutorial.md) goes from a bare board to your own tested program
-(a button that switches an LED) in about ten minutes. Have an ESP32 or a Pico and four
-minutes? [tools/board-test](tools/board-test/README.txt) flashes it, checks it and writes a report to
-send; [tools/pi-check](tools/pi-check/pi_test.sh) does the same for a Raspberry Pi. With an hour, [docs/hardware-checklist.md](docs/hardware-checklist.md) tries everything in turn.
+(a button that switches an LED) in about ten minutes. [tools/board-test](tools/board-test/README.txt)
+flashes an ESP32 or a Pico, checks it and writes a report to send;
+[tools/pi-check](tools/pi-check/pi_test.sh) does the same for a Raspberry Pi. With an hour,
+[docs/hardware-checklist.md](docs/hardware-checklist.md) tries everything in turn.
 
 ## What's in it
 
@@ -207,7 +252,7 @@ Then `blood pkg lock`.
 ## Examples
 
 ```sh
-blood test                    # about 290 tests, no hardware needed
+blood test                    # about 300 tests, no hardware needed
 firmware/host-test/run-tests.sh   # the board programs on wasm3 and a simulated board
 firmware/emu-test/                # the real firmware on an emulated ESP32, ESP32-C3 and Pico
 
@@ -219,6 +264,7 @@ blood run lamp.main -- esp32 /dev/ttyUSB0     # the lamp on an ESP32 driven over
 
 tools/mcu run examples/mculamp /dev/ttyUSB0      # the lamp on the ESP32 itself
 tools/mcu run examples/mcuparking /dev/ttyUSB0   # HC-SR04 parking sensor with a WS2812 bar
+tools/mcu run examples/mcubalcony /dev/ttyUSB0   # the thermometer above
 tools/mcu run examples/mcunet /dev/ttyUSB0       # BME280 readings to an MQTT broker over Wi-Fi
 tools/mcu run examples/mcucloud /dev/ttyUSB0     # the same to a cloud broker over TLS
 tools/mcu run examples/mcutoggle /dev/ttyUSB0    # a button switches the LED (the tutorial's)

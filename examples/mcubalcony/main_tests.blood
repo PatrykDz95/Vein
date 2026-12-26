@@ -1,0 +1,11 @@
+namespace mcubalcony
+
+test "a minute of readings, in no time" {
+    provide { vein.BoardSim, vein.BoardClock, vein.Board } {
+        vein.BoardBench.attach_i2c(0x76, 256)
+        vein.BoardBench.poke_i2c(0x76, 0xD0, 0x60)               // a BME280 says so
+        vein.BoardBench.net_reply([0x20u8, 2u8, 0u8, 0u8, 0xD0u8, 0u8, 0xD0u8, 0u8], false)
+        station(2)?
+        assert vein.BoardBench.net_hosts()[0] == "192.168.1.10:1883"
+    }
+}
