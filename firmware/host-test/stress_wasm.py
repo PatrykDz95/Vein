@@ -20,8 +20,9 @@
 
     stress_wasm.py pwm PIN LOWEST OUT.wasm sets PIN to PWM, fully on, at LOWEST Hz to 100 kHz and then off;
                                            returns 0, or the first frequency the board refused
+    stress_wasm.py chatter OUT.wasm        says "vein: still here" twice a second, without end
 
-Each must end with a result, "out of C stack" or a return, never a crash. (From the review of
+Each must end with a result, "out of C stack" or a return, never a crash. (chatter apart.) (From the review of
 vein-runner 0.3.0, which found both overran the C stack before the checks were added.)
 """
 import sys
@@ -103,6 +104,16 @@ def pwm(pin, lowest):
             + sec(5, vec([b"\x00" + leb(1)])) + sec(7, exports) + sec(10, vec([leb(len(body)) + bytes(body)])))
 
 
+def chatter():
+    text = b"vein: still here"
+    types = vec([b"\x60" + vec([]) + vec([b"\x7f"]), b"\x60" + vec([b"\x7f"] * 2) + vec([]), b"\x60" + vec([b"\x7e"]) + vec([])])
+    imports = vec([name("env") + name("vein_board_log") + b"\x00" + leb(1), name("env") + name("vein_board_sleep_us") + b"\x00" + leb(2)])
+    body = vec([]) + b"\x03\x40" + b"\x41\x00\x41" + sleb(len(text)) + b"\x10\x00" + b"\x42" + sleb(500000) + b"\x10\x01" + b"\x0c\x00\x0b\x41\x00\x0b"
+    exports = vec([name("vein_main") + b"\x00" + leb(2), name("memory") + b"\x02" + leb(0)])
+    return (b"\x00asm\x01\x00\x00\x00" + sec(1, types) + sec(2, imports) + sec(3, vec([leb(0)])) + sec(5, vec([b"\x00" + leb(1)]))
+            + sec(7, exports) + sec(10, vec([leb(len(body)) + body])) + sec(11, vec([b"\x00\x41\x00\x0b" + name(text.decode())])))
+
+
 def straight(n):
     types = vec([b"\x60" + vec([]) + vec([b"\x7f"])])
     body = bytearray(vec([leb(2) + b"\x7f"]))
@@ -133,6 +144,8 @@ if __name__ == "__main__":
         data, out = badload(), sys.argv[2]
     elif sys.argv[1] == "pwm":
         data, out = pwm(int(sys.argv[2]), int(sys.argv[3])), sys.argv[4]
+    elif sys.argv[1] == "chatter":
+        data, out = chatter(), sys.argv[2]
     elif sys.argv[1] == "touch":
         data, out = touch(int(sys.argv[2])), sys.argv[3]
     elif sys.argv[1] == "locals":

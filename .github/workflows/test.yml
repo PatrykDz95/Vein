@@ -86,6 +86,11 @@ jobs:
             core: rp2040:rp2040
             version: 6.5.0
             index: https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json
+          - board: pico2
+            fqbn: rp2040:rp2040:rpipico2:flash=4194304_1048576
+            core: rp2040:rp2040
+            version: 6.5.0
+            index: https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json
           - board: pico
             fqbn: rp2040:rp2040:rpipico:flash=2097152_1048576
             core: rp2040:rp2040

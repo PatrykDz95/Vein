@@ -340,8 +340,13 @@ for board in -DESP32 "-DESP32 -DVEIN_STUB_USB_PORT" -DARDUINO_ARCH_RP2040 "-DARD
     (cd "$root/firmware/vein-runner" && c++ -std=gnu++17 -Wall -Wextra -Werror -Wno-unused-parameter -fsyntax-only \
         -DARDUINO=10819 $board -I"$stubs" -x c++ vein-runner.ino)
 done
+# Wi-Fi setup from a browser: the packets, damaged ones and noise.
+gcc -Wall -Wextra -Werror -g -fsanitize=address,undefined -I"$here/../vein-runner/src" "$here/improv_test.c" \
+    "$here/../vein-runner/src/vein_improv.c" -o "$out/improv_test"
+"$out/improv_test"
+
 if command -v arm-none-eabi-gcc > /dev/null; then
-    for f in "$src"/vein_host.c "$src"/vein_proto.c "$src"/wasm3/*.c; do
+    for f in "$src"/vein_host.c "$src"/vein_proto.c "$src"/vein_improv.c "$src"/wasm3/*.c; do
         arm-none-eabi-gcc -mcpu=cortex-m0plus -mthumb -Os -std=gnu11 -DARDUINO=10819 -Dd_m3HasPosixHost=0 \
             -I"$src" -c "$f" -o "$out/arm.o"
     done

@@ -29,15 +29,22 @@ static void watch_memory(void*) {
 }
 
 static unsigned long up_from;
+static bool left;  // the network, or never on one
 
-void EmuWifi::begin(const char* ssid, const char*) {
+bool EmuWifi::disconnect() {
+    left = true;
+    return true;
+}
+
+wl_status_t EmuWifi::begin(const char* ssid, const char*) {
+    left = false;
     // A network that takes its time, as after a power cut that restarts the router too.
     up_from = strcmp(ssid, "slow") == 0 ? millis() + 20000 : 0;
     if (card) {  // the last check, after all the others
         // The runner reaches into mbedTLS and lwIP to get memory back: see that it left the heap whole.
         if (!heap_caps_check_integrity(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT, true)) Serial.println("CORRUPT HEAP: found by emu_wifi");
         else Serial.println("emu: the heap is whole");
-        return;
+        return status();
     }
     xTaskCreate(watch_memory, "watch", 3072, nullptr, 20, nullptr);
     Network.begin();
@@ -70,10 +77,12 @@ void EmuWifi::begin(const char* ssid, const char*) {
     ESP_ERROR_CHECK(esp_eth_driver_install(&eth, &handle));
     ESP_ERROR_CHECK(esp_netif_attach(card, esp_eth_new_netif_glue(handle)));
     ESP_ERROR_CHECK(esp_eth_start(handle));
+    return WL_DISCONNECTED;
 }
 
 wl_status_t EmuWifi::status() {
     esp_netif_ip_info_t ip;
+    if (left) return WL_DISCONNECTED;
     if (up_from != 0 && (long)(millis() - up_from) < 0) return WL_DISCONNECTED;
     if (!card || esp_netif_get_ip_info(card, &ip) != ESP_OK || ip.ip.addr == 0) return WL_DISCONNECTED;
     return WL_CONNECTED;

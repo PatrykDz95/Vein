@@ -56,7 +56,7 @@ each CI run (Actions, the run, Artifacts):
   `pip install esptool` and `esptool write-flash 0x0 vein-runner-esp32.bin`, or from the browser
   with Espressif's [esptool-js](https://espressif.github.io/esptool-js/).
 - Picos: hold BOOTSEL while plugging the board in, then copy `vein-runner-pico.uf2` (or
-  `-picow`, `-pico2w`) onto the drive that appears.
+  `-picow`, `-pico2`, `-pico2w`) onto the drive that appears.
 
 ESP32-C3, C6 and S3 boards have a USB-serial chip, the chip's own USB port, or both. The runner
 listens and prints on both, so either connector works. Leave the USB pins alone in your programs:
@@ -214,7 +214,7 @@ let m = vein.Mqtt.connect_tls_login("xyz.s1.eu.hivemq.cloud", 8883, "garden", 60
   For more than that take one with PSRAM or a Pico 2 W.
 - **Time:** certificates have dates, so the board asks NTP servers (pool.ntp.org) for the time once
   Wi-Fi is up. A Pico W needs it to check a certificate and fails `Io { code: 62 }` if no answer
-  comes. An ESP32 waits up to 2 s for it, then goes on without looking at the dates and says so in
+  comes. An ESP32 waits up to 7 s for it, then goes on without looking at the dates and says so in
   the log. (Its mbedTLS is built without date checks; vein-runner makes them itself.)
 - A failed handshake or certificate check fails `Io { code: 71 }`, and the board's log says why.
 - CI runs all of this on an emulated ESP32 against Mosquitto and HTTPS servers

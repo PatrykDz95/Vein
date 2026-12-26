@@ -23,7 +23,8 @@ typedef struct {
     uint32_t memory_limit;  // bytes of its 64 KB page the program got, when RAM is short; else 0
 } vein_stack_report;
 
-void vein_run(const uint8_t* wasm, size_t len, vein_run_result* out, vein_stack_report* stack);
+// `spare`: how much RAM to leave free besides what every program leaves (vein_net_tidy).
+void vein_run(const uint8_t* wasm, size_t len, uint32_t spare, vein_run_result* out, vein_stack_report* stack);
 
 // Whether a program makes TLS connections.
 bool vein_uses_tls(const uint8_t* wasm, size_t len);

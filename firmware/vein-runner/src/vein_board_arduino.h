@@ -8,6 +8,8 @@
 #define VEIN_HAS_WIFI 0
 #endif
 
+#define VEIN_RUNNER_VERSION "0.3.0"
+
 // The TCP port vein-runner takes uploads on.
 #define VEIN_UPLOAD_PORT 4242
 
@@ -15,10 +17,16 @@
 // own USB port too. vb_log writes to all of them and to a connected uploader.
 void vein_console_begin(unsigned long baud);
 
-// What arrived on the serial console or the network: VP_UPLOAD, VP_WIFI or 0, and where from.
+// What arrived on the serial console or the network: VP_UPLOAD, VP_WIFI, VP_IMPROV or 0, and where from.
 int vein_pending_kind();
 Stream* vein_pending_stream();
 void vein_pending_clear();
+#if VEIN_HAS_WIFI
+// What a browser asks for with VP_IMPROV: VI_CONNECT, with the network in *r, or VI_NETWORKS. What takes
+// no time is answered on the spot, while the program runs.
+int vein_improv_asked(const struct vi_reader** r);
+void vein_improv_write(void* stream, const uint8_t* bytes, size_t len);
+#endif
 // Says that Wi-Fi was told to connect. From when it is up, however late (vb_poll looks), the board
 // takes uploads over the network, announces itself over mDNS as vein-xxxxxx.local with the service
 // _vein._tcp, and asks for the time.
@@ -40,8 +48,8 @@ void vein_net_reset();
 // Has the network forget the connections closed lately, whose traces break up the free memory. For a
 // program that makes TLS connections (`tls`) also makes at once what the first of them would make and
 // keep, and sets room aside for one until vein_net_reset. To be called just before a program gets its
-// memory.
-void vein_net_tidy(bool tls);
+// memory. Returns how much RAM such a program should leave free for its connection all the same.
+uint32_t vein_net_tidy(bool tls);
 
 // Frees the encoder counters a program started (PCNT units, PIO state machines).
 void vein_encoders_reset();

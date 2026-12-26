@@ -17,6 +17,7 @@ class Link:
 
     pace = 1  # how many times longer than on a real board things may take
     lowest_pwm = 5  # Hz
+    starts_heard = True  # what it prints as it starts arrives here
 
     def __init__(self, verbose=False):
         self.verbose = verbose
@@ -109,7 +110,7 @@ class Checks:
             if panic:
                 raise Failed("the board crashed: " + panic.group(0).decode(errors="replace").strip())
             self.say("ok    %-38s %s" % (name, note or ""))
-        except Failed as e:
+        except (Failed, OSError) as e:  # OSError: a network that keeps this computer from the board, say
             self.failures += 1
             self.say("FAIL  %-38s %s" % (name, e))
             self.say("      the board printed: ..." + board.log[before:][-1500:].decode(errors="replace"))
@@ -177,6 +178,9 @@ class Checks:
                 ("mcuknob: PWM and pulse counter", "mcuknob", rb"knob: turn the knob[^\n]*\n", False),
                 ("mcuclock: no clock chip", "mcuclock", rb"clock: [^\n]*\n", True),
                 ("mcunet: no network, says so", "mcunet", rb"mqtt: no Wi-Fi", True)):
+            if name == "mcunet" and b"wifi: connected" in self.board.log:
+                self.say("skip  %-38s the board has Wi-Fi settings and is on that network" % title)
+                continue
             self.check(title, self.example(name, says, ends))
 
     def frequencies(self):
@@ -198,6 +202,13 @@ class Checks:
         if same[0][0] - same[-1][0] > 1 or same[0][1] - same[-1][1] > 2:
             raise Failed("memory shrinks: (free, largest block) %s" % free)
         return "free %d KB, largest block %d KB, before and after" % same[-1]
+
+    def kept(self):
+        """The same where the start may go unheard: a program that says something all the time."""
+        self.board.upload(self.stress("chatter"))
+        self.expect(rb"vein: still here", 15)
+        self.board.reset()
+        self.expect(rb"vein: still here", 30)
 
     def saved(self):
         self.run("mcubench")
@@ -239,7 +250,7 @@ class Checks:
         self.check("PWM from %d Hz to 100 kHz, fully on" % self.board.lowest_pwm, self.frequencies)
         self.check("ten uploads in a row, no leak", self.repeated)
         if resets:
-            self.check("a saved program survives a reset", self.saved)
+            self.check("a saved program survives a reset", self.saved if self.board.starts_heard else self.kept)
         self.check("a program that cannot load", self.refused)
         self.check("5000 operations in a row", self.straight)
         self.check("120 blocks inside one another", self.nested)

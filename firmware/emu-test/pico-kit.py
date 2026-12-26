@@ -36,7 +36,7 @@ def main():
     port = "socket://127.0.0.1:%d" % USB
 
     class Socket:
-        vid, device, description = board_test.PICO_USB, port, "an emulated Pico"
+        vid, pid, device, description = board_test.PICO_USB, 0x000A, port, "an emulated Pico"
 
     found = board_test.glob.glob
     board_test.glob.glob = lambda pattern: [drive] if pattern == "/media/*/*" else found(pattern)
@@ -62,7 +62,7 @@ def main():
         return True
 
     board_test.PicoBoard.reset = unplug
-    answers = {"with Wi-Fi (Pico W)": "", "will replace": "", "LED on the board": "y"}
+    answers = {"one with Wi-Fi": "", "will replace": "", "LED on the board": "y"}
     builtins.input = lambda question: next(a for q, a in answers.items() if q in question)
     sys.stdin.isatty = lambda: True
     report = d + "/report.txt"
@@ -74,7 +74,7 @@ def main():
         pico.wait()
     with open(report, encoding="utf-8") as f:
         text = f.read()
-    for part in (r"Board: Raspberry Pi Pico on", r"Copying vein-runner-pico\.uf2", r"All checks passed\.", r"a saved program survives a reset"):
+    for part in (r"Board: Raspberry Pi Pico\n", r"Copying vein-runner-pico\.uf2", r"All checks passed\.", r"a saved program survives a reset"):
         if not re.search(part, text):
             print("the report lacks %r" % part)
             code = 1

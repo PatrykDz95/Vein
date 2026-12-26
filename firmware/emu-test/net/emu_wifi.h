@@ -10,8 +10,15 @@
 class EmuWifi {
 public:
     void mode(int) {}
-    void begin(const char* ssid, const char* pass);
+    wl_status_t begin(const char* ssid, const char* pass);
     wl_status_t status();
+    bool disconnect();
+    // Three access points, two of them of one network.
+    int scanNetworks() { return 3; }
+    void scanDelete() {}
+    String SSID(int i) { return i < 2 ? "VEIN home" : "caf\xC3\xA9"; }
+    int RSSI(int i) { return -40 - 10 * i; }
+    wifi_auth_mode_t encryptionType(int i) { return i < 2 ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN; }
     IPAddress localIP();
     uint8_t* macAddress(uint8_t* mac);
     int hostByName(const char* name, IPAddress& ip) { return Network.hostByName(name, ip); }

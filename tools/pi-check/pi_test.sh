@@ -1,7 +1,8 @@
 #!/bin/sh
 # Tests a real Raspberry Pi with Vein, in one go, and writes down how it went.
 #
-#   sh pi_test.sh            on the Pi, with nothing connected to header pins 16, 18 and 22
+#   sh pi_test.sh            on the Pi, with nothing connected to header pins 16, 18 and 22 (or to the
+#                            pin of hardware PWM, if you turned that on)
 #
 # It checks pins, I2C, SPI and PWM, asks for two jumper wires on the way (you can skip them), and
 # leaves pi-report.txt: send that file, whatever it says. About two minutes. It changes no settings
@@ -57,7 +58,8 @@ version=$(cat "$here/VERSION" 2>/dev/null || echo "from the repository")
 say "Vein's Raspberry Pi test, $version"
 say "Board: $(tr -d '\0' < /proc/device-tree/model 2>/dev/null || echo "not a Raspberry Pi?")"
 say "System: $([ -r /etc/os-release ] && . /etc/os-release; echo "${PRETTY_NAME:-unknown}"), Linux $(uname -r) $(uname -m)"
-say "User: $(id -un 2>/dev/null) in $(id -Gn 2>/dev/null)"
+# Not the user's name: people post these reports.
+say "Groups: $(id -Gn 2>/dev/null | tr ' ' '\n' | grep -E '^(root|sudo|gpio|i2c|spi|dialout|video|kmem)$' | tr '\n' ' ')"
 if [ ! -e /lib/ld-linux-aarch64.so.1 ]; then
     say "FAIL  this system is 32-bit, and Blood builds for 64-bit ones only. Raspberry Pi Imager has a 64-bit"
     say "      Raspberry Pi OS for a Pi 3, 4, 5 and Zero 2 W."
@@ -65,7 +67,7 @@ if [ ! -e /lib/ld-linux-aarch64.so.1 ]; then
 fi
 
 if [ $ask -eq 1 ]; then
-    printf '\nThis drives header pins 16, 18 and 22 (GPIO 23, 24, 25). Nothing may be connected to them.\nEnter to go on, Ctrl+C to stop: '
+    printf '\nThis drives header pins 16, 18 and 22 (GPIO 23, 24, 25), and the pin of hardware PWM if that is on.\nNothing may be connected to them. Enter to go on, Ctrl+C to stop: '
     read -r answer || exit 1
 fi
 part "Pins, nothing connected" pins

@@ -1,7 +1,8 @@
 // vein-runner: runs Blood programs, built to WebAssembly with tools/build-mcu.sh, on an ESP32,
 // a Raspberry Pi Pico or another Arduino board with enough RAM. Flash it once; after that,
 // send new programs over USB, or over Wi-Fi on an ESP32 or Pico W, without reflashing.
-// Wi-Fi: `tools/mcu wifi PORT SSID PASSWORD` once over USB; the board remembers it.
+// Wi-Fi: `tools/mcu wifi PORT SSID PASSWORD` once over USB, or from a browser with Improv Wi-Fi; the
+// board remembers it.
 //
 // Arduino IDE: open this folder, pick your board and port, Upload. Serial Monitor at 115200.
 // On an ESP32, Tools > Partition Scheme: "Huge APP (3MB No OTA/1MB SPIFFS)" (the default is too
@@ -15,6 +16,7 @@ extern "C" {
 #include "src/vein_abi.h"
 #include "src/vein_board.h"
 #include "src/vein_host.h"
+#include "src/vein_improv.h"
 #include "src/vein_proto.h"
 }
 #include "src/default_app.h"
@@ -24,6 +26,11 @@ extern "C" {
 
 #if VEIN_HAS_WIFI
 #include <WiFi.h>
+#if defined(ESP32)
+#define VEIN_WIFI_OPEN WIFI_AUTH_OPEN
+#else
+#define VEIN_WIFI_OPEN ENC_TYPE_NONE
+#endif
 #endif
 
 #if defined(ESP32)
@@ -46,7 +53,6 @@ RTC_NOINIT_ATTR static uint32_t vein_running;
 #define VEIN_MAX_PROGRAM (48u * 1024u)
 #endif
 
-#define VEIN_RUNNER_VERSION "0.3.0"
 #define VEIN_BAUD 115200
 
 static const uint8_t* program = nullptr;  // the built-in blink, or what vein_store gave us
@@ -148,22 +154,44 @@ static void receive_upload(Stream* from) {
 
 // --- Wi-Fi ---
 
-static void wifi_connect(const char* ssid, const char* pass) {
+#if VEIN_HAS_WIFI
+// Leaves the network the board is on or keeps looking for. An ESP32 takes no other while it looks (after
+// a wrong password, say), and one it was on would still count as connected for a moment.
+static void wifi_leave() {
+    WiFi.disconnect();
+    unsigned long start = millis();
+    while (WiFi.status() == WL_CONNECTED && millis() - start < 1000) delay(10);
+}
+
+static void wifi_begin(const char* ssid, const char* pass) {
+    WiFi.mode(WIFI_STA);
+    wifi_leave();
+#if defined(ESP32)
+    for (int i = 0; i < 3 && WiFi.begin(ssid, pass) == WL_CONNECT_FAILED; i++) delay(200);
+#else
+    WiFi.begin(ssid, pass);
+#endif
+    vein_net_watch();
+}
+#endif
+
+static bool wifi_connect(const char* ssid, const char* pass) {
 #if VEIN_HAS_WIFI
     say("wifi: connecting to ", ssid);
-    WiFi.mode(WIFI_STA);
-    WiFi.begin(ssid, pass);
-    vein_net_watch();
+    wifi_begin(ssid, pass);
     unsigned long start = millis();
     while (!vein_net_check() && millis() - start < 15000) {
         vb_poll();
         delay(100);
     }
-    if (!vein_net_check()) say("wifi: could not connect yet; the program starts without it");
+    if (vein_net_check()) return true;
+    say("wifi: could not connect yet; the program starts without it");
+    return false;
 #else
     (void)ssid;
     (void)pass;
     say("this board has no Wi-Fi");
+    return false;
 #endif
 }
 
@@ -186,6 +214,47 @@ static void receive_wifi(Stream* from) {
     wifi_connect(ssid, pass);
 }
 
+#if VEIN_HAS_WIFI
+// From a browser: which networks there are, or one to join. It is saved only once it works.
+static void receive_improv(Stream* from) {
+    const vi_reader* request = nullptr;
+    char ssid[64], pass[96];
+    if (vein_improv_asked(&request) == VI_NETWORKS) {
+        WiFi.mode(WIFI_STA);
+        bool looking = WiFi.status() != WL_CONNECTED;
+        if (looking) wifi_leave();  // no scan while it looks for one
+        int n = WiFi.scanNetworks();
+        for (int i = 0; i < n; i++) {
+            String name = WiFi.SSID(i);
+            bool again = name.length() == 0;  // hidden, or another access point of one before
+            for (int k = 0; k < i && !again; k++) again = WiFi.SSID(k) == name;
+            if (again) continue;
+            char rssi[8];
+            snprintf(rssi, sizeof rssi, "%d", (int)WiFi.RSSI(i));
+            const char* const network[] = {name.c_str(), rssi, WiFi.encryptionType(i) == VEIN_WIFI_OPEN ? "NO" : "YES"};
+            vi_result(vein_improv_write, from, VI_NETWORKS, network, 3);
+        }
+        WiFi.scanDelete();
+        vi_result(vein_improv_write, from, VI_NETWORKS, nullptr, 0);
+        if (looking && vein_store_wifi(ssid, sizeof ssid, pass, sizeof pass)) wifi_begin(ssid, pass);
+        return;
+    }
+    snprintf(ssid, sizeof ssid, "%s", request->ssid);
+    snprintf(pass, sizeof pass, "%s", request->password);
+    vi_state(vein_improv_write, from, VI_CONNECTING);
+    if (wifi_connect(ssid, pass)) {
+        if (!vein_store_save_wifi(ssid, pass)) say("could not save the Wi-Fi settings; they last until the next reset");
+        vi_state(vein_improv_write, from, VI_CONNECTED);
+        vi_result(vein_improv_write, from, VI_CONNECT, nullptr, 0);
+        return;
+    }
+    vi_error(vein_improv_write, from, VI_NOT_CONNECTED);
+    vi_state(vein_improv_write, from, VI_READY);
+    if (vein_store_wifi(ssid, sizeof ssid, pass, sizeof pass)) wifi_begin(ssid, pass);  // back to the one before
+    else wifi_leave();
+}
+#endif
+
 static void handle_pending() {
     int kind = vein_pending_kind();
     Stream* from = vein_pending_stream();
@@ -193,6 +262,9 @@ static void handle_pending() {
     if (from == nullptr) return;
     if (kind == VP_UPLOAD) receive_upload(from);
     if (kind == VP_WIFI) receive_wifi(from);
+#if VEIN_HAS_WIFI
+    if (kind == VP_IMPROV) receive_improv(from);
+#endif
 }
 
 static void load_program() {
@@ -265,7 +337,7 @@ void loop() {
         return;
     }
     char line[112];
-    vein_net_tidy(vein_uses_tls(program, program_len));
+    uint32_t spare = vein_net_tidy(vein_uses_tls(program, program_len));
     vein_memory_reset();
     int n = snprintf(line, sizeof line, "starting the program: %lu KB free", (unsigned long)(vein_free_memory() / 1024));
     if (vein_largest_block()) {
@@ -280,7 +352,7 @@ void loop() {
 #if defined(ESP32)
     vein_running = VEIN_RUNNING;
 #endif
-    vein_run(program, program_len, &r, &stack);
+    vein_run(program, program_len, spare, &r, &stack);
 #if defined(ESP32)
     vein_running = 0;
 #endif

@@ -3,10 +3,13 @@
 ## Unreleased
 
 - The firmware runs on [Wokwi](https://wokwi.com)'s simulated ESP32, S3, C3 and C6 too
-  (`firmware/emu-test/wokwi.py`, the `wokwi` workflow, by hand and for releases), with a Wi-Fi radio
-  and the internet, an LED strip, a button, an encoder, a servo, a clock chip and an LCD. That was the
-  first run ever of the S3 and C6 builds. MQTT over TLS to a public broker works on all four. What it
-  found:
+  (`firmware/emu-test/wokwi.py`, the `wokwi` workflow, by hand and for releases), with a Wi-Fi radio,
+  the internet and an LED strip, the ESP32 also with a button, an encoder, a servo, a clock chip and an
+  LCD. That was the first run ever of the S3 and C6 builds. MQTT over TLS to a public broker works on
+  all four. What it found:
+  - ESP32s without PSRAM: a program could be refused for want of memory with 187 KB free. The runner set
+    64 KB aside for it, freed them and asked for as many again, which an ESP32's allocator can turn down;
+    now the program gets the very block that was set aside
   - ESP32-C3: MQTT did not fit with Wi-Fi on. wasm3's own code took 51 KB of the chip's only RAM; it
     runs from flash now, which leaves a program 190 KB instead of 140
   - ESP32: today's Let's Encrypt chain, three certificates with a key of 4096 bits among them, took all
@@ -22,11 +25,17 @@
   - `Mqtt.connect` gives a slow broker 15 s to answer instead of 5
   - `ds3231_read` works the weekday out from the date: a clock set by other software often counts from
     Sunday, and showed a day too late
-- A program takes half the RAM it did on boards without PSRAM: wasm3 compiles it into 16-bit units
+- Compiled programs take half the RAM they did on boards without PSRAM: wasm3 writes 16-bit units
   instead of words. The MQTT example takes 45 KB less, an ESP32-C3 has room for MQTT over TLS with
   Wi-Fi on, and a plain ESP32 keeps 35 KB free with it, where it had 8. As fast as before on an emulated
   ESP32 and C3, 5% slower on a Pico
-- With Wi-Fi on, a small program gets the smaller C stack (28 KB) and leaves the radio 12 KB more
+- Where Wi-Fi leaves less than about 160 KB, a program gets the smaller C stack (28 KB), and the radio
+  12 KB more to take packets with
+- Wi-Fi can be set up from a browser, over the serial port: the runner speaks
+  [Improv Wi-Fi](https://www.improv-wifi.com), so the installer page asks for the network right after
+  installing. Not before it works is it saved
+- `tools/mcu wifi` after a wrong password: an ESP32 could go on looking for the old network and not take
+  the new one until a reset
 - A real Raspberry Pi is tested with one command too (`tools/pi-check`, `vein-pi-test.tar.gz` in
   releases): pins, I2C, SPI and PWM, with two jumper wires if you have them, and a report to send. CI
   tries the script on an emulated Pi 3 and Pi 4
@@ -36,7 +45,12 @@
   it flashes the runner (a Pico's goes onto the drive its boot loader shows), repeats the emulator's checks on the board, tries your Wi-Fi if you like and
   writes a report to send. CI tries the script on an emulated ESP32 and an emulated Pico
 - The browser installer (`site`) was tried in a real browser with an emulated ESP32 behind its serial
-  port: it installs, and no longer waits 10 s at the end for a Wi-Fi setup the runner does not have
+  port, from the first click to the board on its network
+- From a third review, of all this:
+  - Pico W: a program that uses TLS leaves BearSSL its 40 KB again
+  - ESP32: a connection counts as checked only if mbedTLS says so of its certificate too, whatever the
+    handshake returned
+  - There is firmware for a Pico 2 without Wi-Fi (`vein-runner-pico2.uf2`)
 - From a second review, of the network changes:
   - ESP32: a program with some 100 blocks inside one another could crash the board while it was
     compiled; it gets more C stack now, or is refused with the reason

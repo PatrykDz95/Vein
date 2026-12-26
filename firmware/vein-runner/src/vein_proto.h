@@ -26,6 +26,7 @@ typedef struct {
 
 #define VP_UPLOAD 1
 #define VP_WIFI 2
+#define VP_IMPROV 3  // not found by vp_magic_feed: Wi-Fi setup from a browser, see vein_improv.h
 
 // Feeds one console byte; returns VP_UPLOAD when it completes "VEIN", VP_WIFI for "VEIW".
 int vp_magic_feed(vp_magic* m, uint8_t byte);

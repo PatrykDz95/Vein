@@ -26,14 +26,15 @@
 
 <div class="box">
   <ol>
-    <li>Plug the board in over USB. Use Chrome, Edge or Firefox on a computer.</li>
+    <li>Plug the board in over USB. Use Chrome, Edge or Firefox 151 or newer on a computer.</li>
     <li>Press the button and pick the board's serial port.</li>
     <li>Choose <em>Install vein-runner</em> and follow the steps. It takes about two minutes and replaces what is on the board.</li>
+    <li>It then asks for your Wi-Fi (2.4 GHz), so that programs can go to the board without the cable. You can skip that.</li>
     <li>If it cannot connect, hold the board's BOOT button while you press <em>Install</em>.</li>
   </ol>
   <esp-web-install-button manifest="manifest.json">
     <button slot="activate">Connect and install</button>
-    <span slot="unsupported">This browser cannot talk to serial ports. Use Chrome, Edge or Firefox on a computer.</span>
+    <span slot="unsupported">This browser cannot talk to serial ports. Use Chrome, Edge or Firefox 151 or newer on a computer.</span>
     <span slot="not-allowed">The page must be opened over https.</span>
   </esp-web-install-button>
   <p class="small">ESP32, ESP32-S3 (built for octal PSRAM; boards without it run without PSRAM), ESP32-C3 and ESP32-C6.

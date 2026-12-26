@@ -401,6 +401,7 @@ void Runtime_Release (IM3Runtime i_runtime)
     Environment_ReleaseCodePages(i_runtime->environment, i_runtime->pagesFull);
 
     m3_Free(i_runtime->originStack);
+    m3_Free(i_runtime->memoryBlock);
 
 #if d_m3EnableValidation
     m3_Free(i_runtime->validator);
@@ -1147,7 +1148,20 @@ M3Result ResizeMemory (IM3Runtime io_runtime, IM3Memory memory, u64 i_numPages)
         // whole limit again on every grow past it.
         size_t numPreviousBytes = memory->mallocated ? memory->mallocated->length + sizeof(M3MemoryHeader) : 0;
 
-        void* newMem = m3_Realloc("Wasm Linear Memory", memory->mallocated, numBytes, numPreviousBytes);
+        void* newMem = NULL;
+        if (memory->mallocated == NULL and io_runtime->memoryBlock) {
+            // vein-runner: freeing it and asking for as much again may fail. An ESP32's allocator looks
+            // for blocks a size class larger than asked, and does not see one of just that size.
+            if (numBytes <= io_runtime->memoryBlockSize) {
+                newMem = io_runtime->memoryBlock;
+            } else {
+                m3_Free(io_runtime->memoryBlock);
+            }
+            io_runtime->memoryBlock = NULL;
+        }
+        if (not newMem) {
+            newMem = m3_Realloc("Wasm Linear Memory", memory->mallocated, numBytes, numPreviousBytes);
+        }
         _throwifnull(newMem);
 
         memory->mallocated = (M3MemoryHeader*)newMem;

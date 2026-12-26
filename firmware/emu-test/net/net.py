@@ -341,7 +341,7 @@ def main():
             return "lowest free memory %s KB" % boards.number(r"lowest free memory while it ran: (\d+) KB", out)
         return body
 
-    if args.psram:  # their messages of 3000 bytes are too much for the 16 KB of memory a plain ESP32 gives them
+    if args.psram:  # their messages of 3000 bytes are too much for the memory a plain ESP32 gives them
         check("TCP, HTTP and MQTT, right and wrong", says(
             "emunet", r"unknown host: Error\.UnknownHost", r"closed port: Error\.Io \{ code: 111 \}", r"mute server: 0 bytes after 7\d\d ms",
             r"http: 200, 2000 bytes", r"http kept open: 200, 2000 bytes in \d{1,3} ms", r"http cut short: Error\.Disconnected",
@@ -370,6 +370,66 @@ def main():
         return "free memory after each: %s KB, the largest block %d" % (free, largest)
 
     check("four connections in a row, no leak", leaks)
+
+    def browser():
+        """Wi-Fi set up from a browser: Improv, as the installer page's ESP Web Tools speak it."""
+        def packet(kind, data):
+            head = b"IMPROV\x01" + bytes([kind, len(data)]) + data
+            return head + bytes([sum(head) & 0xFF])
+
+        def ask(command, *strings, spoil=0):
+            data = b"".join(bytes([len(s)]) + s for s in strings)
+            whole = packet(3, bytes([command, len(data)]) + data)
+            board.send(whole[:-1] + bytes([(whole[-1] + spoil) & 0xFF]))
+            return len(board.log)
+
+        def answers(since, done, seconds=10):
+            """The packets that came: (type, bytes), or for a result its strings. Up to the one `done` likes."""
+            end, at, got = time.time() + seconds, since, []
+            while time.time() < end:
+                board.pump(0.05)
+                while True:
+                    at = board.log.find(b"\nIMPROV\x01", since)
+                    if at < 0 or len(board.log) < at + 11 or len(board.log) < at + 12 + board.log[at + 9]:
+                        break
+                    kind, data = board.log[at + 8], board.log[at + 10:at + 10 + board.log[at + 9]]
+                    if packet(kind, data) != board.log[at + 1:at + 11 + len(data)]:
+                        raise Failed("a damaged packet: %r" % board.log[at:at + 12 + len(data)])
+                    since = at + 11 + len(data)
+                    if kind == 4:
+                        strings, i = [], 2
+                        while i < len(data):
+                            strings.append(data[i + 1:i + 1 + data[i]].decode())
+                            i += 1 + data[i]
+                        data = (data[0], strings)
+                    got.append((kind, data))
+                    if done(got[-1]):
+                        return got
+            raise Failed("the board answered only %r" % got)
+
+        def same(got, want):
+            if got != want:
+                raise Failed("the board answered %r, not %r" % (got, want))
+
+        start = len(board.log)
+        same(answers(ask(2), lambda p: p[0] == 4), [(1, b"\x04"), (4, (2, []))])
+        about = answers(ask(3), lambda p: p[0] == 4)[0][1][1]
+        if about[0] != "vein-runner" or about[2:] != ["ESP32", "vein-123456"]:
+            raise Failed("it says it is %s" % about)
+        same(answers(ask(9), lambda p: p[0] == 2), [(2, b"\x02")])
+        same(answers(ask(2, spoil=1), lambda p: p[0] == 2), [(2, b"\x01")])
+        if b"stopped for an upload" in board.log[start:]:
+            raise Failed("a question stopped the program")
+        same(answers(ask(4), lambda p: p == (4, (4, []))),
+             [(4, (4, ["VEIN home", "-40", "YES"])), (4, (4, ["caf\u00e9", "-60", "NO"])), (4, (4, []))])
+        expect(rb"Hello from Blood!", 15)
+        same(answers(ask(1, b"slow", b"pass"), lambda p: p == (1, b"\x02"), 30), [(1, b"\x03"), (2, b"\x03"), (1, b"\x02")])
+        expect(rb"wifi: connected, [^\n]*uploads on port 4242", 30)  # back on the network it was on
+        same(answers(ask(1, b"VEIN home", b"pass word"), lambda p: p[0] == 4, 30), [(1, b"\x03"), (1, b"\x04"), (4, (1, []))])
+        expect(rb"Hello from Blood!", 15)
+        return "%s %s" % (about[0], about[1])
+
+    check("Wi-Fi set up from a browser", browser)
 
     def slow():
         """Wi-Fi that is up only after the program has started: the runner sees to the rest by itself."""

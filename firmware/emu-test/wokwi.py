@@ -11,6 +11,7 @@ internet through Wokwi's public gateway, which is watched, so nothing private go
 programs talk to servers that are there for tests, on a topic of their own.
 """
 import argparse
+import io
 import json
 import os
 import queue
@@ -215,13 +216,32 @@ def parts(checks, board):
 
     checks.check("mcuknob: an encoder and a servo", knob)
 
+    def lcd():
+        """The LCD's two lines of 16 characters: for each, how many dots of its picture are dark."""
+        from PIL import Image
+        png = client.read_framebuffer_png_bytes("lcd")
+        with open("lcd.png", "wb") as f:
+            f.write(png)
+        picture = Image.open(io.BytesIO(png)).convert("L")
+        w, h = picture.size
+        return [[sum(dot < 70 for dot in picture.crop((round(i * w / 16) + 1, line * h // 2 + 1, round((i + 1) * w / 16) - 1,
+                                                       (line + 1) * h // 2 - 1)).getdata()) for i in range(16)] for line in (0, 1)]
+
     def clock():
+        """2026-12-25   Fri, and 03:50:19  21.50C under it, going on."""
         checks.run("mcuclock")
-        said = board.drain(4)
+        said = board.drain(3)
         if "clock: Error" in said:
             raise Failed(said)
-        with open("lcd.png", "wb") as f:
-            f.write(client.read_framebuffer_png_bytes("lcd"))
+        seen = []
+        for _ in range(8):
+            seen.append(lcd())
+            if ["".join("#" if dots else " " for dots in line) for line in seen[-1]] != ["##########   ###", "########  ######"]:
+                raise Failed("the LCD shows %s" % seen[-1])
+            if seen[-1][1][:8] != seen[0][1][:8]:
+                return "and it goes on"
+            board.drain(1.5)
+        raise Failed("the time on the LCD stands still")
 
     checks.check("mcuclock: a clock chip and an LCD", clock)
 
