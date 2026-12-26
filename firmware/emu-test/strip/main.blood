@@ -1,0 +1,28 @@
+namespace emustrip
+
+// Shows eight known colours on a WS2812 strip on GPIO 5, a pin every ESP32 has free, for wokwi.py to
+// read back from the wire.
+
+/// The firmware calls this after loading the program.
+@export("vein_main")
+pub fn vein_main() -> i32 {
+    provide { std.Unsafe, vein.BoardSys, vein.BoardImports, vein.BoardClock, vein.Board } {
+        let shown = try {
+            let strip = vein.Strip.new(5, 8)
+            strip.brightness = 255
+            for i in 0..8u64 {
+                let n: u8 = i.to_u8()
+                strip.set(i, 1u8 << n, 255 - n, n * 17)
+            }
+            for _ in 0..5u64 {
+                strip.show()?
+                std.sys.Clock.sleep(std.time.millis(20))
+            }
+        }
+        match shown {
+            .Ok(_) => vein.board_log("strip: shown"),
+            .Err(e) => vein.board_log("strip: $e"),
+        }
+        0i32
+    }
+}
