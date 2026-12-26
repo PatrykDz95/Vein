@@ -351,6 +351,18 @@ typedef int8_t         i8;
 #  ifndef d_m3HasTypedRefs
 #    define d_m3HasTypedRefs                     0
 #  endif
+// vein-runner: half the RAM for compiled code, where a program has no PSRAM for it (m3_core.h). Without
+// exceptions, which Blood does not use.
+#  ifndef d_m3CompactCode
+#    if defined(BOARD_HAS_PSRAM)
+#      define d_m3CompactCode                    0
+#    else
+#      define d_m3CompactCode                    1
+#    endif
+#  endif
+#  if d_m3CompactCode && !defined(d_m3HasExceptionHandling)
+#    define d_m3HasExceptionHandling             0
+#  endif
 #  ifndef d_m3HasAtomics
 #    define d_m3HasAtomics                       0
 #  endif

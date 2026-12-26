@@ -38,13 +38,22 @@
 
 d_m3BeginExternC
 
-#define rewrite_op(OP)             * ((void **) (_pc-1)) = (void*)(OP)
+#define rewrite_op(OP)             m3_PutOp (_pc - 1, (OP))
 
-#define immediate(TYPE)            * ((TYPE *) _pc++)
-#define skip_immediate(TYPE)       (_pc++)
+#if d_m3CompactCode
+// vein-runner: a number is one unit, or three; a slot always one; anything else is an address.
+#  define d_m3IsNumber(TYPE)       (__builtin_types_compatible_p (TYPE, i32) || __builtin_types_compatible_p (TYPE, u32))
+#  define immediate(TYPE)          ((TYPE) (d_m3IsNumber (TYPE) ? (uintptr_t) m3_TakeInt (& _pc)                          \
+                                                                : (_pc += d_m3PtrUnits, (uintptr_t) m3_GetPtr (_pc - d_m3PtrUnits))))
+#  define d_m3TakeSlot()           (_pc++, m3_Get16 (_pc - 1))
+#else
+#  define immediate(TYPE)          * ((TYPE *) _pc++)
+#  define d_m3TakeSlot()           immediate (i32)
+#endif
+#define skip_immediate(TYPE)       ((void) (immediate (TYPE)))
 
-#define slot(TYPE)                 * (TYPE *) (_sp + immediate (i32))
-#define slot_ptr(TYPE)             (TYPE *) (_sp + immediate (i32))
+#define slot(TYPE)                 * (TYPE *) (_sp + d_m3TakeSlot ())
+#define slot_ptr(TYPE)             (TYPE *) (_sp + d_m3TakeSlot ())
 
 // Reads one address, index or length operand from a slot, at the width the
 // memory or table it belongs to is addressed by. Either way exactly one slot
@@ -77,7 +86,7 @@ d_m3RetSig debugOp (d_m3OpSig, cstr_t i_operationName);
 // Preloading is dropped in profiling and tracing builds, where dispatch goes through a
 // hook instead and the loaded pointer would be the wrong thing to call.
 #if d_m3PreloadNextOp && !(d_m3EnableOpProfiling || d_m3EnableOpTracing) && !d_m3UseTrampoline
-#  define d_m3PreloadNext()        const IM3Operation _nextOp = (IM3Operation) (* _pc)
+#  define d_m3PreloadNext()        const IM3Operation _nextOp = m3_OpAt (_pc)
 #  define nextOpPreloaded()        M3_MUSTTAIL return _nextOp (_pc + 1, d_m3OpArgs)
 #else
 #  define d_m3PreloadNext()
@@ -1240,7 +1249,7 @@ d_m3Op(CallRawFunction)
 
     M3ImportContext ctx;
 
-    M3RawCall       call = (M3RawCall)(*_pc++);
+    M3RawCall       call = (M3RawCall)immediate(void*);
     ctx.function = immediate(IM3Function);
     ctx.userdata = immediate(void*);
     u64* const sp = ((u64*)_sp);
@@ -1772,7 +1781,8 @@ d_m3Op(Compile)
 
     if (not result) {
         // patch up compiled pc and call rewritten op_Call
-        *((void**)--_pc) = (void*)(function->compiled);
+        _pc -= d_m3PtrUnits;
+        m3_PutPtr(_pc, function->compiled);
         --_pc;
         nextOpDirect();
     }
@@ -1798,7 +1808,8 @@ d_m3Op(CompileReturnCall)
 
     if (not result) {
         // patch up compiled pc and call rewritten op_ReturnCall
-        *((void**)--_pc) = (void*)(function->compiled);
+        _pc -= d_m3PtrUnits;
+        m3_PutPtr(_pc, function->compiled);
         --_pc;
         nextOpDirect();
     }
@@ -3131,7 +3142,8 @@ d_m3Op(Switch)
 d_m3Op(Branch)
 {
     d_m3CheckNativeStackNoTail();
-    jumpOp(*_pc);
+    pc_t branch = (pc_t)m3_GetPtr(_pc);
+    jumpOp(branch);
 }
 
 
@@ -3174,13 +3186,12 @@ d_m3Op(BranchTable)
     u32   branchIndex = slot(u32);           // branch index is always in a slot
     u32   numTargets = immediate(u32);
 
-    pc_t* branches = (pc_t*)_pc;
-
     if (branchIndex > numTargets) {
         branchIndex = numTargets; // the default index
     }
 
-    jumpOp(branches[branchIndex]);
+    pc_t branch = (pc_t)m3_GetPtr(_pc + branchIndex * d_m3PtrUnits);
+    jumpOp(branch);
 }
 
 
@@ -3732,7 +3743,7 @@ m3ret_t ResumePastCheck (IM3Continuation i_cont, M3MemoryHeader* _mem)
 
 d_m3Op(Const32)
 {
-    u32 value = *(u32*)_pc++;
+    u32 value = immediate(u32);
     slot(u32) = value;
     nextOp();
 }
@@ -3742,8 +3753,13 @@ d_m3Op(Const64)
 {
     // where a pointer is 32 bits the two lines are only 4-byte aligned
     u64 value;
+#if d_m3CompactCode
+    value = m3_Get64(_pc);
+    _pc += 4;
+#else
     memcpy(&value, _pc, sizeof(value));
     _pc += (M3_SIZEOF_PTR == 4) ? 2 : 1;
+#endif
     slot(u64) = value;
     nextOp();
 }

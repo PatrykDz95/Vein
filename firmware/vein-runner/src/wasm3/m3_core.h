@@ -131,8 +131,86 @@ typedef const void* const cvptr_t;
 #  define d_m3Assert(ASS)
 #endif
 
+// vein-runner: compact code (d_m3CompactCode). wasm3 compiles a function into a stream of 32-bit words:
+// the address of each operation, the slots it works on, constants, addresses. A program of 40 KB came to
+// 110 KB, most of the RAM a board has left beside Wi-Fi. Compact code is a stream of 16-bit units
+// instead: an operation is its number in m3_opTable, a slot one unit, as is any other number below
+// 0xFFFF (larger ones take three, 0xFFFF first), and an address as many as it needs. That halves it, for
+// a load more per operation. The code pages of a plain ESP32 are in RAM that takes only whole, aligned
+// words (m3_code.c), so there units are cut out of those and put into them.
+#if d_m3CompactCode
+typedef u16                            code_t;
+typedef code_t const*                  pc_t;
+
+#  define d_m3PtrUnits                 (M3_SIZEOF_PTR / 2)
+#  define d_m3LineUnits                (M3_SIZEOF_PTR == 8 ? 4 : 3)   // what one word of the other kind takes at most
+
+extern void* m3_opTable [];
+u16 m3_OpNumber (const void* i_operation);
+
+#  if defined(CONFIG_IDF_TARGET_ESP32) || defined(VEIN_CHECK_WORD_ACCESS)
+typedef u32 __attribute__((may_alias)) m3_codeword_t;
+static inline u16 m3_Get16 (pc_t i_pc)
+{
+    uintptr_t at = (uintptr_t)i_pc;
+    return (u16)(*(const volatile m3_codeword_t*)(at & ~(uintptr_t)3) >> ((at & 2) * 8));
+}
+static inline u32 m3_Get32 (pc_t i_pc)
+{
+    uintptr_t                     at = (uintptr_t)i_pc;
+    const volatile m3_codeword_t* words = (const volatile m3_codeword_t*)(at & ~(uintptr_t)3);
+    u32                           first = words[0];
+    return (at & 2) ? (first >> 16) | (words[1] << 16) : first;
+}
+static inline void m3_Put16 (pc_t i_pc, u16 i_unit)
+{
+    uintptr_t               at = (uintptr_t)i_pc;
+    volatile m3_codeword_t* word = (volatile m3_codeword_t*)(at & ~(uintptr_t)3);
+    u32                     shift = (u32)(at & 2) * 8;
+    *word = (*word & ~(0xFFFFu << shift)) | ((u32)i_unit << shift);
+}
+#  else
+static inline u16 m3_Get16 (pc_t i_pc) { return *i_pc; }
+static inline u32 m3_Get32 (pc_t i_pc) { return i_pc[0] | ((u32)i_pc[1] << 16); }
+static inline void m3_Put16 (pc_t i_pc, u16 i_unit) { *(code_t*)i_pc = i_unit; }
+#  endif
+
+static inline u64 m3_Get64 (pc_t i_pc) { return m3_Get32(i_pc) | ((u64)m3_Get32(i_pc + 2) << 32); }
+static inline void* m3_GetPtr (pc_t i_pc)
+{
+    return (void*)(uintptr_t)(M3_SIZEOF_PTR == 8 ? m3_Get64(i_pc) : m3_Get32(i_pc));
+}
+static inline void m3_PutPtr (pc_t i_pc, const void* i_pointer)
+{
+    u64 bits = (u64)(uintptr_t)i_pointer;
+    for (u32 i = 0; i < d_m3PtrUnits; i++, bits >>= 16) {
+        m3_Put16(i_pc + i, (u16)bits);
+    }
+}
+// A number: one unit, or three.
+static inline u32 m3_TakeInt (pc_t* io_pc)
+{
+    u32 value = m3_Get16((*io_pc)++);
+    if (M3_UNLIKELY(value == 0xFFFF)) {
+        value = m3_Get32(*io_pc);
+        *io_pc += 2;
+    }
+    return value;
+}
+
+#  define m3_OpAt(PC)                  ((IM3Operation)m3_opTable[m3_Get16(PC)])
+#  define m3_PutOp(PC, OP)             m3_Put16((PC), m3_OpNumber((const void*)(OP)))
+#else
 typedef void /*const*/*                code_t;
 typedef code_t const* /*__restrict__*/ pc_t;
+
+#  define d_m3PtrUnits                 1
+#  define d_m3LineUnits                1
+#  define m3_GetPtr(PC)                ((void*)*(PC))
+#  define m3_PutPtr(PC, PTR)           (*(void**)(PC) = (void*)(PTR))
+#  define m3_OpAt(PC)                  ((IM3Operation)(*(PC)))
+#  define m3_PutOp(PC, OP)             (*(void**)(PC) = (void*)(OP))
+#endif
 
 
 // Sits immediately before the linear memory it describes, so m3MemData() is

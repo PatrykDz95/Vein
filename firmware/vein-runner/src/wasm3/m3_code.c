@@ -47,9 +47,10 @@ IM3CodePage NewCodePage (IM3Runtime i_runtime, u32 i_minNumLines)
     IM3CodePage page;
 
     // check multiplication overflow
-    if (i_minNumLines > UINT_MAX / sizeof(code_t)) {
+    if (i_minNumLines > UINT_MAX / (sizeof(code_t) * d_m3LineUnits)) {
         return NULL;
     }
+    i_minNumLines *= d_m3LineUnits;
     u32 pageSize = sizeof(M3CodePageHeader) + sizeof(code_t) * i_minNumLines;
 
     // check addition overflow
@@ -121,9 +122,76 @@ u32 NumFreeLines (IM3CodePage i_page)
 {
     d_m3Assert(i_page->info.lineIndex <= i_page->info.numLines);
 
-    return i_page->info.numLines - i_page->info.lineIndex;
+    return (i_page->info.numLines - i_page->info.lineIndex) / d_m3LineUnits;
 }
 
+
+#if d_m3CompactCode
+
+// The operations in use, by number. All programs share it; the ones a program uses first come last.
+void*             m3_opTable [d_m3MaxOpTable];
+static u32        numOps;
+
+u16 m3_OpNumber (const void* i_operation)
+{
+    // Most of what a function uses it has used just before.
+    static u16 lately [64];
+    u16*       guess = &lately[((uintptr_t)i_operation >> 2) % 64];
+
+    if (*guess < numOps and m3_opTable[*guess] == i_operation) {
+        return *guess;
+    }
+    u32 i = 0;
+    while (i < numOps and m3_opTable[i] != i_operation) {
+        i++;
+    }
+    if (i == numOps) {
+        d_m3Assert(numOps < d_m3MaxOpTable);   // it has room for every operation there is
+        m3_opTable[numOps++] = (void*)i_operation;
+    }
+    return *guess = (u16)i;
+}
+
+static void PutUnit (IM3CodePage i_page, u16 i_unit)
+{                                                                       d_m3Assert (i_page->info.lineIndex+1 <= i_page->info.numLines);
+    m3_Put16(&i_page->code[i_page->info.lineIndex++], i_unit);
+}
+
+void EmitWord_impl (IM3CodePage i_page, void* i_word)
+{                                                                       d_m3Assert (i_page->info.lineIndex+d_m3PtrUnits <= i_page->info.numLines);
+    m3_PutPtr(&i_page->code[i_page->info.lineIndex], i_word);
+    i_page->info.lineIndex += d_m3PtrUnits;
+}
+
+void EmitOpWord (IM3CodePage i_page, const void* i_operation)
+{
+    PutUnit(i_page, m3_OpNumber(i_operation));
+}
+
+void EmitWord32 (IM3CodePage i_page, const u32 i_word)
+{
+    if (i_word < 0xFFFF) {
+        PutUnit(i_page, (u16)i_word);
+    } else {
+        PutUnit(i_page, 0xFFFF);
+        PutUnit(i_page, (u16)i_word);
+        PutUnit(i_page, (u16)(i_word >> 16));
+    }
+}
+
+void EmitWord64 (IM3CodePage i_page, const u64 i_word)
+{
+    for (u32 i = 0; i < 4; i++) {
+        PutUnit(i_page, (u16)(i_word >> (16 * i)));
+    }
+}
+
+#else
+
+void EmitOpWord (IM3CodePage i_page, const void* i_operation)
+{
+    EmitWord_impl(i_page, (void*)i_operation);
+}
 
 void EmitWord_impl (IM3CodePage i_page, void* i_word)
 {                                                                       d_m3Assert (i_page->info.lineIndex+1 <= i_page->info.numLines);
@@ -157,6 +225,8 @@ void EmitWord64 (IM3CodePage i_page, const u64 i_word)
     i_page->info.lineIndex += 1;
 #endif
 }
+
+#endif // d_m3CompactCode
 
 
 #if d_m3RecordBacktraces
