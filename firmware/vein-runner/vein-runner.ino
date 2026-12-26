@@ -265,6 +265,7 @@ void loop() {
         return;
     }
     char line[112];
+    vein_net_tidy(vein_uses_tls(program, program_len));
     vein_memory_reset();
     int n = snprintf(line, sizeof line, "starting the program: %lu KB free", (unsigned long)(vein_free_memory() / 1024));
     if (vein_largest_block()) {

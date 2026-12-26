@@ -20,9 +20,6 @@ static void watch_memory(void*) {
         size_t now = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
         if (now < lowest) lowest = now;
         if (i % 2000 == 0) {
-            // The runner reaches into mbedTLS to give memory back (VeinTlsClient): see that it left the
-            // heap whole.
-            if (!heap_caps_check_integrity(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT, true)) Serial.println("CORRUPT HEAP: found by watch_memory");
             if (lowest != told) Serial.printf("emu: lowest free memory in 2 s: %u bytes\n", (unsigned)lowest);
             told = lowest;
             lowest = SIZE_MAX;
@@ -36,7 +33,12 @@ static unsigned long up_from;
 void EmuWifi::begin(const char* ssid, const char*) {
     // A network that takes its time, as after a power cut that restarts the router too.
     up_from = strcmp(ssid, "slow") == 0 ? millis() + 20000 : 0;
-    if (card) return;
+    if (card) {  // the last check, after all the others
+        // The runner reaches into mbedTLS and lwIP to get memory back: see that it left the heap whole.
+        if (!heap_caps_check_integrity(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT, true)) Serial.println("CORRUPT HEAP: found by emu_wifi");
+        else Serial.println("emu: the heap is whole");
+        return;
+    }
     xTaskCreate(watch_memory, "watch", 3072, nullptr, 20, nullptr);
     Network.begin();
 #ifdef EMU_EPOCH

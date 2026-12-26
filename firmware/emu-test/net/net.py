@@ -370,6 +370,7 @@ def main():
     def slow():
         """Wi-Fi that is up only after the program has started: the runner sees to the rest by itself."""
         board.send(b"VEIW\x04slow\x04pass")
+        expect(rb"emu: the heap is whole", 10)
         expect(rb"could not connect yet", 30)
         expect(rb"Hello from Blood!", 15)
         expect(rb"wifi: connected, [^\n]*uploads on port 4242", 30)

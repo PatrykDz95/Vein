@@ -903,6 +903,34 @@ static const uint32_t tls_write_most = 16384;
 static volatile uint32_t alloc_failed;
 static void on_alloc_failed(size_t size, uint32_t, const char*) { alloc_failed = size; }
 
+// Has the system make what a TLS connection leaves behind, once: the locks for big numbers and for the two
+// hashes, and the table of keys. Each is made when it is first wanted and kept, and in the middle of a
+// program that would be in the middle of the free memory.
+#if MBEDTLS_VERSION_MAJOR >= 4
+#include <esp_crypto_lock.h>
+#include <psa/crypto.h>
+static void tls_warm_up() {
+    static bool done;
+    if (done) return;
+    done = true;
+    esp_crypto_mpi_lock_acquire();
+    esp_crypto_mpi_lock_release();
+    psa_crypto_init();
+    uint8_t some[64] = {0};
+    psa_key_attributes_t about = PSA_KEY_ATTRIBUTES_INIT;
+    psa_set_key_type(&about, PSA_KEY_TYPE_AES);
+    psa_set_key_algorithm(&about, PSA_ALG_ECB_NO_PADDING);
+    psa_set_key_usage_flags(&about, PSA_KEY_USAGE_ENCRYPT);
+    psa_key_id_t id = 0;
+    if (psa_import_key(&about, some, 16, &id) == PSA_SUCCESS) psa_destroy_key(id);
+    size_t n = 0;
+    psa_hash_compute(PSA_ALG_SHA_256, (const uint8_t*)"vein", 4, some, sizeof some, &n);
+    psa_hash_compute(PSA_ALG_SHA_384, (const uint8_t*)"vein", 4, some, sizeof some, &n);
+}
+#else
+static void tls_warm_up() {}
+#endif
+
 class VeinTlsClient : public WiFiClientSecure {
 #if VEIN_SMALL_TLS_OUT
     bool small_out = false;
@@ -967,6 +995,7 @@ public:
 };
 #else
 typedef BearSSL::WiFiClientSecure VeinTlsClient;
+static void tls_warm_up() {}
 #endif
 struct VeinTls {
     VeinTlsClient* client;
@@ -992,6 +1021,23 @@ static void tls_free(VeinTls& t) {
     t.ca = nullptr;
 #endif
 }
+
+#if defined(ESP32)
+#include <esp_netif.h>
+#include <lwip/priv/tcp_priv.h>
+// lwIP remembers a connection for two minutes after closing it, in a block of 256 bytes wherever there
+// was room at the time: in the middle of what is free now, which leaves no piece large enough for the
+// next program or a TLS buffer. A board that opens a few connections from random ports can forget them.
+static void forget_closed() {
+    if (WiFi.status() != WL_CONNECTED) return;
+    esp_netif_tcpip_exec([](void*) -> esp_err_t {
+        for (int i = 0; i < 64 && tcp_tw_pcbs; i++) tcp_abort(tcp_tw_pcbs);  // in this state it only frees it
+        return ESP_OK;
+    }, nullptr);
+}
+#else
+static void forget_closed() {}
+#endif
 
 static void net_say(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 static void net_say(const char* fmt, ...) {
@@ -1133,6 +1179,7 @@ extern "C" int32_t vb_tls_connect(const char* host, uint32_t host_len, uint32_t 
     }
 #endif
 
+    forget_closed();
     VeinTls t = {};
     char* pem = (char*)malloc(ca_len + 1);
     if (!pem) return -12;  // ENOMEM
@@ -1249,6 +1296,15 @@ extern "C" void vb_tcp_close(uint32_t conn) {
     conn_used[conn] = false;
 #else
     (void)conn;
+#endif
+}
+
+void vein_net_tidy(bool tls) {
+#if VEIN_HAS_WIFI
+    if (tls) tls_warm_up();
+    forget_closed();
+#else
+    (void)tls;
 #endif
 }
 

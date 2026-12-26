@@ -61,12 +61,16 @@ class Link:
         answer = self.until(rb"OK \d+\r?\n|ERR[^\n]*\n", 10)
         return None if answer and "OK" in answer else "end: %r" % answer
 
+    def slow_down(self):
+        """Called after an upload that failed: a link that sends too fast for the other end can do better."""
+
     def upload(self, program):
         why = None
         for _ in range(4):
             why = self.upload_once(program)
             if why is None:
                 return
+            self.slow_down()
         raise Failed("upload failed four times, last: " + why)
 
 

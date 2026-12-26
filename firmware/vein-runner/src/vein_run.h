@@ -24,3 +24,6 @@ typedef struct {
 } vein_stack_report;
 
 void vein_run(const uint8_t* wasm, size_t len, vein_run_result* out, vein_stack_report* stack);
+
+// Whether a program makes TLS connections.
+bool vein_uses_tls(const uint8_t* wasm, size_t len);

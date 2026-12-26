@@ -210,13 +210,15 @@ typedef int8_t         i8;
 // vein-runner: a plain ESP32 has 128 KB of RAM for instructions apart from the rest, and the
 // operations took 46 KB of it, all that was free and on some cores more. They run from flash there,
 // through its 32 KB cache, and that RAM goes to the program's compiled code instead (m3_code.c),
-// which would not fit beside Wi-Fi otherwise.
+// which would not fit beside Wi-Fi otherwise. An ESP32-C3 has one RAM for everything, 400 KB, of which
+// they took 51: there they are the difference between 140 KB free with Wi-Fi on, too little for MQTT,
+// and 190. An ESP32-S3 or C6 has 512 KB and keeps them in RAM, where they do not wait for the cache.
 #  if defined(__has_include)
 #    if __has_include("sdkconfig.h")
 #      include "sdkconfig.h"
 #    endif
 #  endif
-#  if defined(CONFIG_IDF_TARGET_ESP32)
+#  if defined(CONFIG_IDF_TARGET_ESP32) || defined(CONFIG_IDF_TARGET_ESP32C3)
 #    define M3_OPS_IN_FLASH 1
 #  endif
 #  if defined(M3_IN_IRAM) || defined(M3_OPS_IN_FLASH)  // in IRAM already, or kept in flash

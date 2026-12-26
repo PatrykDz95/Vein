@@ -10,11 +10,8 @@
 #include <esp_heap_caps.h>
 #endif
 
-namespace {
-const uint8_t PAINT = 0xA5;
-
 // Whether the program can open TLS connections: its imports, near its start, name the function.
-bool uses_tls(const uint8_t* wasm, size_t len) {
+bool vein_uses_tls(const uint8_t* wasm, size_t len) {
     const char name[] = "vein_board_tls_connect";
     const size_t n = sizeof name - 1;
     for (size_t i = 0; i + n <= len && i < 8192; i++) {
@@ -23,12 +20,15 @@ bool uses_tls(const uint8_t* wasm, size_t len) {
     return false;
 }
 
+namespace {
+const uint8_t PAINT = 0xA5;
+
 // What wasm3 will need besides the program's memory: it compiles the program into RAM as it runs, up
 // to 2.7 times its size for the examples, and needs 28 KB more for its own; 16 KB stay free for
 // Wi-Fi and TCP, or 48 for a TLS connection. `for_code` of it has a place of its own.
 uint32_t wasm3_needs(const uint8_t* wasm, uint32_t len, uint32_t for_code) {
     uint32_t code = len * 11u / 4u;
-    return (code > for_code ? code - for_code : 0) + (uses_tls(wasm, len) ? 76u : 44u) * 1024u;
+    return (code > for_code ? code - for_code : 0) + (vein_uses_tls(wasm, len) ? 76u : 44u) * 1024u;
 }
 
 #if defined(ESP32)
