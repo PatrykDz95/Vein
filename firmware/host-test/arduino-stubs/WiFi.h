@@ -17,7 +17,7 @@ class WiFiClient : public Stream {
     size_t write(const uint8_t* buf, size_t len) override;
     void flush() override;
     uint8_t connected();
-    void stop();
+    virtual void stop();
     void setTimeout(unsigned long ms);
     operator bool();
 };

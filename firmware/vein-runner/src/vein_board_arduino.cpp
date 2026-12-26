@@ -1010,6 +1010,41 @@ static VeinTlsClient* tls_of(uint32_t c) {
     return tls_conns[c - VEIN_TCP_MAX].client;
 }
 
+#if defined(ESP32)
+// Room for the two buffers of 16.7 KB each that mbedTLS starts a connection with. A program that makes TLS
+// connections has it set aside from the start, in one piece, and gets it back for the connection: by
+// then the rest of the free memory is in smaller ones. A board with PSRAM has room enough.
+#define VEIN_TLS_ROOM (34u * 1024u)
+static void* tls_room;
+static bool tls_wanted;
+
+static void tls_hold_room() {
+    for (const VeinTls& t : tls_conns) {
+        if (t.client) return;  // it is in use
+    }
+    if (tls_wanted && !tls_room) tls_room = heap_caps_malloc(VEIN_TLS_ROOM, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+}
+
+static void tls_give_room() {
+    heap_caps_free(tls_room);
+    tls_room = nullptr;
+}
+
+static bool tls_room_left() {
+    if (psramFound()) return true;
+    if (vein_free_memory() < 48u * 1024u) return false;
+    void* in = heap_caps_malloc(VEIN_TLS_ROOM / 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    void* out = heap_caps_malloc(VEIN_TLS_ROOM / 2 - 64, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    bool both = in && out;
+    heap_caps_free(in);
+    heap_caps_free(out);
+    return both;
+}
+#else
+static void tls_hold_room() {}
+static void tls_give_room() {}
+#endif
+
 static void tls_free(VeinTls& t) {
     if (t.client) {
         t.client->stop();
@@ -1189,10 +1224,12 @@ extern "C" int32_t vb_tls_connect(const char* host, uint32_t host_len, uint32_t 
     // A 16.7 KB buffer, a smaller one, the certificates and the arithmetic on them, all of it in internal
     // RAM: 44 KB for Let's Encrypt's chain (firmware/emu-test/net). A board with PSRAM has enough of
     // that, as the program is elsewhere.
-    if (!psramFound() && (vein_free_memory() < 48u * 1024u || vein_largest_block() < 20u * 1024u)) {
+    tls_give_room();
+    if (!tls_room_left()) {
         free(pem);
         net_say("tls: %s:%u needs about 45 KB of RAM, %u KB free (largest block %u KB)", name, (unsigned)port,
                 (unsigned)(vein_free_memory() / 1024), (unsigned)(vein_largest_block() / 1024));
+        tls_hold_room();
         return -12;
     }
     t.client = new (std::nothrow) VeinTlsClient();
@@ -1247,6 +1284,7 @@ extern "C" int32_t vb_tls_connect(const char* host, uint32_t host_len, uint32_t 
 #endif
         net_say("tls: %s:%u failed (%d): %s", name, (unsigned)port, code, why);
         tls_free(t);
+        tls_hold_room();
         return -71;  // EPROTO: refused, or the handshake or the certificate check failed
     }
     tls_conns[slot] = t;
@@ -1289,6 +1327,7 @@ extern "C" void vb_tcp_close(uint32_t conn) {
 #if VEIN_HAS_WIFI
     if (conn >= VEIN_TCP_MAX && conn < VEIN_TCP_MAX + VEIN_TLS_MAX) {
         tls_free(tls_conns[conn - VEIN_TCP_MAX]);
+        tls_hold_room();
         return;
     }
     if (!conn_ok(conn)) return;
@@ -1303,6 +1342,10 @@ void vein_net_tidy(bool tls) {
 #if VEIN_HAS_WIFI
     if (tls) tls_warm_up();
     forget_closed();
+#if defined(ESP32)
+    tls_wanted = tls && !psramFound();
+#endif
+    tls_hold_room();
 #else
     (void)tls;
 #endif
@@ -1310,6 +1353,10 @@ void vein_net_tidy(bool tls) {
 
 void vein_net_reset() {
 #if VEIN_HAS_WIFI
+#if defined(ESP32)
+    tls_wanted = false;
+#endif
+    tls_give_room();
     for (uint32_t i = 0; i < VEIN_TCP_MAX + VEIN_TLS_MAX; i++) vb_tcp_close(i);
 #endif
 }

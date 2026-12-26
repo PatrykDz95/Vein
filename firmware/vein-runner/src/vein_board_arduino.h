@@ -37,9 +37,10 @@ uint32_t vein_memory_lowest();
 // Closes every TCP connection a program left open, so the next program has the whole pool.
 void vein_net_reset();
 
-// Has the network forget the connections closed lately, whose traces break up the free memory, and make
-// at once what the first of a program's `tls` connections would make and keep. To be called just before
-// a program gets its memory.
+// Has the network forget the connections closed lately, whose traces break up the free memory. For a
+// program that makes TLS connections (`tls`) also makes at once what the first of them would make and
+// keep, and sets room aside for one until vein_net_reset. To be called just before a program gets its
+// memory.
 void vein_net_tidy(bool tls);
 
 // Frees the encoder counters a program started (PCNT units, PIO state machines).

@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- The firmware runs on [Wokwi](https://wokwi.com)'s simulated ESP32, S3, C3 and C6 too
+  (`firmware/emu-test/wokwi.py`, the `wokwi` workflow, by hand and for releases), with a Wi-Fi radio
+  and the internet, an LED strip, a button, an encoder, a servo, a clock chip and an LCD. That was the
+  first run ever of the S3 and C6 builds. MQTT over TLS to a public broker works on all four. What it
+  found:
+  - ESP32-C3: MQTT did not fit with Wi-Fi on. wasm3's own code took 51 KB of the chip's only RAM; it
+    runs from flash now, which leaves a program 190 KB instead of 140
+  - ESP32: today's Let's Encrypt chain, three certificates with a key of 4096 bits among them, took all
+    the RAM a plain ESP32 has left, and what the log then said was that the certificate was bad. TLS
+    takes 14 KB less now: the buffer for what it sends is 3 KB instead of 16.7. A handshake that runs
+    out of RAM says so
+  - ESP32: after a program that used the network the free RAM was in pieces, and the next one could be
+    refused, or run without the RAM for TLS, until a reset. The network now forgets closed connections
+    before a program starts, and a program's memory is set aside before anything else
+  - A refused certificate is logged with the reason: expired, for another host, of another authority
+  - `Mqtt.connect` gives a slow broker 15 s to answer instead of 5
+  - `ds3231_read` works the weekday out from the date: a clock set by other software often counts from
+    Sunday, and showed a day too late
 - A real Raspberry Pi is tested with one command too (`tools/pi-check`, `vein-pi-test.tar.gz` in
   releases): pins, I2C, SPI and PWM, with two jumper wires if you have them, and a report to send. CI
   tries the script on an emulated Pi 3 and Pi 4
@@ -17,8 +35,8 @@
     network or its `.local` name
   - ESP32: a certificate's dates often went unchecked right after a start; the first connection now
     waits up to 7 s for the time. (It still goes on without, and says so, when no server answers)
-  - ESP32: TLS started with less memory than its handshake takes; it asks for 56 KB now, takes less
-    itself, and errors in its setup are told apart from a refused connection
+  - ESP32: TLS started with less memory than its handshake takes; it asks for enough now, and errors in
+    its setup are told apart from a refused connection
 - The emulated Pico now talks to an MCP3008, chained MAX7219s and a mode 3 chip over SPI, to a
   DHT22, a DHT11, a DS18B20 and an HC-SR04 at both ends of their datasheets' timing, and to an
   EEPROM over I2C (`firmware/emu-test/devices`). What it found:

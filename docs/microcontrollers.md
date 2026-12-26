@@ -204,11 +204,11 @@ let m = vein.Mqtt.connect_tls_login("xyz.s1.eu.hivemq.cloud", 8883, "garden", 60
   it uses, or run `openssl s_client -showcerts -connect HOST:PORT`: the root is the issuer of
   the last certificate it shows, and its authority publishes it. There is no mode that skips
   the check; a missing or malformed certificate fails `Io { code: 22 }`.
-- **RAM:** a TLS session takes about 40 KB, so a board keeps two at most (`Io { code: 24 }` for
-  a third). The handshake peaks at 52 KB with a chain like Let's Encrypt's, so an ESP32 refuses one
-  with less than 56 KB free (`Io { code: 12 }`). On a plain ESP32 `mcucloud` fits with only 4 KB to
-  spare, and that on the emulated one, without a Wi-Fi radio: count on PSRAM for TLS, or an
-  ESP32-C3 or C6, or a Pico 2 W.
+- **RAM:** a TLS session takes about 24 KB on an ESP32 and 40 on a Pico W, so a board keeps two at
+  most (`Io { code: 24 }` for a third). The handshake peaks at 44 KB with Let's Encrypt's chain, so an
+  ESP32 refuses one with less than 48 KB free (`Io { code: 12 }`). A plain ESP32 has room for one
+  connection in a program of modest size, such as `mcucloud`, which leaves it about 19 KB; for more
+  than that take one with PSRAM, an ESP32-C3 or C6, or a Pico 2 W.
 - **Time:** certificates have dates, so the board asks NTP servers (pool.ntp.org) for the time once
   Wi-Fi is up. A Pico W needs it to check a certificate and fails `Io { code: 62 }` if no answer
   comes. An ESP32 waits up to 2 s for it, then goes on without looking at the dates and says so in
