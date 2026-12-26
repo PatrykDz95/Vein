@@ -17,17 +17,26 @@
     refused, or run without the RAM for TLS, until a reset. The network now forgets closed connections
     before a program starts, and a program's memory is set aside before anything else
   - A refused certificate is logged with the reason: expired, for another host, of another authority
+  - ESP32 without PSRAM: the RAM a TLS handshake takes is set aside before the program starts, so it is
+    still there, and in one piece, when the program connects
   - `Mqtt.connect` gives a slow broker 15 s to answer instead of 5
   - `ds3231_read` works the weekday out from the date: a clock set by other software often counts from
     Sunday, and showed a day too late
+- A program takes half the RAM it did on boards without PSRAM: wasm3 compiles it into 16-bit units
+  instead of words. The MQTT example takes 45 KB less, an ESP32-C3 has room for MQTT over TLS with
+  Wi-Fi on, and a plain ESP32 keeps 35 KB free with it, where it had 8. As fast as before on an emulated
+  ESP32 and C3, 5% slower on a Pico
+- With Wi-Fi on, a small program gets the smaller C stack (28 KB) and leaves the radio 12 KB more
 - A real Raspberry Pi is tested with one command too (`tools/pi-check`, `vein-pi-test.tar.gz` in
   releases): pins, I2C, SPI and PWM, with two jumper wires if you have them, and a report to send. CI
   tries the script on an emulated Pi 3 and Pi 4
 - `PwmSysfs`: a channel's first use could fail with `Io { code: 13 }` for a user who is not root, while
   the system was still handing the channel's files over
-- A real ESP32 is tested with one command (`tools/board-test`, `vein-board-test.zip` in releases):
-  it flashes the runner, repeats the emulator's checks on the board, tries your Wi-Fi if you like and
-  writes a report to send. CI tries the script on an emulated ESP32
+- A real ESP32 or Pico is tested with one command (`tools/board-test`, `vein-board-test.zip` in releases):
+  it flashes the runner (a Pico's goes onto the drive its boot loader shows), repeats the emulator's checks on the board, tries your Wi-Fi if you like and
+  writes a report to send. CI tries the script on an emulated ESP32 and an emulated Pico
+- The browser installer (`site`) was tried in a real browser with an emulated ESP32 behind its serial
+  port: it installs, and no longer waits 10 s at the end for a Wi-Fi setup the runner does not have
 - From a second review, of the network changes:
   - ESP32: a program with some 100 blocks inside one another could crash the board while it was
     compiled; it gets more C stack now, or is refused with the reason

@@ -4,8 +4,8 @@ name: wokwi
 # test.yml has not. Runs apart from the other tests, as each run uses the account's CI minutes there.
 on:
   workflow_dispatch:
-  push:
-    branches: [wokwi]
+  release:
+    types: [published]
 
 concurrency: wokwi
 

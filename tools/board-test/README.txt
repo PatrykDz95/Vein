@@ -1,10 +1,11 @@
 Vein board test
 ===============
 
-Tries vein-runner on a real ESP32, ESP32-C3, C6 or S3 and writes down how it went.
+Tries vein-runner on a real ESP32 (C3, C6 and S3 too) or Raspberry Pi Pico and writes down how it went.
 
 1. Install Python 3, then:  pip install esptool
-2. Plug the board into USB, with nothing else connected to its pins.
+2. Plug the board into USB, with nothing else connected to its pins. Hold a Pico's BOOTSEL button while
+   you do.
 3. In this folder:  python3 board_test.py     (Windows: py board_test.py)
 
 It puts vein-runner on the board, over whatever is there now, and takes about four minutes. At the

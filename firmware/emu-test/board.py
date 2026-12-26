@@ -16,6 +16,7 @@ class Link:
     that time, if anything, and send(data)."""
 
     pace = 1  # how many times longer than on a real board things may take
+    lowest_pwm = 5  # Hz
 
     def __init__(self, verbose=False):
         self.verbose = verbose
@@ -136,6 +137,12 @@ class Checks:
         self.expect(rb"Hello from Blood!", 15)
         return line
 
+    def answers(self):
+        """For a board that nobody can reset from here: it may have started long before anyone listened."""
+        line = self.board.until(self.READY, 4)
+        self.blink()
+        return line.strip().splitlines()[-1] if line else ""
+
     def example(self, name, says=None, ends=False):
         """Uploads an example over whatever runs, and reads what it says and what it used."""
         def body():
@@ -173,7 +180,7 @@ class Checks:
             self.check(title, self.example(name, says, ends))
 
     def frequencies(self):
-        self.board.upload(self.stress("pwm", "4"))
+        self.board.upload(self.stress("pwm", "4", str(self.board.lowest_pwm)))
         got = self.expect(rb"vein_main returned \d+", 15)
         if number(r"returned (\d+)", got) != 0:
             raise Failed("the board refused PWM at " + got.split()[-1] + " Hz")
@@ -184,7 +191,8 @@ class Checks:
         for i in range(10):
             self.run(("mcuknob", "mcuweather", "mcublink", "mculamp", "mcutoggle")[i % 5])
             line = self.expect(rb"starting the program: [^\n]*\n", 15)
-            free.append((number(r"program: (\d+) KB free", line), number(r"largest block (\d+) KB", line)))
+            all_of_it = number(r"program: (\d+) KB free", line)
+            free.append((all_of_it, number(r"largest block (\d+) KB", line) or all_of_it))  # a Pico says no more
             self.board.drain(1.0)
         same = [f for i, f in enumerate(free) if i % 5 == 2]  # the same program before each of these
         if same[0][0] - same[-1][0] > 1 or same[0][1] - same[-1][1] > 2:
@@ -228,7 +236,7 @@ class Checks:
     def alone(self, resets=True):
         """All of them."""
         self.examples()
-        self.check("PWM from 5 Hz to 100 kHz, fully on", self.frequencies)
+        self.check("PWM from %d Hz to 100 kHz, fully on" % self.board.lowest_pwm, self.frequencies)
         self.check("ten uploads in a row, no leak", self.repeated)
         if resets:
             self.check("a saved program survives a reset", self.saved)

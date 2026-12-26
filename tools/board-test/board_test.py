@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Tests a real ESP32 board with vein-runner, in one go, and writes down how it went.
+"""Tests a real ESP32 or Raspberry Pi Pico with vein-runner, in one go, and writes down how it went.
 
     pip install esptool                (once; it brings pyserial with it)
     python3 board_test.py              with the board on USB and nothing else connected to it
 
 It finds the board, puts vein-runner on it (what was on it is overwritten), uploads the example
 programs and runs the checks CI runs on an emulated board, then asks whether to try your Wi-Fi. That
-takes about four minutes. The result is board-report.txt: send that file, whatever it says.
+takes about four minutes. The result is board-report.txt: send that file, whatever it says. Hold a
+Pico's BOOTSEL button while you plug it in.
 
     --port PORT      which port, when there are several boards
     --firmware FILE  another firmware than the one for the chip, such as vein-runner-esp32-psram.bin
@@ -19,6 +20,7 @@ programs with it. Nothing else to install, Blood neither.
 """
 import argparse
 import getpass
+import glob
 import importlib.util
 import os
 import platform
@@ -33,6 +35,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.join(HERE, "..", "..", "firmware", "emu-test")]
 import board as boards  # noqa: E402
 
+PICO_USB = 0x2E8A  # Raspberry Pi's number on USB: a Pico that runs something, as opposed to one in its boot loader
+# By what a Pico's drive says it is. The one with Wi-Fi looks the same.
+PICOS = {"RPI-RP2": ("Raspberry Pi Pico", "vein-runner-pico.uf2", "vein-runner-picow.uf2"),
+         "RP2350": ("Raspberry Pi Pico 2", "vein-runner-pico2w.uf2", "vein-runner-pico2w.uf2")}
 PLAIN = "vein-runner-esp32.bin"
 # By how esptool names the chip. The ESP32 itself is ESP32-D0WD, ESP32-U4WDH, ESP32-PICO-D4 and the like.
 FIRMWARE = ((r"ESP32-C3", "vein-runner-esp32c3.bin"), (r"ESP32-C6", "vein-runner-esp32c6.bin"),
@@ -40,7 +46,7 @@ FIRMWARE = ((r"ESP32-C3", "vein-runner-esp32c3.bin"), (r"ESP32-C6", "vein-runner
 # What the runner reports free, with Wi-Fi on, before the MQTT example starts on the emulated ESP32
 # without PSRAM (kit.py), and how much of that is left at the worst moment (net/net.py), without and
 # with TLS.
-EMULATED_FREE, EMULATED_SPARE, EMULATED_SPARE_TLS = 152, 14, 4
+EMULATED_FREE, EMULATED_SPARE, EMULATED_SPARE_TLS = 150, 27, 24
 
 
 def stop(message):
@@ -50,6 +56,8 @@ def stop(message):
 # --- the board on its cable, and over the network ---
 
 class SerialBoard(boards.Link):
+    listening = False  # what DTR says
+
     def __init__(self, port, verbose):
         super().__init__(verbose)
         self.name = port
@@ -59,17 +67,17 @@ class SerialBoard(boards.Link):
         import serial
         self.port = serial.serial_for_url(self.name, 115200, timeout=0.05, do_not_open=True)
         # Not asserted, or the usual reset circuit holds the board in reset or in its boot loader.
-        self.port.dtr = False
+        self.port.dtr = self.listening
         self.port.rts = False
         self.port.open()
 
-    def again(self, error):
+    def again(self, error, seconds=8):
         """A board on the chip's own USB port may leave the bus while it restarts: waits for it to come back."""
         try:
             self.port.close()
         except OSError:
             pass
-        end = time.monotonic() + 8
+        end = time.monotonic() + seconds
         while time.monotonic() < end:
             time.sleep(0.25)
             try:
@@ -110,6 +118,23 @@ class SerialBoard(boards.Link):
         self.port.close()
 
 
+class PicoBoard(SerialBoard):
+    """A Pico prints only while someone listens, which DTR tells it, and has no line that resets it."""
+    listening = True
+    lowest_pwm = 12
+
+    def reset(self):
+        print("Unplug the Pico now and plug it in again (without BOOTSEL).", flush=True)
+        end = time.monotonic() + 60
+        while time.monotonic() < end:
+            try:
+                self.log += self.port.read(max(1, self.port.in_waiting))
+            except OSError:
+                self.again("unplugged", 60)
+                return True
+        raise boards.Failed("it was not unplugged")
+
+
 class NetworkBoard(boards.Link):
     def __init__(self, address, verbose):
         super().__init__(verbose)
@@ -132,15 +157,88 @@ class NetworkBoard(boards.Link):
         self.socket.close()
 
 
-def find_port():
+def usb_ports():
     from serial.tools import list_ports
-    ports = [p for p in list_ports.comports() if p.vid is not None]
+    return [p for p in list_ports.comports() if p.vid is not None]
+
+
+def usb_vendor(port):
+    return next((p.vid for p in usb_ports() if p.device == port), None)
+
+
+def find_port():
+    """The board's port, or None for a Pico in its boot loader, which is a drive."""
+    ports = usb_ports()
+    if boot_drive() and not any(p.vid == PICO_USB for p in ports):
+        return None
     if not ports:
         stop("no board on USB. Is the cable one that carries data, not just power? "
-             "On Linux your user may need the dialout group: sudo usermod -aG dialout $USER, then log in again")
+             "On Linux your user may need the dialout group: sudo usermod -aG dialout $USER, then log in again. "
+             "Hold a Pico's BOOTSEL button while you plug it in")
     if len(ports) > 1:
         stop("several USB ports; pick one with --port:\n" + "\n".join("  %s  %s" % (p.device, p.description) for p in ports))
     return ports[0].device
+
+
+def wait_for(what, seconds):
+    end = time.monotonic() + seconds
+    while True:
+        found = what()
+        if found or time.monotonic() > end:
+            return found
+        time.sleep(0.2)
+
+
+# --- a Pico's boot loader: a drive that takes the firmware as a file ---
+
+def boot_drive():
+    """Where that drive is and which chip it says it is, or None."""
+    places = [d + ":\\" for d in "DEFGHIJKLMNOPQRSTUVWXYZ"] if os.name == "nt" else \
+        [d for p in ("/Volumes/*", "/media/*", "/media/*/*", "/run/media/*/*", "/mnt/*") for d in glob.glob(p)]
+    for place in places:
+        try:
+            with open(os.path.join(place, "INFO_UF2.TXT"), encoding="ascii", errors="replace") as f:
+                m = re.search(r"Board-ID:\s*(\S+)", f.read())
+        except OSError:
+            continue
+        if m and m.group(1) in PICOS:
+            return place, m.group(1)
+    return None
+
+
+def into_boot_loader(port):
+    """Asks a running Pico for its boot loader, as the Arduino IDE does; if it won't, whoever holds it has to."""
+    import serial
+    if port:
+        try:
+            serial.Serial(port, 1200).close()
+        except OSError:
+            pass
+    drive = wait_for(boot_drive, 10)
+    if not drive:
+        print("Unplug the Pico, hold its BOOTSEL button and plug it in again.", flush=True)
+        drive = wait_for(boot_drive, 60)
+    if not drive:
+        stop("no RPI-RP2 or RP2350 drive appeared. If your system does not mount drives by itself, copy the "
+             "vein-runner file for your Pico onto it by hand, then run this with --no-flash")
+    return drive
+
+
+def copy_firmware(path, place):
+    """The Pico restarts at the last byte, which some systems take for an error."""
+    with open(path, "rb") as f:
+        firmware = f.read()
+    try:
+        with open(os.path.join(place, os.path.basename(path)), "wb") as f:
+            f.write(firmware)
+            f.flush()
+            os.fsync(f.fileno())
+    except OSError as e:
+        print("(copying ended with: %s)" % e)
+
+
+def pico_port():
+    return next((p.device for p in usb_ports() if p.vid == PICO_USB), None)
 
 
 # --- flashing ---
@@ -194,7 +292,9 @@ def main():
     if importlib.util.find_spec("serial") is None:
         stop("needs esptool and pyserial: pip install esptool")
     port = args.port or find_port()
+    pico = port is None or usb_vendor(port) == PICO_USB
     plain = False  # an ESP32 without PSRAM, which the emulated one is
+    radio = True
     ask = sys.stdin.isatty()
     lines = []
 
@@ -208,15 +308,36 @@ def main():
             version = f.read().strip()
     say("Vein board test, %s, on %s" % (version, platform.platform()))
 
-    if not args.no_flash:
-        chip = chip_of(port)
-        name = args.firmware or firmware_for(chip)
+    def yes(question, default):
+        """Enter means `default`, and so does nobody there to ask."""
+        answer = input(question + (" [Y/n] " if default else " [y/N] ")).strip().lower() if ask else ""
+        return answer in ("y", "yes", "t", "tak") if answer else default
+
+    def firmware(name):
         path = name if os.path.exists(name) else os.path.join(HERE, "firmware", name)
         if not os.path.exists(path):
             stop("no %s here; get the kit, or pass --firmware FILE" % name)
-        say("Board: %s on %s" % (chip, port))
         if ask:
             input("%s will replace what is on this board. Enter to go on, Ctrl+C to stop. " % os.path.basename(path))
+        return path
+
+    if pico and (port is None or not args.no_flash):
+        place, chip = boot_drive() or into_boot_loader(port)
+        board_name, without_wifi, with_wifi = PICOS[chip]
+        say("Board: %s on %s" % (board_name, place))
+        name = args.firmware or (with_wifi if with_wifi == without_wifi or yes("Is it one with Wi-Fi (Pico W)?", False) else without_wifi)
+        path = firmware(name)
+        radio = os.path.basename(path) != PICOS["RPI-RP2"][1]
+        say("Copying %s" % os.path.basename(path))
+        copy_firmware(path, place)
+        port = args.port or wait_for(pico_port, 30)
+        if not port:
+            stop("the Pico did not come back on USB after its firmware was copied. Unplug it, plug it in again and "
+                 "run this with --no-flash")
+    elif not args.no_flash:
+        chip = chip_of(port)
+        say("Board: %s on %s" % (chip, port))
+        path = firmware(args.firmware or firmware_for(chip))
         say("Flashing %s (about 40 s)" % os.path.basename(path))
         flash(port, path)
         plain = os.path.basename(path) == PLAIN
@@ -235,13 +356,15 @@ def main():
             with open(out, "rb") as f:
                 return f.read()
 
-    board = SerialBoard(port, args.verbose)
+    board = (PicoBoard if pico else SerialBoard)(port, args.verbose)
     checks = boards.Checks(board, program, stress, args.only, say)
-    resets = board.reset()
+    # Only a person can reset a Pico.
+    resets = ask if pico else board.reset()
     network = None
     secret = None
     try:
-        checks.check("boots and runs the built-in blink", checks.boot)
+        checks.check("runs vein-runner and takes a program" if pico else "boots and runs the built-in blink",
+                     checks.answers if pico else checks.boot)
         if checks.failures:
             say("Nothing more to try: the board does not start, or talks on another port.")
         else:
@@ -251,7 +374,7 @@ def main():
             if ask:
                 seen = input("Does an LED on the board blink now? [y/n, Enter if it has none] ").strip().lower()
                 say("LED blinks: %s" % (seen or "none on the board"))
-            if ask and not args.no_wifi and input("Try Wi-Fi? It needs a 2.4 GHz network. [Y/n] ").strip().lower() in ("", "y", "yes", "t", "tak"):
+            if ask and radio and not args.no_wifi and yes("Try Wi-Fi? It needs a 2.4 GHz network.", True):
                 secret = (input("Network name: "), getpass.getpass("Password (not shown, not in the report): "))
                 network = wifi(checks, secret, args.verbose, say)
     except KeyboardInterrupt:
@@ -283,8 +406,10 @@ def wifi(checks, secret, verbose, say):
     def joins():
         name, password = (word.encode() for word in secret)
         board.send(b"VEIW" + bytes([len(name)]) + name + bytes([len(password)]) + password)
-        line = checks.expect(rb"wifi: (connected, [^\n]*|could not connect[^\n]*)\n", 30).strip().splitlines()[-1]
+        line = checks.expect(rb"wifi: (connected, [^\n]*|could not connect[^\n]*)\n|this board has no Wi-Fi", 30).strip().splitlines()[-1]
         m = re.search(r"connected, ([\d.]+)", line)
+        if not m and "has no Wi-Fi" in line:
+            raise boards.Failed("this board, or the firmware on it, has none")
         if not m:
             raise boards.Failed("the board did not get on the network: name, password, or a 5 GHz-only network?")
         found["address"] = m.group(1)

@@ -235,6 +235,15 @@ jobs:
           cd firmware/emu-test
           npm ci
           node pico.mjs ../../build/vein-runner.ino.uf2 ../../wasm
+      - name: Run the board test for users on it
+        if: matrix.board == 'pico'
+        run: |
+          pip install --break-system-packages "esptool==5.*"
+          mkdir -p dist kit
+          cp build/vein-runner.ino.uf2 dist/vein-runner-pico.uf2
+          tools/board-test/make-kit.sh dist kit/vein-board-test.zip
+          (cd kit && unzip -q vein-board-test.zip)
+          python3 firmware/emu-test/pico-kit.py --kit kit/vein-board-test
 
   # The Linux backends on a real Raspberry Pi kernel, booted on an emulated Pi 3 and Pi 4. Ubuntu
   # 24.04's QEMU has no I2C and SPI for them, so it comes from 26.04.
@@ -256,6 +265,12 @@ jobs:
           printf 'FROM ubuntu:26.04\nRUN apt-get update -q && apt-get install -yq --no-install-recommends qemu-system-arm\n' | docker build -t qemu -
       - name: Run the checks on an emulated Raspberry Pi
         run: QEMU="docker run --rm -v $PWD:$PWD qemu qemu-system-aarch64" tools/pi-test/run.sh
+      # The test for users, which the emulated Pis have just run.
+      - run: tools/pi-check/make-kit.sh vein-pi-test.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vein-pi-test
+          path: vein-pi-test.tar.gz
 
   # The board test for users: tools/board-test with the firmware and programs built above.
   kit:
@@ -272,7 +287,7 @@ jobs:
           sudo apt-get install -yq lld
       - uses: actions/download-artifact@v4
         with:
-          pattern: vein-runner-esp32*
+          pattern: vein-runner-*
           path: dist
           merge-multiple: true
       - run: tools/board-test/make-kit.sh dist vein-board-test.zip

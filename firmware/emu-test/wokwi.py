@@ -185,9 +185,10 @@ def parts(checks, board):
     def button():
         checks.run("mcutoggle")
         expect(rb"toggle: click the button[^\n]*\n", 15)
+        board.drain(1)  # it sets the button up after it says so, and the simulated chip is slow
         for want, level in ((rb"toggle: on", True), (rb"toggle: off", False)):
             client.set_control("button", "pressed", 1)
-            board.drain(0.1)
+            board.drain(0.3)
             client.set_control("button", "pressed", 0)
             expect(want, 5)
             if client.read_pin("esp", "2")["value"] != level:

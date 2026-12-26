@@ -57,10 +57,11 @@ uint32_t choose_stack(uint32_t len) {
 #if defined(ESP32)
     // The examples use 4-14 KB on an emulated ESP32 and 4-12 KB on an ESP32-C3
     // (firmware/emu-test). With PSRAM there is enough for 64 KB. Without, 40 KB, or less where the
-    // program's memory will be short anyway (Wi-Fi is on, say).
+    // program's memory will be short anyway, or where that leaves a radio 12 KB more to take
+    // packets with (Wi-Fi is on, say).
     if (psramFound()) return 64u * 1024u;
     uint32_t free_now = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    return free_now < (40u + 64u) * 1024u + wasm3_needs(len, code_ram()) ? SMALL_STACK : 40u * 1024u;
+    return free_now < (40u + 64u + 12u) * 1024u + wasm3_needs(len, code_ram()) ? SMALL_STACK : 40u * 1024u;
 #elif defined(PICO_RP2350)
     (void)len;
     return 64u * 1024u;  // 520 KB of RAM, and tail calls: the full 16 KB margin (vein_run.h)
