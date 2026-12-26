@@ -6,6 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "wasm3/m3_config.h"
+
 #if defined(ESP32)
 #include <esp_heap_caps.h>
 #endif
@@ -24,11 +26,11 @@ namespace {
 const uint8_t PAINT = 0xA5;
 
 // What wasm3 will need besides the program's memory: it compiles the program into RAM as it runs, up
-// to 2.7 times its size for the examples, and needs 28 KB more for its own; 16 KB stay free for
-// Wi-Fi and TCP. A TLS connection has the room vein_net_tidy set aside and those 16. `for_code` of it
-// has a place of its own.
+// to 1.7 times its size for the examples (2.7 where the code isn't compact, wasm3/m3_config.h), and
+// needs 28 KB more for its own; 16 KB stay free for Wi-Fi and TCP. A TLS connection has the room
+// vein_net_tidy set aside and those 16. `for_code` of it has a place of its own.
 uint32_t wasm3_needs(uint32_t len, uint32_t for_code) {
-    uint32_t code = len * 11u / 4u;
+    uint32_t code = len * (d_m3CompactCode ? 7u : 11u) / 4u;
     return (code > for_code ? code - for_code : 0) + 44u * 1024u;
 }
 

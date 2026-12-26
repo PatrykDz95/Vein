@@ -360,6 +360,14 @@ typedef int8_t         i8;
 #      define d_m3CompactCode                    1
 #    endif
 #  endif
+// The examples use up to 211 kinds of operations; a program with more than these is refused. They are
+// numbered anew for each program, as there is one at a time.
+#  ifndef d_m3MaxOpTable
+#    define d_m3MaxOpTable                       384
+#  endif
+#  ifndef d_m3OneEnvironment
+#    define d_m3OneEnvironment                   1
+#  endif
 #  if d_m3CompactCode && !defined(d_m3HasExceptionHandling)
 #    define d_m3HasExceptionHandling             0
 #  endif

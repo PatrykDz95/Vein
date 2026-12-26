@@ -22,6 +22,9 @@
 
 IM3Environment m3_NewEnvironment ()
 {
+#if d_m3CompactCode && d_m3OneEnvironment
+    m3_ForgetOps();   // vein-runner: the numbers of the program before
+#endif
     IM3Environment env = m3_AllocStruct(M3Environment);
 
     if (env) {

@@ -131,7 +131,7 @@ done
 heap=$(sed -n 's/^heap peak: \([0-9]*\) bytes.*$/\1/p' "$out/notail-mcunet.txt")
 wasm3=$((heap - 65536 - $(wc -c < "$out/mcunet.wasm")))
 echo "wasm3's memory for mcunet: $wasm3 bytes"
-[ "$wasm3" -lt 150000 ] || fail "wasm3 takes $wasm3 bytes for mcunet; a plain ESP32 with Wi-Fi has no room for that"
+[ "$wasm3" -lt 105000 ] || fail "wasm3 takes $wasm3 bytes for mcunet; a plain ESP32 with Wi-Fi has no room for that"
 
 # There the compiled code is in RAM that takes only whole, aligned words. gcc's address sanitizer
 # reports every access wasm3 makes, and word_access.c checks those to its code pages.
@@ -155,6 +155,12 @@ done
 python3 "$here/stress_wasm.py" badload "$out/badload.wasm"
 "$out/vein-sim" --stop-after 1000 "$out/badload.wasm" > "$out/badload.txt" 2>&1 || true
 expect "$out/badload.txt" "result: load: "
+
+# Compact code numbers the operations a program uses, in a table with room for more than any example
+# has. A program that needs more is refused with the reason.
+"$here/build.sh" "$out/vein-sim-fewops" -Dd_m3MaxOpTable=120 > /dev/null
+"$out/vein-sim-fewops" --stop-after 1000 "$out/mcublink.wasm" > "$out/fewops.txt" 2>&1 || true
+expect "$out/fewops.txt" "the program uses too many kinds of operations"
 
 # Compiling recurses once per nested block, and vein_main is compiled before the checks that running
 # code makes: too deep for the stack is refused with the reason, not a crash.

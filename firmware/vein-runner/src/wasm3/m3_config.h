@@ -462,7 +462,10 @@
 #    error "compact code does not cover these: their operations walk the code by words"
 #  endif
 #  ifndef d_m3MaxOpTable
-#    define d_m3MaxOpTable                     768     // every operation there is without the above
+#    define d_m3MaxOpTable                     1024    // every operation there is
+#  endif
+#  ifndef d_m3OneEnvironment
+#    define d_m3OneEnvironment                 0       // whether a new environment finds no other in use
 #  endif
 #endif
 

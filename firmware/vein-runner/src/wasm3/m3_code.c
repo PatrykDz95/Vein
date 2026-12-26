@@ -128,11 +128,13 @@ u32 NumFreeLines (IM3CodePage i_page)
 
 #if d_m3CompactCode
 
-// The operations in use, by number. All programs share it; the ones a program uses first come last.
-void*             m3_opTable [d_m3MaxOpTable];
-static u32        numOps;
+// The operations in use, by number.
+void*        m3_opTable [d_m3MaxOpTable];
+static u32   numOps;
 
-u16 m3_OpNumber (const void* i_operation)
+#  define d_m3SpareOps 8   // for op_Branch, op_Call, op_ReturnCall and op_CallRawFunction, asked for or not
+
+static u32 FindOp (const void* i_operation)
 {
     // Most of what a function uses it has used just before.
     static u16 lately [64];
@@ -145,11 +147,27 @@ u16 m3_OpNumber (const void* i_operation)
     while (i < numOps and m3_opTable[i] != i_operation) {
         i++;
     }
-    if (i == numOps) {
-        d_m3Assert(numOps < d_m3MaxOpTable);   // it has room for every operation there is
+    *guess = (u16)i;
+    return i;
+}
+
+bool m3_CanNumber (const void* i_operation)
+{
+    return numOps < d_m3MaxOpTable - d_m3SpareOps or FindOp(i_operation) < numOps;
+}
+
+u16 m3_OpNumber (const void* i_operation)
+{
+    u32 i = FindOp(i_operation);
+    if (i == numOps) {                                                  d_m3Assert (numOps < d_m3MaxOpTable);
         m3_opTable[numOps++] = (void*)i_operation;
     }
-    return *guess = (u16)i;
+    return (u16)i;
+}
+
+void m3_ForgetOps (void)
+{
+    numOps = 0;
 }
 
 static void PutUnit (IM3CodePage i_page, u16 i_unit)

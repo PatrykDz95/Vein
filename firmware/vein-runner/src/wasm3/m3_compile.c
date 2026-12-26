@@ -379,6 +379,9 @@ M3Result EmitOp (IM3Compilation o, IM3Operation i_operation)
 #if d_m3RecordBacktraces
             EmitMappingEntry(o->page, (u32)(o->lastOpcodeStart - o->module->wasmStart));
 #endif // d_m3RecordBacktraces
+            if (not m3_CanNumber(i_operation)) {
+                return m3Err_tooManyOperations;
+            }
             EmitOpWord(o->page, i_operation);
         }
     }
@@ -1932,7 +1935,7 @@ _       (FindReferencedLocalWithinCurrentBlock(o, &preserveSlot, localSlot));  /
         if (o->foldPatchPC and preserveSlot == localSlot and IsStackTopInRegister(o) and GetStackTopIndex(o) == (i16)o->foldStackIndex) {
             IM3Operation foldOp = GetFoldOp(o->foldOpcode, o->foldForm);
 
-            if (foldOp) {
+            if (foldOp and m3_CanNumber(foldOp)) {
                 m3_PutOp(o->foldPatchPC, foldOp);     // retro-patch the producer
                 EmitSlotOffset(o, localSlot);                  // append its destination
                 InvalidateFold(o);
@@ -2204,7 +2207,8 @@ IM3Operation GetBranchFusionOp (IM3Compilation o, bool i_isIf)
         const M3FusedCmpOps* ops = GetFusedCmpOps(o->foldOpcode);
 
         if (ops) {
-            return i_isIf ? ops->ifOp[o->foldForm] : ops->branchIf[o->foldForm];
+            IM3Operation op = i_isIf ? ops->ifOp[o->foldForm] : ops->branchIf[o->foldForm];
+            return m3_CanNumber(op) ? op : NULL;
         }
     }
 
